@@ -1699,6 +1699,14 @@ def review_page(
     said_at_the_top = check.problem if about_a_row and check is not None else problem
     if problem_opening is None and said_at_the_top is not None and not at_a_field:
         problem_opening = opening_of(said_at_the_top)
+    # Each assignment with school instructions waiting for review, those in the order kept:
+    # one review card each.
+    to_review = [
+        (item, everything.instructions[item.assignment_id].awaiting)
+        for item in everything.assignments
+        if item.assignment_id in everything.instructions
+        and everything.instructions[item.assignment_id].awaiting
+    ]
     return templates.TemplateResponse(
         request,
         "parent_review.html",
@@ -1768,11 +1776,11 @@ def review_page(
             "updates": updates,
             "activity": activity_listed,
             "card_href": card_href,
-            "instructions_to_review": [
-                (item, everything.instructions[item.assignment_id].awaiting)
-                for item in everything.assignments
-                if item.assignment_id in everything.instructions
-                and everything.instructions[item.assignment_id].awaiting
+            "instructions_to_review": to_review,
+            # Each of those instructions with its assignment, for a Needs you row of its own.
+            # The store keeps one row per text for an assignment, so each is a distinct one.
+            "instructions_waiting": [
+                (item, instruction) for item, awaiting in to_review for instruction in awaiting
             ],
             "instructions_review_href": instructions_review_href,
             "instructions_unreadable": [

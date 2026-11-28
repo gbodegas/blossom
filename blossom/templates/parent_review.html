@@ -88,7 +88,7 @@
     updates or the family checks, gets a row of its own that links to the line
     saying so, so the page never says nothing needs you while it can't tell.
   #}
-  {% set needs_count = help_open|length + instructions_to_review|length + homework_notes|length + updates.check|length + waiting|length %}
+  {% set needs_count = help_open|length + instructions_waiting|length + homework_notes|length + updates.check|length + waiting|length %}
   {% set unread_sources = help_set_apart or instructions_unreadable or homework_notes_unreadable or updates.updates_unreadable or updates.checks_unreadable %}
   <section class="needs-you" id="needs-you">
     <h2>Needs you{% if needs_count %} <span class="pill">{{ needs_count }}</span>{% endif %}</h2>
@@ -100,7 +100,9 @@
         asked in different minutes have links with different words; requests asked
         in one minute add which of them each is, "(1 of 2)", in the order Blossom
         kept them. A link to an assignment is named by its title and class, as every
-        other link to it is.
+        other link to it is. Each school instruction waiting for review has its own
+        row, which quotes its words as its card does, so two waiting on one
+        assignment are told apart; both link to that assignment's one card.
       #}
       {% macro needs_row(kind, href, when=none, label=none) %}
         <li class="compact-row">
@@ -116,8 +118,8 @@
         {% if help_set_apart %}
           {% call needs_row("Help she asked for", "#help-set-apart") %}Requests that can't be read{% endcall %}
         {% endif %}
-        {% for item, waiting_here in instructions_to_review %}
-          {% set found_in %}<span class="authored-text">{{ item.course }}</span>, found in the old note field{% endset %}
+        {% for item, instruction in instructions_waiting %}
+          {% set found_in %}<span class="authored-text">{{ item.course }}</span>, found in the old note field: <q class="authored-text">{{ instruction.text }}</q>{% endset %}
           {% call needs_row("School instructions to review", card_href('instructions-to-review-', item.assignment_id), found_in, label=item.title ~ ", " ~ item.course) %}<span class="authored-text">{{ item.title }}</span>{% endcall %}
         {% endfor %}
         {% if instructions_unreadable %}

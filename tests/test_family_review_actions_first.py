@@ -30,6 +30,7 @@ from blossom.routes.navigation import (
     segment,
 )
 from blossom.routes.parent import CHECK_REOPENED, NOT_THIS_ROWS, span_said
+from blossom.settings import Settings
 from blossom.stores.project_state import Checked, ProjectStateStore, Saved
 from tests.support import (
     ARRIVAL_CUE,
@@ -62,7 +63,14 @@ from tests.support import (
 )
 from tests.test_help_placement import T0, asked, pinned_help
 from tests.test_instructions_first import unreadable as instruction_bent
-from tests.test_school_instructions_review import A, C, a_current_b_earlier, with_awaiting
+from tests.test_school_instructions_review import (
+    ACTION,
+    A,
+    C,
+    a_current_b_earlier,
+    the_form,
+    with_awaiting,
+)
 
 FAMILY = "/parent"
 NOTHING_NEEDS_YOU = "Nothing needs you right now."
@@ -377,10 +385,104 @@ def test_an_instruction_waiting_for_review_has_its_row_and_its_card(
     assert page.count(f'id="{card}"') == 1
     assert C in words(element(page, card))
     [(_, _, said)] = needs_rows(page, "School instructions to review")
-    found_in = ", found in the old note field"
+    found_in = f', found in the old note field: <q class="authored-text">{re.escape(C)}</q>'
     course = re.fullmatch(rf'<span class="authored-text">([^<]+)</span>{found_in}', said)
     assert course is not None, said
     assert f'<span class="authored-text">{course.group(1)}</span> &middot;' in element(page, card)
+
+
+D = "Label both canals on the map."
+"""A second school instruction for the essay, different from C."""
+QUOTED = re.compile(r'<q class="authored-text">(.*?)</q>', re.S)
+REVIEW_CARD = f"instructions-to-review-{ESSAY_ID}"
+INSTRUCTIONS_ROW = "School instructions to review"
+
+
+def awaiting_kept(tmp_path: pathlib.Path, *texts: str) -> Settings:
+    """A applies to the essay and B is earlier; then each of ``texts`` is written into the old
+    note field and found at the next start, one start each, as the app keeps them."""
+    settings = signed_in_household(tmp_path)
+    with client_for(settings) as client:
+        a_current_b_earlier(store_of(client))
+    for text in texts:
+        with_awaiting(settings, text)
+        with client_for(settings):
+            pass
+    return settings
+
+
+def quoted(fragment: str) -> list[str]:
+    """The school's words a piece of a page quotes, in order, entities undone."""
+    return [unescape(found) for found in QUOTED.findall(fragment)]
+
+
+def family_page(settings: Settings) -> str:
+    with client_for(settings) as client:
+        signed_in(client, THEIRS)
+        return page_at(client)
+
+
+def test_two_instructions_waiting_on_one_assignment_are_two_rows_told_apart_by_their_words(
+    tmp_path: pathlib.Path,
+) -> None:
+    page = family_page(awaiting_kept(tmp_path, C, D))
+
+    rows = needs_rows(page, INSTRUCTIONS_ROW)
+    assert heading(element(page, "needs-you"), "h2") == "Needs you 2"
+    assert [href for href, _, _ in rows] == [f"#instructions-to-review-{segment(ESSAY_ID)}"] * 2
+    assert page.count(f'id="{REVIEW_CARD}"') == 1
+    assert [quoted(said) for _, _, said in rows] == [[C], [D]]
+    assert quoted(element(page, REVIEW_CARD)) == [C, D]
+    [(_, title, said), _] = rows
+    course = re.match(r'<span class="authored-text">([^<]+)</span>, found in ', said)
+    assert course is not None, said
+    named = (title, f"{title}, {unescape(course.group(1))}")
+    assert control_names(element(page, "needs-you")).count(named) == 2
+
+
+def test_the_same_instruction_kept_twice_is_one_row_counted_once(tmp_path: pathlib.Path) -> None:
+    page = family_page(awaiting_kept(tmp_path, C, C))
+
+    rows = needs_rows(page, INSTRUCTIONS_ROW)
+    assert heading(element(page, "needs-you"), "h2") == "Needs you 1"
+    assert [quoted(said) for _, _, said in rows] == [[C]]
+    assert quoted(element(page, REVIEW_CARD)) == [C]
+
+
+def test_saving_the_review_through_the_card_clears_both_rows_and_their_count(
+    tmp_path: pathlib.Path,
+) -> None:
+    settings = awaiting_kept(tmp_path, C, D)
+    with client_for(settings) as client:
+        signed_in(client, THEIRS)
+        waiting = page_at(client)
+        [review] = [
+            href
+            for href, said in links(element(waiting, REVIEW_CARD))
+            if said == "Review school instructions"
+        ]
+        form = client.get(review, headers=PAGE_HEADERS).text
+        saved = client.post(ACTION, data=the_form(form, A, C))
+        settled = page_at(client)
+
+    assert heading(element(waiting, "needs-you"), "h2") == "Needs you 2"
+    assert len(needs_rows(waiting, INSTRUCTIONS_ROW)) == 2
+    assert saved.status_code == 303
+    assert needs_rows(settled, INSTRUCTIONS_ROW) == []
+    section = element(settled, "needs-you")
+    assert heading(section, "h2") == "Needs you"
+    assert 'class="pill"' not in section
+    assert NOTHING_NEEDS_YOU in words(section)
+
+
+def test_one_instruction_waiting_is_one_row_quoting_it(tmp_path: pathlib.Path) -> None:
+    page = family_page(awaiting_kept(tmp_path, C))
+
+    rows = needs_rows(page, INSTRUCTIONS_ROW)
+    assert heading(element(page, "needs-you"), "h2") == "Needs you 1"
+    assert [(href, quoted(said)) for href, _, said in rows] == [
+        (f"#instructions-to-review-{segment(ESSAY_ID)}", [C])
+    ]
 
 
 def test_with_nothing_waiting_needs_you_says_so() -> None:
