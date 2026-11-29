@@ -416,14 +416,25 @@
   {#
     Beside each of the two headings, how many assignments the section has and how
     many of them carry a Done update, counted from the saved updates wherever a card
-    held in place is drawn. A section whose assignments each have a Done update says
-    so in one line about the section alone; it says nothing of today's plan. A
-    section with no assignment counts nothing and reads nothing of ``sections``,
-    so an empty week renders from the view alone.
+    held in place is drawn. An assignment whose update record can't be read is not
+    counted as Done or as not Done: the line says for how many assignments updates
+    are unavailable and counts the Done updates among the others, or, with one
+    other assignment, says whether that one is marked Done. With every record
+    unreadable it says updates are unavailable for all of them, and for a single
+    assignment only that updates are unavailable. The words are the same for every
+    reader. A section whose assignments each have a Done update says so in one line
+    about the section alone, and only when every update record can be read; it says
+    nothing of today's plan. A section with no assignment counts nothing and reads
+    nothing of ``sections``, so an empty week renders from the view alone.
   #}
   {% macro section_count(part) -%}
     {% if part.assignments %}
-      <p class="note section-count">{{ part.assignments }} assignment{% if part.assignments != 1 %}s{% endif %} &middot; {{ part.marked_done }} marked Done</p>
+      <p class="note section-count">{{ part.assignments }} assignment{% if part.assignments != 1 %}s{% endif %} &middot; {% if not part.updates_unavailable
+        %}{{ part.marked_done }} marked Done{% elif part.assignments == 1
+        %}Updates unavailable{% elif part.updates_unavailable == part.assignments
+        %}Updates unavailable for all {{ part.assignments }}{% elif part.assignments - part.updates_unavailable == 1
+        %}Updates unavailable for {{ part.updates_unavailable }} &middot; The other assignment {% if part.marked_done %}is{% else %}isn't{% endif %} marked Done{% else
+        %}Updates unavailable for {{ part.updates_unavailable }} &middot; {{ part.marked_done }} of the other {{ part.assignments - part.updates_unavailable }} marked Done{% endif %}</p>
       {% if part.all_done %}<p class="note section-done">Each assignment here has a Done update.</p>{% endif %}
     {% endif %}
   {%- endmacro %}

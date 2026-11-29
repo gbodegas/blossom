@@ -32,13 +32,17 @@
   class ``links-to-sources`` when it carries the link, and only then: the stylesheet's
   rule for the link names that class, and the details write the line without it.
 
-  The view names her own report as the page says it to her, "what you reported". A card
-  read by a signed-in parent says "what she reported"; the details keep the view's words
-  for every reader.
+  The view names her own report as the page says it to her: "what you reported" in a
+  quiet line, and "your report" in the label beside the due date, alone or joined with
+  another channel's fixed name. A card read by a signed-in parent says "what she
+  reported" and "her report" in those two places, made here from the view's words; the
+  details keep the view's words for every reader. Only the label's own words are
+  rewritten, never a title, a class or a note.
 #}
 {% set show_date = part == "date" %}
 {% set show_evidence = part == "evidence" %}
 {% set her_report = "what she reported" if (evidence_href is defined and viewer == "parent") else "what you reported" %}
+{% set her_label = "her report" if (evidence_href is defined and viewer == "parent") else "your report" %}
       {#
         The due line carries the record's date and, when one label can say
         it, where that date came from: the channel that gave it, or the
@@ -61,7 +65,7 @@
         {% else %}
           Due date not recorded
         {% endif %}
-        {% if assignment.source_label %}<span class="source">{{ assignment.source_label }}</span>{% endif %}
+        {% if assignment.source_label %}<span class="source">{{ assignment.source_label|replace("Your report", her_label|capitalize)|replace("your report", her_label) }}</span>{% endif %}
       </p>
 
       {#

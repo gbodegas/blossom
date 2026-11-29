@@ -933,3 +933,75 @@ def test_a_quiet_line_carries_its_link_to_the_sources_in_every_place(
     assert words(card).count("See what the sources say") == 1
     assert DATE_WARNING not in card
     assert value in evidence
+
+
+# ------------------------------------------------------------------ the label of a confirmed date
+
+CONFIRMED: Final = "week-rivers-report"
+"""An assignment whose date her own report confirms, alone or with another source. Its
+title, its class and a parent's note each hold the words "your report"."""
+CONFIRMED_TITLE: Final = "Your report on rivers"
+CONFIRMED_COURSE: Final = "Your report workshop"
+CONFIRMED_NOTE: Final = "Bring your report on Monday."
+SOURCE_LABEL: Final = re.compile(r'<span class="source">(.*?)</span>', re.S)
+# the sources that give the record's date: (their channels, the label for her and with the
+# sign-in off, the label on a card a parent reads)
+HER_REPORT_CONFIRMS: Final[dict[str, tuple[tuple[SourceChannel, ...], str, str]]] = {
+    "her report alone": ((SourceChannel.STUDENT_REPORT,), "Your report", "Her report"),
+    "the school portal and her report": (
+        (SourceChannel.LMS, SourceChannel.STUDENT_REPORT),
+        "School portal and your report",
+        "School portal and her report",
+    ),
+    "the school email and her report": (
+        (SourceChannel.EMAIL, SourceChannel.STUDENT_REPORT),
+        "School email and your report",
+        "School email and her report",
+    ),
+    "a parent's entry and her report": (
+        (SourceChannel.PARENT_ENTRY, SourceChannel.STUDENT_REPORT),
+        "Family entry and your report",
+        "Family entry and her report",
+    ),
+}
+# where the card is: (its due date, the day it was given out, its section)
+LABEL_PLACES: Final[dict[str, tuple[date, date | None, str]]] = {
+    "due in the week": (date(2026, 8, 21), None, "Due this week"),
+    "given out for later": (date(2026, 8, 27), date(2026, 8, 18), "Assigned this week, due later"),
+}
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("place", list(LABEL_PLACES))
+@pytest.mark.parametrize("confirmed", list(HER_REPORT_CONFIRMS))
+def test_a_date_her_report_confirms_is_labeled_in_the_readers_words_on_a_week_card(
+    confirmed: str, place: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """The label beside a week card's due date names her own report as the reader has it:
+    "Your report" to her and with the sign-in off, "Her report" to a signed-in parent,
+    alone or joined with another source. The details keep "your report" for every reader,
+    and a title, a class and a note that hold those words are written as they are."""
+    channels, hers, parents = HER_REPORT_CONFIRMS[confirmed]
+    on, assigned, heading = LABEL_PLACES[place]
+    homework = week_homework(
+        CONFIRMED, CONFIRMED_TITLE, CONFIRMED_COURSE, on, assigned=assigned
+    ).model_copy(update={"note": CONFIRMED_NOTE, "origins": {"note": SourceChannel.PARENT_ENTRY}})
+    claims = [record(channel, on.isoformat()) for channel in channels]
+    address = details_href(CONFIRMED, return_to="week", week=FIXTURE_WEEK)
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        store_of(client).put_on_record([homework], {CONFIRMED: claims})
+        page = main_of(page_of(client))
+        answer = client.get(address, headers=PAGE_HEADERS)
+
+    assert answer.status_code == 200, answer.text[:300]
+    details = main_of(answer.text)
+    card = card_of(section_of(page, heading), CONFIRMED)
+    assert SOURCE_LABEL.findall(card) == [parents if reads_as_parent(reader) else hers]
+    said = words(card)
+    for kept in (CONFIRMED_TITLE, CONFIRMED_COURSE, CONFIRMED_NOTE):
+        assert kept in said, kept
+    for changed in ("Her report on rivers", "Her report workshop", "her report on Monday"):
+        assert changed not in said, changed
+    assert f'<span class="source">{hers}</span>' in details
+    assert f'<span class="source">{parents}</span>' not in details

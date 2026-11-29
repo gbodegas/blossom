@@ -18,14 +18,17 @@ model is asked.
 import pathlib
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date
 from typing import Final
 
 import pytest
 from fastapi.testclient import TestClient
 
-from blossom.reconciliation import SourceChannel
+from blossom.reconciliation import SourceChannel, SourceConfidence
 from blossom.routes.navigation import assignment_anchor, details_href, title_anchor
+from blossom.routes.student import week_section
+from blossom.views import StudentAssignmentView
 from tests.support import (
     ASSIGNED,
     CARD_ID,
@@ -39,8 +42,10 @@ from tests.support import (
     FUTURE_WEEK_LATER_DONE,
     HEADING,
     LATER_WEEK,
+    LIST_HEADING,
     MADE_UP_WEEKS,
     NOTHING_TO_PLAN,
+    NOW,
     ORDINARY_WEEK_ASSIGNMENTS,
     PAST_WEEK,
     PAST_WEEK_DONE,
@@ -48,6 +53,7 @@ from tests.support import (
     PAST_WEEK_LATER,
     PAST_WEEK_LATER_DONE,
     PAST_WEEK_LATER_OLD,
+    PLAN_DATE,
     READERS,
     SUNDAY_CASE_MONDAY_SET,
     THAT_WEEK,
@@ -83,9 +89,13 @@ from tests.support import (
     reading,
     reads_as_parent,
     record,
+    reported,
     save,
     section_of,
+    spoil,
+    status_of,
     store_of,
+    top_folds,
     unfinished_of,
     update_fold,
     week_card,
@@ -328,6 +338,446 @@ def test_an_empty_week_says_so_with_no_count_and_no_fold(
     assert "marked Done" not in page
     assert FINISHED_FOLD not in page
     assert CARD_ID.findall(page) == []
+
+
+# ------------------------------------------------------------------ updates that can't be read
+
+UNREADABLE_WAYS: Final = {
+    "a status that is neither": ("status", "finished"),
+    "a moment that is no moment": ("reported_at", "not-a-moment"),
+}
+"""Each way a stored update is made unreadable: the column and the value written into it.
+The second leaves the stored status as it was saved."""
+CANT_BE_READ: Final = "updates on this assignment can't be read right now."
+EACH_DONE: Final = "Each assignment here has a Done update."
+STATUS_LINE: Final = re.compile(r'<p class="card-status">(.*?)</p>', re.S)
+NUMBER_SHOWN: Final = re.compile(r"\((\d+)\)")
+
+
+@dataclass(frozen=True)
+class Unread:
+    """A made-up week with some update records made unreadable, and what its page says.
+
+    ``saved`` is the updates saved after the week is made, each an assignment and a
+    status; ``spoiled`` is the assignments whose update records are then made unreadable;
+    ``week`` and ``later`` are the whole count lines of the two sections, None for a
+    section the page does not count."""
+
+    make: Callable[[TestClient], None]
+    params: dict[str, str]
+    saved: tuple[tuple[str, str], ...]
+    spoiled: tuple[str, ...]
+    week: str | None
+    later: str | None
+
+
+WEEK_AS_IT_IS: Final = "9 assignments · 1 marked Done"
+LATER_AS_IT_IS: Final = "2 assignments · 1 marked Done"
+THE_OTHER_IS_NOT: Final = "The other assignment isn't marked Done"
+THE_OTHER_IS: Final = "The other assignment is marked Done"
+UNREAD: Final[dict[str, Unread]] = {
+    "every record readable": Unread(ordinary_week, {}, (), (), WEEK_AS_IT_IS, LATER_AS_IT_IS),
+    "every record readable and Done": Unread(
+        all_finished_week,
+        {},
+        (),
+        (),
+        "9 assignments · 9 marked Done",
+        "2 assignments · 2 marked Done",
+    ),
+    "a record that said Done": Unread(
+        ordinary_week,
+        {},
+        (),
+        (WEEK_DONE,),
+        "9 assignments · Updates unavailable for 1 · 0 of the other 8 marked Done",
+        LATER_AS_IT_IS,
+    ),
+    "a record that said Not yet": Unread(
+        ordinary_week,
+        {},
+        (),
+        (WEEK_DUE_TOMORROW,),
+        "9 assignments · Updates unavailable for 1 · 1 of the other 8 marked Done",
+        LATER_AS_IT_IS,
+    ),
+    "two records of one section": Unread(
+        ordinary_week,
+        {},
+        (),
+        (WEEK_DONE, WEEK_DUE_TOMORROW),
+        "9 assignments · Updates unavailable for 2 · 0 of the other 7 marked Done",
+        LATER_AS_IT_IS,
+    ),
+    "one Done record where every assignment is Done": Unread(
+        all_finished_week,
+        {},
+        (),
+        (WEEK_PLAIN,),
+        "9 assignments · Updates unavailable for 1 · 8 of the other 8 marked Done",
+        "2 assignments · 2 marked Done",
+    ),
+    "every record of the week's section": Unread(
+        all_finished_week,
+        {},
+        (),
+        WEEK_DUE_IN_IT,
+        "9 assignments · Updates unavailable for all 9",
+        "2 assignments · 2 marked Done",
+    ),
+    "every record of the later work": Unread(
+        all_finished_week,
+        {},
+        (),
+        WEEK_GIVEN_FOR_LATER,
+        "9 assignments · 9 marked Done",
+        "2 assignments · Updates unavailable for all 2",
+    ),
+    "the one assignment of the later work": Unread(
+        a_sunday,
+        {},
+        ((SUNDAY_CASE_MONDAY_SET, "done"),),
+        (SUNDAY_CASE_MONDAY_SET,),
+        None,
+        "1 assignment · Updates unavailable",
+    ),
+    "the one assignment of the week's section": Unread(
+        a_sunday,
+        {"week": LATER_WEEK},
+        ((SUNDAY_CASE_MONDAY_SET, "not_yet"),),
+        (SUNDAY_CASE_MONDAY_SET,),
+        "1 assignment · Updates unavailable",
+        None,
+    ),
+    "one of two, the other not Done": Unread(
+        ordinary_week,
+        {},
+        (),
+        (WEEK_DUE_LATER_DONE,),
+        WEEK_AS_IT_IS,
+        f"2 assignments · Updates unavailable for 1 · {THE_OTHER_IS_NOT}",
+    ),
+    "one of two, the other Done": Unread(
+        ordinary_week,
+        {},
+        ((WEEK_DUE_LATER, "not_yet"),),
+        (WEEK_DUE_LATER,),
+        WEEK_AS_IT_IS,
+        f"2 assignments · Updates unavailable for 1 · {THE_OTHER_IS}",
+    ),
+    "one of two Done records": Unread(
+        all_finished_week,
+        {},
+        (),
+        (WEEK_DUE_LATER,),
+        "9 assignments · 9 marked Done",
+        f"2 assignments · Updates unavailable for 1 · {THE_OTHER_IS}",
+    ),
+    "two of three, the other not Done": Unread(
+        other_weeks,
+        {"week": PAST_WEEK},
+        ((PAST_WEEK_LATER_OLD, "not_yet"),),
+        (PAST_WEEK_LATER_DONE, PAST_WEEK_LATER_OLD),
+        "2 assignments · 1 marked Done",
+        f"3 assignments · Updates unavailable for 2 · {THE_OTHER_IS_NOT}",
+    ),
+    "two of three, the other Done": Unread(
+        other_weeks,
+        {"week": PAST_WEEK},
+        ((PAST_WEEK_LATER, "done"), (PAST_WEEK_LATER_OLD, "done")),
+        (PAST_WEEK_LATER, PAST_WEEK_LATER_OLD),
+        "2 assignments · 1 marked Done",
+        f"3 assignments · Updates unavailable for 2 · {THE_OTHER_IS}",
+    ),
+}
+"""The made-up weeks whose update records are made unreadable, by what is spoiled."""
+
+
+def headings_of(built: Unread) -> tuple[str, str]:
+    """The names of the two sections on the page of the week this state shows."""
+    this = "that" if "week" in built.params else "this"
+    return f"Due {this} week", f"Assigned {this} week, due later"
+
+
+def unread_page(built: Unread, way: str, reader: str, tmp_path: pathlib.Path) -> str:
+    """The main part of the week's page after the state's updates are saved and the
+    records it names are made unreadable this way."""
+    column, value = UNREADABLE_WAYS[way]
+    with reading(reader, tmp_path) as client:
+        built.make(client)
+        store = store_of(client)
+        for name, status in built.saved:
+            reported(store, status, name)
+        for name in built.spoiled:
+            spoil(store, "student_reports", column, value, name)
+        return main_of(page_of(client, **built.params))
+
+
+def has_section(page: str, heading: str) -> bool:
+    """Whether the page has a section under exactly this list heading."""
+    return any(words(found.group(1)) == heading for found in LIST_HEADING.finditer(page))
+
+
+def count_or_none(page: str, heading: str) -> str | None:
+    """A section's one count line in words, or None when the page has no such section or
+    the section counts nothing."""
+    if not has_section(page, heading):
+        return None
+    found = COUNT_LINE.findall(section_of(page, heading))
+    if not found:
+        return None
+    (line,) = found
+    return words(line)
+
+
+def status_said(card: str) -> str:
+    """What a card says of her update and of turning it in with every fold closed: its
+    status line, which sits in no fold of the card."""
+    closed = card
+    for fold in top_folds(card):
+        closed = closed.replace(fold, "", 1)
+    found = STATUS_LINE.search(closed)
+    assert found is not None, card[:200]
+    return words(found.group(1))
+
+
+def cards_read(section: str) -> tuple[list[str], list[str]]:
+    """Read from a section's own cards: those whose status line says the updates can't be
+    read and, among the others, those whose status line carries a Done update."""
+    unread, done = [], []
+    for name in CARD_ID.findall(section):
+        said = status_said(card_of(section, name))
+        if CANT_BE_READ in said:
+            unread.append(name)
+        elif "update: Done" in said:
+            done.append(name)
+    return unread, done
+
+
+def line_for(assignments: int, unread: int, done: int) -> str:
+    """The count line of a section with this many assignments, this many of them with
+    updates that can't be read, and this many Done updates among the others."""
+    size = f"{assignments} assignment{'' if assignments == 1 else 's'}"
+    others = assignments - unread
+    if unread == 0:
+        return f"{size} · {done} marked Done"
+    if assignments == 1:
+        return f"{size} · Updates unavailable"
+    if others == 0:
+        return f"{size} · Updates unavailable for all {assignments}"
+    if others == 1:
+        return f"{size} · Updates unavailable for {unread} · " + (
+            THE_OTHER_IS if done else THE_OTHER_IS_NOT
+        )
+    return f"{size} · Updates unavailable for {unread} · {done} of the other {others} marked Done"
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("way", list(UNREADABLE_WAYS))
+@pytest.mark.parametrize("state", list(UNREAD))
+def test_a_section_says_how_many_updates_are_unavailable_and_counts_done_among_the_others(
+    state: str, way: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """A section's count line, whole, for every reader and whichever part of a stored
+    update can't be read. With every record readable it counts the Done updates. With
+    some unreadable it says for how many updates are unavailable and counts the Done
+    updates of the others, or, with one other assignment, says whether that one is marked
+    Done. With every record unreadable it says updates are unavailable for all of them,
+    and for a single assignment only that updates are unavailable. A section with every
+    record readable keeps its line beside one that does not."""
+    built = UNREAD[state]
+    page = unread_page(built, way, reader, tmp_path)
+
+    week, later = headings_of(built)
+    assert count_or_none(page, week) == built.week
+    assert count_or_none(page, later) == built.later
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("way", list(UNREADABLE_WAYS))
+@pytest.mark.parametrize("state", list(UNREAD))
+def test_a_sections_count_is_what_its_own_cards_say(
+    state: str, way: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """Read from the page alone: the cards of a section whose status line says the updates
+    can't be read are the ones made unreadable, and the section's count line is the
+    wording for its number of cards, that number of unreadable ones, and the Done updates
+    the other cards' status lines carry."""
+    built = UNREAD[state]
+    page = unread_page(built, way, reader, tmp_path)
+
+    counted = 0
+    for heading in headings_of(built):
+        if count_or_none(page, heading) is None:
+            continue
+        counted += 1
+        section = section_of(page, heading)
+        names = CARD_ID.findall(section)
+        unread, done = cards_read(section)
+        assert sorted(unread) == sorted(name for name in built.spoiled if name in names)
+        assert count_said(section) == line_for(len(names), len(unread), len(done))
+    assert counted
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("way", list(UNREADABLE_WAYS))
+@pytest.mark.parametrize("state", list(UNREAD))
+def test_a_card_whose_updates_cannot_be_read_is_in_the_open_and_each_number_counts_its_cards(
+    state: str, way: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """A card whose updates can't be read sits outside the fold of finished work and says
+    so in the reader's words with every fold closed. The fold of finished work stays
+    closed and its number is the cards inside it, a section holding such a card does not
+    say each assignment has a Done update, and for a parent each deadline group's number
+    is the cards under its heading, the unreadable card under exactly one."""
+    built = UNREAD[state]
+    page = unread_page(built, way, reader, tmp_path)
+
+    whose = "Her" if reads_as_parent(reader) else "Your"
+    for heading in headings_of(built):
+        if not has_section(page, heading):
+            continue
+        section = section_of(page, heading)
+        here = [name for name in built.spoiled if name in CARD_ID.findall(section)]
+        in_the_open = CARD_ID.findall(unfinished_of(section))
+        for name in here:
+            assert name in in_the_open
+            assert f"{whose} {CANT_BE_READ}" in status_said(card_of(section, name))
+        for opened, summary, held in finished_of(section):
+            assert not opened
+            number = NUMBER_SHOWN.search(summary)
+            assert number is not None, summary
+            assert int(number.group(1)) == len(held)
+        if here:
+            assert EACH_DONE not in words(section)
+        if reads_as_parent(reader):
+            groups = groups_of(section)
+            assert groups[0] == ("", [])
+            for group, cards in groups[1:]:
+                number = NUMBER_SHOWN.search(group)
+                assert number is not None, group
+                assert int(number.group(1)) == len(cards)
+            for name in here:
+                assert sum(name in cards for _, cards in groups) == 1
+
+
+def a_card(name: str, status: str | None, *, unavailable: bool = False) -> StudentAssignmentView:
+    """One card as a section reads it: its update status and whether the card says its
+    updates can't be read."""
+    return StudentAssignmentView(
+        assignment_id=name,
+        course="Geometry",
+        title=name,
+        due_date=date(2026, 8, 21),
+        submission_status="not_started",
+        deadline_confidence=SourceConfidence.UNVERIFIED,
+        source_channels=[],
+        disagreement=[],
+        update_status=status,
+        updates_unavailable=unavailable,
+    )
+
+
+def test_a_card_that_says_its_updates_are_unavailable_is_never_counted_as_done() -> None:
+    """A section goes by each card's own word that its updates can't be read: such a card
+    is counted among the unavailable and never as Done, even while it carries a Done
+    status, and a section holding one does not say each assignment has a Done update."""
+    cards = [a_card("kept-status", "done", unavailable=True), a_card("done", "done")]
+    section = week_section(cards, set(), set(), date(2026, 8, 19), rest=None)
+
+    assert (section.assignments, section.updates_unavailable, section.marked_done) == (2, 1, 1)
+    assert not section.all_done
+    readable = week_section(cards[1:], set(), set(), date(2026, 8, 19), rest=None)
+    assert (readable.assignments, readable.updates_unavailable, readable.marked_done) == (1, 0, 1)
+    assert readable.all_done
+
+
+def counts_as_written(page: str) -> tuple[str, str]:
+    """The count lines of the current week's two sections, each as the page wrote it."""
+    (week,) = COUNT_LINE.findall(section_of(page, "Due this week"))
+    (later,) = COUNT_LINE.findall(section_of(page, "Assigned this week, due later"))
+    return week, later
+
+
+# where the unreadable record is: (the assignment, which of the two sections holds it, and
+# that section's whole count line)
+CONFINED: Final[dict[str, tuple[str, int, str]]] = {
+    "the week's section": (
+        WEEK_DONE,
+        0,
+        "9 assignments · Updates unavailable for 1 · 0 of the other 8 marked Done",
+    ),
+    "the later work": (
+        WEEK_DUE_LATER_DONE,
+        1,
+        f"2 assignments · Updates unavailable for 1 · {THE_OTHER_IS_NOT}",
+    ),
+}
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("way", list(UNREADABLE_WAYS))
+@pytest.mark.parametrize("confined", list(CONFINED))
+def test_updates_unreadable_in_one_section_leave_the_other_sections_count_byte_for_byte(
+    confined: str, way: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """An update record that can't be read changes the count line of its own section
+    alone: the other section's line is written exactly as with every record readable.
+    The changed line is written with a straight apostrophe, one space around each dot
+    and no period at its end."""
+    name, at, said = CONFINED[confined]
+    column, value = UNREADABLE_WAYS[way]
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        before = counts_as_written(main_of(page_of(client)))
+        spoil(store_of(client), "student_reports", column, value, name)
+        shown = counts_as_written(main_of(page_of(client)))
+
+    assert (words(before[0]), words(before[1])) == (WEEK_AS_IT_IS, LATER_AS_IT_IS)
+    assert shown[1 - at] == before[1 - at]
+    assert words(shown[at]) == said
+    assert shown[at] == said.replace("·", "&middot;")
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("unread", ["a hand-in record", "a parent's check"])
+def test_a_hand_in_record_or_a_parents_check_that_cannot_be_read_leaves_both_counts_as_written(
+    unread: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """A hand-in record or a parent's check that can't be read is said on its card and
+    changes neither section's count line, which count her updates alone."""
+    whose = WEEK_DUE_BEFORE_TODAY
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        store = store_of(client)
+        if unread == "a parent's check":
+            reported(store, "done", whose)
+            basis = status_of(store, whose).check_basis
+            assert basis is not None
+            store.mark_checked(
+                whose,
+                basis,
+                None,
+                expected_check=None,
+                basis_now=lambda: status_of(store, whose).check_basis,
+                now=NOW,
+                today=PLAN_DATE,
+            )
+        before = counts_as_written(main_of(page_of(client)))
+        if unread == "a parent's check":
+            spoil(store, "family_checks", "operation", "erased", whose)
+        else:
+            spoil(store, "hand_in_events", "state", "none-of-the-four", WEEK_DUE_TODAY)
+        page = main_of(page_of(client))
+
+    if unread == "a parent's check":
+        assert "A parent's check on this assignment can't be read right now." in words(page)
+        assert words(before[0]) == "9 assignments · 2 marked Done"
+    else:
+        assert "The hand-in record cannot be read right now." in words(page)
+        assert words(before[0]) == WEEK_AS_IT_IS
+    assert words(before[1]) == LATER_AS_IT_IS
+    assert counts_as_written(page) == before
 
 
 # while a card is held: (the card she marks Done, its section, its fold's name, the other

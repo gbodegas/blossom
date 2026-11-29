@@ -1916,7 +1916,9 @@ def source_label(
     The channels that gave the record's date are named, "School portal" or
     "School portal and your report"; a date only the family has is "Entered by
     the family". Disagreement, contradiction, and claims that could not be
-    read are said in a line of their own instead.
+    read are said in a line of their own instead. The label names her own
+    report as the page says it to her; the template of a week card writes it
+    as "her report" for a signed-in parent.
     """
     if confidence is SourceConfidence.UNVERIFIED:
         return "" if unreadable else "Entered by the family"
@@ -3454,15 +3456,19 @@ class WeekSection:
     """One section of the week as the page draws it: the week's homework, or the work given
     out in the week and due later.
 
-    ``assignments`` counts every assignment of the section and ``marked_done`` those whose
-    saved update is Done, wherever a card held in place is drawn. ``active`` is the cards
-    drawn in the open and ``finished`` the cards drawn in the section's fold of finished
-    work, each in the order the week holds them. ``groups`` is the active cards by deadline
-    for a parent, and empty for every other reader. ``finished_open`` says the fold holds a
-    card the response is about, so it is drawn open.
+    ``assignments`` counts every assignment of the section, ``updates_unavailable`` those
+    whose update record can't be read, whichever part of it fails, and ``marked_done``
+    those among the others whose saved update is Done, wherever a card held in place is
+    drawn. An assignment whose updates can't be read is never counted as Done, whatever
+    its stored status says. ``active`` is the cards drawn in the open and ``finished`` the
+    cards drawn in the section's fold of finished work, each in the order the week holds
+    them. ``groups`` is the active cards by deadline for a parent, and empty for every
+    other reader. ``finished_open`` says the fold holds a card the response is about, so
+    it is drawn open.
     """
 
     assignments: int
+    updates_unavailable: int
     marked_done: int
     active: list[StudentAssignmentView]
     finished: list[StudentAssignmentView]
@@ -3471,8 +3477,9 @@ class WeekSection:
 
     @property
     def all_done(self) -> bool:
-        """Whether the section has assignments and each has a Done update."""
-        return 0 < self.assignments == self.marked_done
+        """Whether the section has assignments, every update record can be read, and
+        each assignment has a Done update."""
+        return self.updates_unavailable == 0 and 0 < self.assignments == self.marked_done
 
 
 def date_in_doubt(card: StudentAssignmentView) -> bool:
@@ -3520,14 +3527,18 @@ def week_section(
     *,
     rest: str | None,
 ) -> WeekSection:
-    """One section of the week from its cards: its two counts, the cards drawn in the open
-    and those drawn in its fold of finished work, and, when ``rest`` names the last group,
-    the open cards by deadline for a parent."""
+    """One section of the week from its cards: its counts, the cards drawn in the open and
+    those drawn in its fold of finished work, and, when ``rest`` names the last group, the
+    open cards by deadline for a parent. The Done updates are counted among the cards
+    whose update record can be read."""
     active = [card for card in cards if card.assignment_id not in shown_done]
     finished = [card for card in cards if card.assignment_id in shown_done]
     return WeekSection(
         assignments=len(cards),
-        marked_done=sum(card.update_status == DONE for card in cards),
+        updates_unavailable=sum(card.updates_unavailable for card in cards),
+        marked_done=sum(
+            card.update_status == DONE and not card.updates_unavailable for card in cards
+        ),
         active=active,
         finished=finished,
         groups=[] if rest is None else deadline_groups(active, today, rest),
