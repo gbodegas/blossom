@@ -38,10 +38,16 @@ With the app running as the README describes:
   to Sunday, every assignment saying where its due date came from, and the
   work assigned that week and due after it. `?week=` with any date shows the
   week that holds it, and `?run=<run id>` says how that planning run stands.
-  Each card takes her update, Done or Not yet with an
-  optional note, through a form alone, and offers to change or undo it; work
-  she has reported done folds under the active cards, and a card she saves
-  stays where it was until her next visit. There is no JSON route for her
+  Each card is compact: its class, title and due line, what the school
+  reports, and one line with her update and what she said about turning it
+  in. Its Update fold takes her update, Done or Not yet with an optional
+  note, through a form alone, and offers to change or undo it; Details and
+  Read instructions lead to the assignment's details, where each source's
+  claim about the date and the school's instructions are read. Each of the
+  two sections counts its assignments and those marked Done, work she has
+  reported done folds once in each section under the cards in the open, and
+  a card she saves stays where it was until her next visit. A parent reads
+  each section's cards grouped by deadline. There is no JSON route for her
   updates.
 - <http://127.0.0.1:8000/student/assignments/ASSIGNMENT-ID> is one
   assignment's details: its current record, her update through the same form
@@ -933,16 +939,17 @@ them; an instruction longer than any paste, kept from before, travels by its
 row, in a choice shown as not saved too, even while its card waits on which
 homework it is.
 
-Her card, the lists of work due later, and the family page's rows show the
+The family page's rows show the
 instructions that apply as "From the school", in the order of their words,
 which means nothing else, with any said before, or waiting for review, in a
-fold beneath. The assignment's details say them first, before her update, in
+fold beneath. A card on her week leaves them to the assignment's details and
+says only when they cannot be read. The assignment's details say them first, before her update, in
 the same order, each named by the channel its own row came from, "From the
 school portal" or "From the school email", or "From the school" when the row
 keeps none; what waits for a parent's review, a school note left in the old
 note field included, is listed in the open under its own heading, and only
-what was said before is folded. A card or a row whose instructions apply or
-wait links to them with "Read instructions". The page says these are the
+what was said before is folded. A card on her week whose instructions apply or
+wait links to them with "Read instructions". The family page says these are the
 school's words, and that which of them apply is the family's choice, which
 changes neither the school's record nor her own updates. The family's
 reading of the details, and the family page's rows, offer "Review school
@@ -1099,8 +1106,8 @@ the sample's folder, so a fresh sample shows the set in its own checkout's
 `data/sample/`.
 
 Her page shows two items due that week as active cards, each saying its
-date is from the school portal, the signed syllabus folded under "Reported
-done (1)" as her own update, and the reading log, assigned that Monday and
+date is from the school portal, the signed syllabus folded under "Finished,
+due this week (1)" as her own update, and the reading log, assigned that Monday and
 due the next, under "Assigned this week, due later"; the following week shows
 the same reading log as due. The syllabus update is the one report the set
 carries, in `data/sample/student_reports.json`, seeded with the assignments

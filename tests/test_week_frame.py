@@ -29,10 +29,12 @@ from blossom.settings import STATIC_PATH as STATIC
 from blossom.settings import TEMPLATE_PATH as TEMPLATES
 from tests.support import (
     SAME_ORIGIN,
+    card_of,
     fixture_settings,
     fresh_signal_fields,
     outside_earlier_work,
     report,
+    section_of,
     shown_heading,
 )
 
@@ -79,10 +81,14 @@ def test_work_due_after_the_week_is_listed_as_assigned_not_shown_as_due() -> Non
     assert "Science fair topic proposal" in cards
     assert "Quadratic modeling problem set" not in cards
     assert "Reading log, week one" not in cards
-    assert "<strong>Quadratic modeling problem set</strong> &middot; Algebra II" in after
-    assert "Due Monday, August 24" in after
-    assert "<strong>Reading log, week one</strong> &middot; English" in after
-    assert "Due Tuesday, August 25" in after
+    algebra = card_of(after, "assignment-algebra-set")
+    assert '<p class="course">Algebra II</p>' in algebra
+    assert ">Quadratic modeling problem set</h3>" in algebra
+    assert "Due Monday, August 24" in algebra
+    log = card_of(after, "assignment-reading-log")
+    assert '<p class="course">English</p>' in log
+    assert ">Reading log, week one</h3>" in log
+    assert "Due Tuesday, August 25" in log
 
 
 def test_the_next_week_is_a_page_of_its_own() -> None:
@@ -175,8 +181,10 @@ def test_work_assigned_this_week_is_due_later_only_when_it_is(tmp_path: pathlib.
     _, shown = page(BLOSSOM_FIXTURE_PATH=str(tmp_path))
     _, week_before = page(week="2026-08-10", BLOSSOM_FIXTURE_PATH=str(tmp_path))
 
-    assert "<strong>Due after the week</strong> &middot; Science" in shown
-    assert "Due Thursday, August 27" in shown
+    later_card = card_of(section_of(shown, "Assigned this week, due later"), "later")
+    assert '<p class="course">Science</p>' in later_card
+    assert ">Due after the week</h3>" in later_card
+    assert "Due Thursday, August 27" in later_card
     assert "Due before the week" not in outside_earlier_work(shown)
     assert "Due before the week" in week_before
 
@@ -189,8 +197,10 @@ def test_work_due_in_another_year_says_which(tmp_path: pathlib.Path) -> None:
 
     _, shown = page(BLOSSOM_FIXTURE_PATH=str(tmp_path))
 
-    assert "<strong>Long project</strong> &middot; Science" in shown
-    assert "Due Friday, August 27, 2027" in shown
+    project = card_of(section_of(shown, "Assigned this week, due later"), "next-year")
+    assert '<p class="course">Science</p>' in project
+    assert ">Long project</h3>" in project
+    assert "Due Friday, August 27, 2027" in project
 
 
 def test_the_parents_accepted_review_keeps_its_sage_state() -> None:
@@ -320,7 +330,9 @@ last line of its comment."""
 
 def test_her_week_s_homework_panels_narrow_rule_is_pinned_and_only_her_week_writes_them() -> None:
     """Each pinned text occurs once, so no selector stands before, between or after the two
-    panel classes the rule lists; and only her week's two templates write a panel with either."""
+    panel classes the rule lists; and only her week's two templates write a panel with either:
+    the card shown apart, and the earlier homework to check. The work given out for later is
+    cards under a heading, in no panel."""
     styles = (STATIC / "blossom.css").read_text(encoding="utf-8")
     writers = {
         page.name: text
@@ -335,7 +347,8 @@ def test_her_week_s_homework_panels_narrow_rule_is_pinned_and_only_her_week_writ
     assert styles.count(".panel.apart") == 4
     assert sorted(writers) == ["student_due_this_week.html", "student_earlier_work.html"]
     assert writers["student_due_this_week.html"].count('<section class="panel apart">') == 1
-    assert writers["student_due_this_week.html"].count('<section class="panel assigned">') == 1
+    assert 'class="panel assigned' not in writers["student_due_this_week.html"]
+    assert writers["student_due_this_week.html"].count('<h2 class="list-heading">Assigned') == 1
     assert writers["student_earlier_work.html"].count('class="panel assigned earlier-work"') == 1
 
 
@@ -432,8 +445,8 @@ can't be read as a date, and the school's alone against the record's."""
 
 
 def later_rows(tmp_path: pathlib.Path, done: str | None = None) -> tuple[dict[str, str], str]:
-    """Each row due later on her week, by its id, with ``done`` reported done, and the
-    details page its evidence link names, for the disputed row."""
+    """Each card of the work due later on her week, by its id, with ``done`` reported done,
+    and the details page its evidence link names, for the disputed one."""
     rows = [
         dict(FIXTURE_ROW, assignment_id=name, title=title, due_date="2026-08-27")
         for name, title in LATER_ROWS.items()
@@ -462,10 +475,9 @@ def later_rows(tmp_path: pathlib.Path, done: str | None = None) -> tuple[dict[st
             report(client, done, "done", week=MONDAY)
         shown = client.get("/student/due-this-week").text
         later = shown.partition("Assigned this week, due later")[2]
-        found = {
-            name: later.split(f"<strong>{title}</strong>", 1)[1].split("</li>", 1)[0]
-            for name, title in LATER_ROWS.items()
-        }
+        found = {name: card_of(later, name) for name in LATER_ROWS}
+        for name, title in LATER_ROWS.items():
+            assert f">{title}</h3>" in found[name]
         evidence = html.unescape(re.findall(r'href="([^"]*#evidence)"', found["disputed"])[0])
         details = client.get(evidence).text
     return found, details
@@ -475,18 +487,20 @@ def later_rows(tmp_path: pathlib.Path, done: str | None = None) -> tuple[dict[st
 def test_a_row_due_later_says_how_its_date_stands_and_links_to_what_the_sources_say(
     tmp_path: pathlib.Path, done: str | None
 ) -> None:
-    """A row due later, to do or reported done, shows its date as a card does: the date and
-    its source when sources agree, the recorded date with a banner when they disagree or
-    the school says otherwise, and the claim that couldn't be read. Nothing is chosen; the
-    banner links to the evidence on that assignment's details."""
+    """A card of work due later, with no update or reported done, shows its date as a card
+    of the week does: the date and its source on the due line when sources agree, the
+    recorded date with a banner when they disagree or the school says otherwise, and the
+    claim that couldn't be read. Nothing is chosen; the banner links to the evidence on
+    that assignment's details."""
     rows, details = later_rows(tmp_path, done)
     evidence = {
         name: details_href(name, fragment="evidence", return_to="week", week=MONDAY)
         for name in ("disputed", "contradicted")
     }
 
-    assert "Due Thursday, August 27" in rows["agreed"]
-    assert '<span class="source">' in rows["agreed"].split("</p>", 1)[0]
+    due_line = rows["agreed"].split('<p class="due">', 1)[1].split("</p>", 1)[0]
+    assert "Due Thursday, August 27" in due_line
+    assert '<span class="source">' in due_line
     assert "Check this date." not in rows["agreed"]
     assert "Recorded date Thursday, August 27" in rows["disputed"]
     assert "Sources disagree about it, and nothing has been chosen for you." in rows["disputed"]

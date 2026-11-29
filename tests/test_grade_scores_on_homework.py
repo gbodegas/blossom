@@ -153,6 +153,7 @@ from tests.support import (
     save_grade,
     school_said,
     scripted_graphs,
+    section_of,
     sign_in_as,
     state_of,
     store_of,
@@ -293,9 +294,9 @@ def ways_in_on(page: str) -> list[tuple[str, str, str]]:
 
 
 def due_later(page: str) -> str:
-    """The section of rows assigned in the week and due later, whole."""
-    start = page.index('<section class="panel assigned">')
-    return page[start : page.index("</section>", start)]
+    """The section of cards assigned in the week and due later, whole: from its heading to
+    the next section, its fold of finished work included."""
+    return section_of(page, "Assigned this week, due later")
 
 
 def earlier_row(page: str, title: str) -> str:
@@ -316,6 +317,15 @@ def above_details(row: str, title: str) -> list[str]:
         rf'aria-label="Details: {re.escape(title)}, {BIOLOGY}">Details</a>'
     )
     return [html.unescape(name) for _, _, name in re.findall(SCORE.pattern + details, row)]
+
+
+def above_a_cards_actions(card: str, title: str) -> list[str]:
+    """The name of each score link in a card that sits in a paragraph of its own above the
+    card's Update fold, which the card's Details link follows."""
+    update = card.index('<details class="card-update"')
+    details = card.index(f'aria-label="Details: {title}, {BIOLOGY}">Details</a>')
+    assert update < details
+    return [html.unescape(found.group(3)) for found in SCORE.finditer(card[:update])]
 
 
 def without_scores(page: str) -> str:
@@ -346,8 +356,8 @@ def test_a_card_shows_class_details_line_for_its_result_and_a_link_to_it() -> No
 
 
 def test_each_place_that_lists_an_assignment_shows_the_same_line_and_link() -> None:
-    """An active card, a Done card, the card outside the week shown, the rows due later, active
-    and done, the earlier-work rows, shown and folded, and the details."""
+    """An active card, a Done card, the card outside the week shown, the cards due later,
+    active and done, the earlier-work rows, shown and folded, and the details."""
     with browser() as client:
         store = store_of(client)
         store.put_on_record(
@@ -410,9 +420,10 @@ def test_each_place_that_lists_an_assignment_shows_the_same_line_and_link() -> N
 
 
 def test_a_row_writes_grade_details_in_a_paragraph_of_its_own_above_details() -> None:
-    """The rows due later, active and done, and the earlier-work rows, shown and folded, write
-    the link as a card does, in a paragraph of its own, with the row's Details link next. A
-    row with no score is written as it is with no class on record."""
+    """The cards due later, active and done, write the link in a paragraph of its own above
+    the card's Update and Details, and the earlier-work rows, shown and folded, write it in a
+    paragraph of its own with the row's Details link next. A card or row with no score is
+    written as it is with no class on record."""
     poster_id, poster = "assignment-safety-poster", "Lab Safety Poster"
     notes = "Reading Notes"
     with browser() as client:
@@ -436,11 +447,11 @@ def test_a_row_writes_grade_details_in_a_paragraph_of_its_own_above_details() ->
 
     bare_later, later, done_later = (due_later(page) for page in (bare, week, done_week))
     fold = week[week.index('<details class="steps earlier-more"') :]
-    assert above_details(card_for(later, DIAGRAM_ID), DIAGRAM) == [
+    assert above_a_cards_actions(card_for(later, DIAGRAM_ID), DIAGRAM) == [
         f"Grade details: {DIAGRAM}, {BIOLOGY}"
     ]
     assert DIAGRAM_ID in done_later.split('<details class="steps reported-done"')[1]
-    assert above_details(card_for(done_later, DIAGRAM_ID), DIAGRAM) == [
+    assert above_a_cards_actions(card_for(done_later, DIAGRAM_ID), DIAGRAM) == [
         f"Grade details: {DIAGRAM}, {BIOLOGY}"
     ]
     assert above_details(earlier_row(week, PRACTICE), PRACTICE) == [
@@ -449,14 +460,17 @@ def test_a_row_writes_grade_details_in_a_paragraph_of_its_own_above_details() ->
     assert above_details(earlier_row(fold, OSMOSIS), OSMOSIS) == [
         f"Grade details: {OSMOSIS}, {BIOLOGY}"
     ]
-    for row, with_no_class in (
-        (card_for(later, poster_id), card_for(bare_later, poster_id)),
-        (earlier_row(week, notes), earlier_row(bare, notes)),
-    ):
-        assert row == with_no_class
-        assert "School score" not in row
-        assert '<p class="details-link">' not in row
-        assert row.count('<a class="details-link assignment-link" href="') == 1
+    card, card_with_no_class = card_for(later, poster_id), card_for(bare_later, poster_id)
+    assert card == card_with_no_class
+    assert "School score" not in card
+    assert "Grade details" not in card
+    assert card.count('<p class="details-link">') == 1
+    assert above_a_cards_actions(card, poster) == []
+    row, row_with_no_class = earlier_row(week, notes), earlier_row(bare, notes)
+    assert row == row_with_no_class
+    assert "School score" not in row
+    assert '<p class="details-link">' not in row
+    assert row.count('<a class="details-link assignment-link" href="') == 1
 
 
 def test_the_to_turn_in_rows_and_the_plan_s_rows_keep_no_score() -> None:
@@ -3690,7 +3704,7 @@ def conflicting(client: TestClient, result_id: str) -> None:
 
 
 def test_with_no_link_on_record_each_place_writes_its_line_and_link_in_these_exact_bytes() -> None:
-    """A card, the card outside the week shown, the rows due later, active and done, the
+    """A card, the card outside the week shown, the cards due later, active and done, the
     earlier-work rows and the details: each writes the text below, spaces and line breaks
     included, and the page without it is the page with no class on record."""
     rows = {LOG_ID: LOG, DIAGRAM_ID: DIAGRAM, PRACTICE_ID: PRACTICE, OSMOSIS_ID: OSMOSIS}
@@ -3735,8 +3749,8 @@ def test_with_no_link_on_record_each_place_writes_its_line_and_link_in_these_exa
             f'aria-label="Grade details: {title}, {BIOLOGY}">Grade details</a></p>'
         )
 
-    week = [written(LOG, 6), written(DIAGRAM, 12), written(PRACTICE, 2), written(OSMOSIS, 2)]
-    done = [written(LOG, 6), written(DIAGRAM, 16), written(PRACTICE, 2), written(OSMOSIS, 2)]
+    week = [written(LOG, 6), written(DIAGRAM, 6), written(PRACTICE, 2), written(OSMOSIS, 2)]
+    done = week
     section = (
         f'\n    <section>\n      <h2 class="update-heading">{HEADING}</h2>{written(LOG, 6)}'
         "\n    </section>"
@@ -3823,8 +3837,8 @@ def test_each_place_shows_the_count_of_an_assignment_s_results_and_one_way_to_th
         "an active card": (card_for(week, LOG_ID), LOG),
         "the card outside the week shown": (card_for(outside, LOG_ID), LOG),
         "a Done card": (card_for(done_week, LOG_ID), LOG),
-        "a row due later": (card_for(later, DIAGRAM_ID), DIAGRAM),
-        "a done row due later": (card_for(done_later, DIAGRAM_ID), DIAGRAM),
+        "a card due later": (card_for(later, DIAGRAM_ID), DIAGRAM),
+        "a done card due later": (card_for(done_later, DIAGRAM_ID), DIAGRAM),
         "an earlier-work row": (earlier_row(week, PRACTICE), PRACTICE),
         "a folded earlier-work row": (earlier_row(fold, OSMOSIS), OSMOSIS),
     }

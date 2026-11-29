@@ -64,6 +64,7 @@ from tests.support import (
     landing_in,
     planned,
     school_missing,
+    section_of,
     signed_in,
     signed_in_household,
     store_of,
@@ -723,7 +724,9 @@ def test_the_instructions_are_said_whole_with_where_each_came_from(
     name each instruction's own channel, in the one order; say that none applies when none
     does, and that they cannot be read when they cannot, never both; list what waits for a
     parent's review in the open, apart from what applies; and fold only what was said
-    before. The card says the school's words as it does. Looking writes nothing."""
+    before. The card leaves the school's words to the details, for the same reader, and
+    links to them once with Read instructions when there is an instruction to read; when
+    they cannot be read it says so itself. Looking writes nothing."""
     arrange, shown, never = CASES[case]
     with reading(reader, tmp_path) as client:
         store = store_of(client)
@@ -765,13 +768,13 @@ def test_the_instructions_are_said_whole_with_where_each_came_from(
     set_unread = case == "unreadable" or case.endswith("cannot be read")
     offers_review = reader == "a parent" and something_kept and not set_unread
     assert ("Review school instructions</a>" in page) == offers_review
-    if case == "one applies":
-        assert f"From the school: {quoted(A)}" in card
-    if case.startswith("several"):
-        assert card.count("From the school: ") == 3
-    if case in ("one waiting", "two waiting"):
-        assert CARD_FOLD in card
-        assert in_a_fold(card, str(quoted(C)))
+    if case in ("one applies", "one waiting", "two waiting") or case.startswith("several"):
+        assert card.count(read_instructions(FIXTURE_WEEK)) == 1
+        assert card.count(">Read instructions</a>") == 1
+        assert "From the school" not in card
+        assert CARD_FOLD not in card
+        for said in (A, B, C, D):
+            assert str(quoted(said)) not in card
     if set_unread:
         assert UNAVAILABLE in card
         assert UNREADABLE_BESIDE_A_NOTE not in card
@@ -1504,10 +1507,8 @@ def read_instructions(week: str) -> str:
     )
 
 
-def read_instructions_in_a_row(week: str) -> str:
-    return read_instructions(week).replace(
-        '<a class="assignment-link"', '<a class="details-link assignment-link"'
-    )
+LATER = "Assigned this week, due later"
+"""The heading of the work given out in the week shown and due after it, on this week."""
 
 
 @pytest.mark.parametrize("reader", READERS)
@@ -1515,48 +1516,53 @@ def read_instructions_in_a_row(week: str) -> str:
 def test_read_instructions_is_on_every_card_and_row_with_instructions_to_read(
     tmp_path: pathlib.Path, state: str, reader: str
 ) -> None:
-    """On her card, the card shown apart, a card she reports done, and both lists of work
-    due later, a link to the instructions is beside Details when an instruction applies or
-    waits for review, and nowhere else. It carries the week shown, is outside the update and
-    every fold but Reported done, and lands on the instructions' heading."""
+    """On her card, the card shown apart, a card she reports done, and the cards of work due
+    later, in the open and reported done, a link to the instructions is beside Details when
+    an instruction applies or waits for review, and nowhere else. It carries the week shown,
+    is outside Update and every fold but the one of finished work, and lands on the
+    instructions' heading."""
     arrange, shown = LINK_STATES[state]
     with reading(reader, tmp_path) as client:
         store = store_of(client)
         arrange(store)
-        places = {"a card": card_for(client.get(HER_PAGE, headers=PAGE_HEADERS).text, ESSAY_ID)}
+        week_page = client.get(HER_PAGE, headers=PAGE_HEADERS).text
+        places = {"a card": (week_page, card_for(week_page, ESSAY_ID))}
         apart = client.get(
             HER_PAGE, params={"week": "2026-08-24", "show": ESSAY_ID}, headers=PAGE_HEADERS
         ).text
-        places["the card shown apart"] = card_for(
-            apart[apart.index('<section class="panel apart">') :], ESSAY_ID
+        places["the card shown apart"] = (
+            apart,
+            card_for(apart[apart.index('<section class="panel apart">') :], ESSAY_ID),
         )
         dated(store, date(2026, 8, 18), date(2026, 9, 1))
         later = client.get(HER_PAGE, headers=PAGE_HEADERS).text
-        places["a row due later"] = card_for(
-            later.split("<h2>Assigned this week, due later</h2>", 1)[1], ESSAY_ID
-        )
+        places["a card due later"] = (later, card_for(section_of(later, LATER), ESSAY_ID))
         reported(store, "done")
         later_done = client.get(HER_PAGE, headers=PAGE_HEADERS).text
-        places["a row due later she reports done"] = card_for(
-            later_done.split("<h2>Assigned this week, due later</h2>", 1)[1], ESSAY_ID
+        places["a card due later she reports done"] = (
+            later_done,
+            card_for(section_of(later_done, LATER), ESSAY_ID),
         )
         dated(store, None, date(2026, 8, 21))
         done = client.get(HER_PAGE, headers=PAGE_HEADERS).text
-        places["a card she reports done"] = card_for(done, ESSAY_ID)
+        places["a card she reports done"] = (done, card_for(done, ESSAY_ID))
         landed = client.get(f"{DETAILS}?return_to=week&week=2026-08-24", headers=PAGE_HEADERS).text
 
-    for place, card in places.items():
+    for place, (page, card) in places.items():
         week = "2026-08-24" if place == "the card shown apart" else FIXTURE_WEEK
-        link = read_instructions_in_a_row(week) if "row" in place else read_instructions(week)
+        link = read_instructions(week)
         assert (link in card) == shown, place
         assert card.count(">Read instructions</a>") == int(shown), place
         if not shown:
             continue
         assert card.index(link) > card.index(">Details</a>"), place
-        assert card.index(link) < card.index('<div class="update">'), place
+        around = folded_around(page, page.index(card) + card.index(link))
+        finished = [tag for tag in around if "reported-done" in tag]
+        assert around == finished, place
+        assert bool(finished) == ("reports done" in place), place
     for page, place in (
         (done, "a card she reports done"),
-        (later_done, "a row due later she reports done"),
+        (later_done, "a card due later she reports done"),
     ):
         if shown:
             around = folded_around(page, page.index(">Read instructions</a>"))

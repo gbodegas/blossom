@@ -48,17 +48,31 @@ from tests.support import (
     PAGE_HEADERS,
     PLAN_DATE,
     QUIZ_ID,
+    READERS,
     SAME_ORIGIN,
     SYLLABUS_ID,
     THEIRS,
     UNDONE_STILL_DONE,
     UNDONE_TO_NOTHING,
+    WEEK_DATE_IN_DOUBT,
+    WEEK_DUE_LATER,
+    WEEK_DUE_TOMORROW,
+    WEEK_INSTRUCTION,
+    WEEK_PARENT_NOTE,
+    WEEK_PARENT_SAYS_ANOTHER_DATE,
+    WEEK_UNREAD_CLAIM,
     Answer,
     browser,
+    card_of,
+    element_from,
     form_fields,
     hidden,
     landing_in,
+    main_of,
+    ordinary_week,
+    page_of,
     plan_form,
+    reading,
     report,
     reported,
     school_said,
@@ -67,6 +81,7 @@ from tests.support import (
     store_free_page,
     store_of,
     walkthrough,
+    words,
 )
 
 
@@ -814,3 +829,59 @@ def test_every_way_back_lands_where_it_says_and_opens_what_encloses_it() -> None
     assert f'<span id="update-{namesake}" tabindex="-1"></span>' in family_no_row
     assert family_no_row.count(f'id="update-{namesake}"') == 1
     assert "Marked checked" not in family_no_row
+
+
+# ------------------------------------------------------------- what her week's card leaves out
+
+
+def details_of(client: TestClient, assignment_id: str) -> str:
+    answer = client.get(f"/student/assignments/{assignment_id}", headers=PAGE_HEADERS)
+    assert answer.status_code == 200, answer.text[:300]
+    return main_of(answer.text)
+
+
+def evidence_of(details: str) -> str:
+    start = details.index('<section class="evidence" id="evidence"')
+    return element_from(details, start)
+
+
+@pytest.mark.parametrize("reader", ["her", "a parent"])
+def test_what_a_card_leaves_out_is_read_on_the_assignments_details(
+    reader: str, tmp_path: pathlib.Path
+) -> None:
+    """Every claim a source made about the date, a value that was not read as a date, a
+    family entry that differs, the school's instruction, a parent's note, and that a
+    parent entered the assignment are each on its details, for her and for a parent."""
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        doubted = evidence_of(details_of(client, WEEK_DATE_IN_DOUBT))
+        differs = evidence_of(details_of(client, WEEK_PARENT_SAYS_ANOTHER_DATE))
+        instructed = details_of(client, WEEK_DUE_TOMORROW)
+        entered = details_of(client, WEEK_DUE_LATER)
+
+    assert "What the sources say" in words(doubted)
+    for claim in ("school portal: 2026-08-20", "school email: 2026-08-22"):
+        assert f"<li>{claim}</li>" in doubted
+    assert f"family entry: {WEEK_UNREAD_CLAIM} Not read as a date." in words(doubted)
+    assert "<li>family entry: 2026-08-25</li>" in differs
+    assert "Instructions from the school" in words(instructed)
+    assert f'<q class="authored-text">{WEEK_INSTRUCTION}</q>' in instructed
+    assert f"A parent wrote: {WEEK_PARENT_NOTE}" in words(entered)
+    assert "Entered by a parent." in words(evidence_of(entered))
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_sources_that_disagree_are_said_to_be_below_only_where_they_are_listed(
+    reader: str, tmp_path: pathlib.Path
+) -> None:
+    """Where the sources disagree, the line under the date says they give different ones.
+    The details, which list the sources under it, say the sources below; the card on her
+    week, which leaves the list to the details, does not say below."""
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        card = words(card_of(main_of(page_of(client)), WEEK_DATE_IN_DOUBT))
+        details = words(details_of(client, WEEK_DATE_IN_DOUBT))
+
+    assert "Date from the family's record; the sources give different ones." in card
+    assert "sources below" not in card
+    assert "Date from the family's record; the sources below give different ones." in details

@@ -21,7 +21,8 @@ A link is inline unless a rule lays it out otherwise, and an inline box takes no
 minimum height, so a link to the details is as tall as a control only where
 the cascade gives it a box of its own and a minimum height of 44 pixels. The
 one that ends the hand-in line's sentence takes a box that stays in the line,
-and so do the titles that lead the rows of her To turn in list and of the
+and so do the link that ends a date warning on a card of her week, the titles
+that lead the rows of her To turn in list and of the
 family page's updates, the family page's link to adding assignments, the line
 of links under the homework notes, and the link that ends each homework note's
 row. Each link in her week's line of school reports to check stays in the words
@@ -942,18 +943,28 @@ TO_THE_DETAILS = {"Details": BOXED, "Other turn-in options": IN_THE_LINE}
 """Each link on her week to an assignment's details, by its words, with the layouts it may take:
 any box of its own for Details, and for Other turn-in options, in the Turning it in group, a
 box that keeps it in its line."""
-PLACES = frozenset(
-    {
-        "a card",
-        "a card she reports done",
-        "a row due later",
-        "a row due later she reports done",
-        "the card shown apart",
-    }
+PLACES = frozenset({"a card", "a card she reports done", "the card shown apart"})
+"""Every place on her week that holds both links to an assignment's details. The work given
+out for later is cards like the week's, in the open and in its own fold of finished work."""
+CARDS = PLACES
+EARLIER_ROW = "a row of earlier homework to check"
+ROWS = frozenset({EARLIER_ROW})
+"""The place whose Details link carries the details class itself and stands in no paragraph
+of that class."""
+HELD_BY = {"Details": PLACES | ROWS, "Other turn-in options": PLACES}
+"""The places each link to the details is found in."""
+EARLIER_ID = "assignment-fractions-sheet"
+"""Homework due the week before her week, with no update, which her week lists as earlier
+homework to check."""
+DUE_LATER = (LOG_ID, ALGEBRA_ID)
+"""The work her week lists as given out for later: the reading log, in the open, and the
+algebra set, which she reports done."""
+BANNER_RULE = (
+    ".assignment:not(.detail) > .confidence a {\n  display: inline-flex;\n"
+    "  align-items: center;\n  min-height: 2.75rem;\n}"
 )
-"""Every place on her week that holds the links to an assignment's details."""
-CARDS = PLACES - {"a row due later", "a row due later she reports done"}
-ROWS = PLACES - CARDS
+"""The rule for the link that ends a date warning on a card of her week."""
+TO_THE_SOURCES = "See what the sources say"
 DETAILS_RULE = (
     ".details-link a,\na.details-link {\n  display: inline-flex;\n  align-items: center;\n"
     "  min-height: 2.75rem;\n  margin: 0;\n}"
@@ -966,11 +977,15 @@ HER_WEEKS: dict[str, str] = {}
 
 @pytest.fixture
 def her_weeks() -> dict[str, str]:
-    """Her week with the essay and the algebra set reported done, and an earlier week whose
-    address names the reading log, which is outside it. Kept once rendered, as ``rendered`` is."""
+    """Her week with the essay and the algebra set reported done and homework from the week
+    before left with no update, and an earlier week whose address names the reading log,
+    which is outside it. Kept once rendered, as ``rendered`` is."""
     if HER_WEEKS:
         return HER_WEEKS
     with browser() as client:
+        state_of(client).project_state.upsert_assignments(
+            [due(EARLIER_ID, "Fractions sheet", PLAN_DATE - timedelta(days=7))]
+        )
         report(client, ESSAY_ID, "done")
         report(client, ALGEBRA_ID, "done")
         HER_WEEKS.update(
@@ -995,9 +1010,10 @@ def place_of(link: Element) -> str:
     above = link.ancestors()
     if any("apart" in item.classes for item in above):
         return "the card shown apart"
-    group = "a row due later" if any("assigned" in item.classes for item in above) else "a card"
+    if any("earlier-work" in item.classes for item in above):
+        return EARLIER_ROW
     folded = any(item.tag == "details" and "reported-done" in item.classes for item in above)
-    return f"{group} she reports done" if folded else group
+    return "a card she reports done" if folded else "a card"
 
 
 def height_px(value: str) -> float:
@@ -1022,11 +1038,15 @@ def short_of_a_control(sheet: Sheet, link: Element, view: View, layouts: frozens
 def test_every_link_to_the_details_is_as_tall_as_a_control(
     her_weeks: dict[str, str], words: str, width: int
 ) -> None:
-    """In every place on her week, at each width, with or without less motion: 44 pixels."""
+    """In every place on her week, the cards of the work given out for later among them, at
+    each width, with or without less motion: 44 pixels."""
     sheet = read_sheet(stylesheet())
     found = links_named(her_weeks, words)
+    this_week = links_named({"her week": her_weeks["her week"]}, words)
 
-    assert {place_of(link) for link in found} == PLACES
+    assert {place_of(link) for link in found} == HELD_BY[words]
+    for name in DUE_LATER:
+        assert any(name in link.attributes["href"] for link in this_week), name
     for view in (View(width), View(width, reduced_motion=True)):
         for link in found:
             where = (place_of(link), link.attributes["aria-label"], view)
@@ -1049,11 +1069,14 @@ def test_every_link_to_the_details_is_as_tall_as_a_control(
             id="the-rows-selector-broken",
         ),
         pytest.param(
-            DETAILS_RULE.replace("inline-flex", "inline"), PLACES, 0, id="laid-out-inline"
+            DETAILS_RULE.replace("inline-flex", "inline"), CARDS | ROWS, 0, id="laid-out-inline"
         ),
-        pytest.param(DETAILS_RULE.replace("2.75rem", "1.5rem"), PLACES, 0, id="too-short"),
+        pytest.param(DETAILS_RULE.replace("2.75rem", "1.5rem"), CARDS | ROWS, 0, id="too-short"),
         pytest.param(
-            f"@media (max-width: 30rem) {{\n{DETAILS_RULE}\n}}", PLACES, 480, id="only-on-a-phone"
+            f"@media (max-width: 30rem) {{\n{DETAILS_RULE}\n}}",
+            CARDS | ROWS,
+            480,
+            id="only-on-a-phone",
         ),
     ],
 )
@@ -1066,7 +1089,7 @@ def test_the_height_check_fails_when_the_details_rule_stops_doing_its_work(
     sheet = read_sheet(css.replace(DETAILS_RULE, becomes))
     found = links_named(her_weeks, "Details")
 
-    assert {place_of(link) for link in found} == PLACES
+    assert {place_of(link) for link in found} == HELD_BY["Details"]
     for link in found:
         for width in WIDTHS:
             expected = place_of(link) in short and width > fine_up_to
@@ -1099,6 +1122,53 @@ def test_the_height_check_fails_when_the_hand_in_rule_stops_doing_its_work(
     found = links_named(her_weeks, "Other turn-in options")
 
     assert {place_of(link) for link in found} == PLACES
+    for link in found:
+        for width in WIDTHS:
+            is_short = short_of_a_control(sheet, link, View(width), IN_THE_LINE)
+            assert is_short == (width > fine_up_to), (place_of(link), width)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_link_from_a_date_warning_to_the_sources_is_as_tall_as_a_control(
+    her_weeks: dict[str, str], width: int
+) -> None:
+    """On each card of her week whose date is in doubt, the link that ends the warning stays
+    in its sentence and is 44 pixels tall, at each width, with or without less motion."""
+    sheet = read_sheet(stylesheet())
+    found = links_named(her_weeks, TO_THE_SOURCES)
+
+    assert found
+    for view in (View(width), View(width, reduced_motion=True)):
+        for link in found:
+            where = (place_of(link), link.attributes["aria-label"], view)
+            assert link.attributes["aria-label"].startswith(f"{TO_THE_SOURCES}: "), where
+            assert link.attributes["href"].endswith("#evidence"), where
+            assert not short_of_a_control(sheet, link, view, IN_THE_LINE), where
+
+
+@pytest.mark.parametrize(
+    ("becomes", "fine_up_to"),
+    [
+        pytest.param(
+            BANNER_RULE.replace("> .confidence a {", "> .confidence b {"), 0, id="selector-broken"
+        ),
+        pytest.param(BANNER_RULE.replace("inline-flex", "inline"), 0, id="laid-out-inline"),
+        pytest.param(BANNER_RULE.replace("inline-flex", "flex"), 0, id="out-of-its-sentence"),
+        pytest.param(BANNER_RULE.replace("2.75rem", "1.5rem"), 0, id="too-short"),
+        pytest.param(f"@media (max-width: 30rem) {{\n{BANNER_RULE}\n}}", 480, id="only-on-a-phone"),
+    ],
+)
+def test_the_height_check_fails_when_the_date_warning_rule_stops_doing_its_work(
+    her_weeks: dict[str, str], becomes: str, fine_up_to: int
+) -> None:
+    """Every link from a date warning to the sources is short of a control on each screen the
+    broken rule leaves it."""
+    css = stylesheet()
+    assert css.count(BANNER_RULE) == 1
+    sheet = read_sheet(css.replace(BANNER_RULE, becomes))
+    found = links_named(her_weeks, TO_THE_SOURCES)
+
+    assert found
     for link in found:
         for width in WIDTHS:
             is_short = short_of_a_control(sheet, link, View(width), IN_THE_LINE)

@@ -958,6 +958,7 @@ a.assignment-link:focus-visible {
 h1#homework:focus,
 .assignment h2[tabindex="-1"]:focus,
 .card-title[tabindex="-1"]:focus,
+.assignment-title:focus,
 .assigned .row-title:focus,
 .card-gone:focus,
 .update .choice:focus,
@@ -1145,7 +1146,7 @@ h4.update-heading {
 }
 
 /* The link to the details keeps its small type and is as tall as the buttons, on its
-   own line on a card and at the end of a row due later. */
+   own line on a card and at the end of a row of earlier homework to check. */
 .details-link a,
 a.details-link {
   display: inline-flex;
@@ -2990,6 +2991,134 @@ details.reported-done[open] > summary .fold-hide {
 details.quiet-fold > summary {
   color: var(--text-soft);
   font-weight: 500;
+}
+
+/* A homework card on her week is compact: the class, the title, the due line, what the
+   school reports, one line with her update and what she said about turning it in, and a
+   row with Update, Details and Read instructions. The title is a heading under its
+   section or, for a parent, under a deadline group; it keeps that level and reads as a
+   card's title at one size in the heading face, and a long word in it breaks only where
+   the line can't hold it. A link to the card lands on the title with the class above it
+   and the card's edge in view. */
+.assignment-title {
+  margin: 0 0 0.6rem;
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+  scroll-margin-top: 3.25rem;
+}
+
+/* How many assignments a section has and how many are marked Done sit close under the
+   section's heading, and the line for a section that is all Done follows them. */
+.section-count {
+  margin: -0.4rem 0 0.75rem;
+}
+
+.section-done {
+  margin: 0 0 0.75rem;
+}
+
+/* A parent's deadline groups: a heading over the cards it holds, set off from the cards
+   of the group before it. */
+.deadline-group {
+  margin: 1.5rem 0 0.5rem;
+}
+
+/* What the school reports on a card: the pill, then the school's sentence. */
+.school-says {
+  margin: 0.35rem 0;
+  overflow-wrap: anywhere;
+}
+
+.school-says .pill,
+.card-status .pill {
+  margin-right: 0.5rem;
+}
+
+/* The card's one status line: her update, then what she said about turning it in. Each
+   part moves to a line of its own whole where the row can't hold both, and her own words
+   in it break only where they must. */
+.card-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 1.25rem;
+  margin: 0.5rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.status-part {
+  min-width: 0;
+}
+
+/* A record that can't be read is said in the line in the problem color and a heavier
+   weight, never by the color alone: the sentence says it. */
+.status-problem {
+  color: var(--rose-ink);
+  font-weight: 600;
+}
+
+/* On a card of her week, the link from a date warning to what the sources say keeps its
+   place in the sentence, its type, and its color, and is as tall as the buttons. */
+.assignment:not(.detail) > .confidence a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+}
+
+/* Update, Details and Read instructions share a row and wrap where it is narrow. Each is
+   as tall as a button. Update opened takes the row's whole width, with her work and
+   Turning it in under its summary, and the links follow it. */
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 1.25rem;
+  margin-top: 0.35rem;
+}
+
+.card-actions .details-link {
+  margin: 0;
+}
+
+.card-update {
+  min-width: 0;
+}
+
+.card-update[open] {
+  flex: 1 0 100%;
+}
+
+.card-update > summary {
+  box-sizing: border-box;
+  min-height: 2.75rem;
+}
+
+/* Inside Update, her work and Turning it in are groups under headings one level below the
+   card's title, in the heading face at one size whatever the level; a heading inside a
+   group reads a step below them, at the body's size in a lighter weight. */
+.card-update .update-heading {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.card-update > .update-heading {
+  margin-top: 0.25rem;
+}
+
+.card-update .update > .update-heading {
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+@media (max-width: 30rem) {
+  .card-actions {
+    gap: 0 0.75rem;
+  }
 }
 
 .assigned .update {

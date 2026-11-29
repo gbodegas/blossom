@@ -1,39 +1,34 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
 {#- Copyright (C) 2026 Gerardo Bodegas Martinez -#}
 {#
-  What is on record about one assignment, apart from her update: the record's
-  date and where it came from, the sources that disagree, what each school
-  channel reports, and the teacher's or a parent's words. A card on her week
-  and the assignment's details show the same facts through this one part.
+  What is on record about one assignment's date, apart from her update: the
+  record's date and where it came from, the doubt about it, each source's
+  claim, and what each school channel reports. A card on her week and the
+  assignment's details show these facts through this one part.
   ``due_with_year`` says whether the due date carries its year, which a page
   with no week above it needs and a card inside a dated week does not;
   ``facts_level`` is the level of the headings inside, which depends on the
   heading the part sits under.
 
-  ``part`` is which of the facts to show. A card shows them all, in the order
-  it always has. The details show the short ones first, the date, where it
-  came from in a line, and the warning when it is in doubt, then the school's
-  instructions and the notes in sections of their own, then her update, and
-  then the longer evidence: each source's claim and what each school channel
-  reports. Every condition is written once, here, and each piece under it
-  belongs to one part or the other, so the two readings cannot come to
-  disagree about a fact, and no fact is shown twice on one page.
-
-  The claims about the date are the one piece the two readings size apart. A
-  card lists them only when the date is in doubt, sources that disagree or a
-  date the record does not match, and says apart what could not be read. The
-  details' evidence lists every claim, whatever it says, in one list, so a
-  date two channels agree on shows what each of them gave.
+  ``part`` is which of the facts to show, and every include names one.
+  ``date`` is the short ones: the date, where it came from in a line, and the
+  warning when it is in doubt. A card on her week shows these alone, and the
+  details show them first. ``evidence`` is the longer ones, which the details
+  show after her update: every claim a source made, whatever it says, in one
+  list, so a date two channels agree on shows what each of them gave, and
+  what each school channel reports. Every condition is written once, here,
+  and each piece under it belongs to one part or the other, so the two
+  readings cannot come to disagree about a fact, and no fact is shown twice
+  on one page.
 #}
 {#
-  Where the claims are not on this page, as on a row of work due later, ``evidence_href``
+  Where the claims are not on this page, as on a card of her week, ``evidence_href``
   is the address of the evidence on the assignment's details, and the banner links there
-  by the assignment's name; on the details the banner points down the page.
+  by the assignment's name; on the details the banner points down the page, and the
+  quiet line says the sources are below only there.
 #}
-{% set show_date = part|default("all") != "evidence" %}
-{% set show_evidence = part|default("all") != "date" %}
-{% set every_claim = part|default("all") == "evidence" %}
-{% set doubted_claims = show_evidence and not every_claim %}
+{% set show_date = part == "date" %}
+{% set show_evidence = part == "evidence" %}
       {#
         The due line carries the record's date and, when one label can say
         it, where that date came from: the channel that gave it, or the
@@ -74,7 +69,7 @@
       {% elif assignment.deadline_confidence == "SOURCES_DISAGREE" %}
         <p class="source">
           {% if assignment.due_date %}Date from the family's record;{% else %}No date on the family's record;{% endif %}
-          the sources below give different ones.
+          the sources{% if evidence_href is not defined %} below{% endif %} give different ones.
         </p>
       {% elif assignment.contradiction %}
         <p class="source">
@@ -85,66 +80,41 @@
         </p>
       {% endif %}
       {% endif %}
-      {% if doubted_claims and assignment.unreadable %}
-        <p class="source">Not read as a date: {{ assignment.unreadable|join("; ") }}.</p>
-      {% endif %}
 
       {#
         The two banners say the same thing first, "Check this date", and then
-        which kind of doubt this is. The recorded date stays on the card and
-        the sources' dates are listed under the banner; nothing is chosen.
-        Where the claims are further down the page, the banner points at
-        them.
+        which kind of doubt this is. The recorded date stays where it is and
+        nothing is chosen. The banner links to what the sources say: the
+        evidence on the details from a card, and further down the page on
+        the details.
       #}
       {% if assignment.deadline_confidence == "SOURCES_DISAGREE" %}
         {% if show_date %}
         <p class="confidence disagree">
           <strong>Check this date.</strong> Sources disagree about it, and nothing has been chosen for you.
-          {% if not show_evidence %}{% if evidence_href is defined %}<a href="{{ evidence_href }}" aria-label="See what the sources say: {{ assignment.title }}, {{ assignment.course }}">See what the sources say</a>.{% else %}<a href="#evidence">What the sources say is below.</a>{% endif %}{% endif %}
+          {% if evidence_href is defined %}<a href="{{ evidence_href }}" aria-label="See what the sources say: {{ assignment.title }}, {{ assignment.course }}">See what the sources say</a>.{% else %}<a href="#evidence">What the sources say is below.</a>{% endif %}
         </p>
-        {% endif %}
-        {% if doubted_claims %}
-        <div class="claims">
-          <h{{ facts_level }}>What the sources say</h{{ facts_level }}>
-          <ul>
-            {% for claim in assignment.disagreement %}
-              <li>{{ claim }}</li>
-            {% endfor %}
-          </ul>
-        </div>
         {% endif %}
       {% endif %}
 
       {#
         The banner is for the school's date. A parent's entry or her own
         report that differs from the record is said in the quiet line above,
-        and what they gave is listed just as quietly.
+        and what they gave is in the details' evidence.
       #}
       {#
         When the sources disagree among themselves, the banner above already
-        lists every claim, the school's included, so a second banner would
-        say the same thing twice.
+        speaks for every claim, the school's included, so a second banner
+        would say the same thing twice.
       #}
       {% if assignment.school_contradicts and assignment.deadline_confidence != "SOURCES_DISAGREE" %}
         {% if show_date %}
         <p class="confidence disagree">
           <strong>Check this date.</strong> The school says otherwise.
           {% if assignment.due_date %}It gives a different date from the one recorded.{% else %}It gives a date where none is recorded.{% endif %}
-          {% if not show_evidence %}{% if evidence_href is defined %}<a href="{{ evidence_href }}" aria-label="See what the sources say: {{ assignment.title }}, {{ assignment.course }}">See what the sources say</a>.{% else %}<a href="#evidence">What the sources say is below.</a>{% endif %}{% endif %}
+          {% if evidence_href is defined %}<a href="{{ evidence_href }}" aria-label="See what the sources say: {{ assignment.title }}, {{ assignment.course }}">See what the sources say</a>.{% else %}<a href="#evidence">What the sources say is below.</a>{% endif %}
         </p>
         {% endif %}
-        {% if doubted_claims %}
-        <div class="claims">
-          <h{{ facts_level }}>What the sources say</h{{ facts_level }}>
-          <ul>
-            {% for claim in assignment.contradiction %}
-              <li>{{ claim }}</li>
-            {% endfor %}
-          </ul>
-        </div>
-        {% endif %}
-      {% elif doubted_claims and assignment.contradiction and assignment.deadline_confidence != "SOURCES_DISAGREE" %}
-        <p class="source">What they gave: {{ assignment.contradiction|join("; ") }}.</p>
       {% endif %}
 
       {#
@@ -155,14 +125,14 @@
       {#
         Every school channel's current word is shown, not one latest report:
         a check of her "done" against a "missing" rests on a channel's own
-        latest word, and the card shows each report it could rest on.
+        latest word, and the evidence shows each report it could rest on.
       #}
       {#
         The details' evidence: every claim a source has made about the date,
         as it was given and in the order heard, each once. A claim that could
         not be read as a date is in the list with the rest and says so.
       #}
-      {% if every_claim and assignment.source_claims %}
+      {% if show_evidence and assignment.source_claims %}
         <div class="claims">
           <h{{ facts_level }}>What the sources say</h{{ facts_level }}>
           <ul>
@@ -179,21 +149,14 @@
           {{ statement.sentence }}
         </p>
       {% endfor %}
-      {% set read_by_a_parent = (viewer is defined and viewer == "parent") or (ctx is defined and ctx.viewer == "parent") %}
-      {#
-        The school's instructions and anyone's note, apart, through the one part
-        every page that lists the assignment shares. The details say them in
-        their own sections above her update, so their evidence leaves them out.
-      #}
-      {% if part|default("all") == "all" %}{% with words = assignment.words, to_a_parent = read_by_a_parent, review_href = none %}{% include "school_words.html" %}{% endwith %}{% endif %}
       {% if assignment.entered_by_a_parent %}
         <p class="source">Entered by a parent.</p>
       {% endif %}
       {#
         The status the record carries from the school is evidence for the
-        details; what each channel reports now stays on the card above.
+        details, under what each channel reports now.
       #}
-      {% if assignment.submission_status != "unknown" and every_claim %}
+      {% if assignment.submission_status != "unknown" %}
         <p class="status">
           <span class="pill">Reported status: {{ assignment.submission_status|replace("_", " ") }}</span>
         </p>

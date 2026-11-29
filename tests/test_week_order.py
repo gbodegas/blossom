@@ -34,7 +34,6 @@ from fastapi.testclient import TestClient
 from markupsafe import escape
 
 from blossom.drafts import DraftStatus
-from blossom.hand_in import NEEDS_HAND_IN, TURNED_IN
 from blossom.plans import DailyPlan
 from blossom.routes.hand_in import GONE_FROM_THE_LIST
 from blossom.routes.navigation import title_anchor
@@ -43,47 +42,61 @@ from blossom.settings import REPOSITORY_ROOT
 from blossom.stores.project_state import ProjectStateStore
 from tests.support import (
     ARRIVAL_CUE,
+    ASSIGNED_LATER,
     DETAILS,
+    EMPTY_WEEK,
     ESCAPED,
     ESSAY_ID,
     FIXTURE_WEEK,
+    FOLD_STATE,
+    HEADING,
+    HELP,
     HER_PAGE,
     HER_TOP_LINE,
     LATER_WEEK,
     NOTHING_TO_PLAN,
-    NOW,
     OPENING,
     PAGE_HEADERS,
     PLAN_DATE,
     PROBLEM_CUE,
+    READERS,
     REPORT,
+    SOURCES_LINK,
+    THAT_WEEK,
     THEIRS,
+    TODAY,
     UNDO,
     UNDONE_TO_NOTHING,
     Answer,
+    a_note,
     accepting,
     after,
     already_undone,
+    an_empty_week,
     bad_return,
     card_for,
     conflict,
     declared_for,
     due,
+    element_from,
     failed_undo,
     failed_write,
     fixture_week_plan,
     forgetful_fixture_plan,
     form_fields,
     fresh_plan_fields,
+    is_open,
     lands_on,
     main_of,
     malformed,
     no_choice,
     not_this_cards,
     note_too_long,
+    off_the_record,
     page_of,
     plan_form,
     reading,
+    reads_as_parent,
     report,
     reported,
     save,
@@ -91,12 +104,15 @@ from tests.support import (
     saved_again,
     school_missing,
     scripted_graphs,
+    section_of,
     signed_in,
     stale_undo,
     state_of,
     store_of,
+    to_turn_in,
     undone,
-    waiting_note,
+    unfinished_of,
+    update_fold,
     week_card,
     whole_form,
     words,
@@ -105,7 +121,6 @@ from tests.support import QUIZ_ID as QUIZ
 from tests.support import READING_LOG_ID as LOG
 from tests.support import SYLLABUS_ID as SYLLABUS
 
-READERS: Final = ("her", "a parent", "sign-in off")
 ALGEBRA: Final = "assignment-algebra-set"
 FAIR: Final = "assignment-science-fair-proposal"
 COVER: Final = "assignment-textbook-cover"
@@ -121,8 +136,6 @@ TAKE_BACK: Final = "/student/actions/take-back/"
 PLAN: Final = "/student/actions/plan"
 CSS: Final = REPOSITORY_ROOT / "blossom" / "static" / "blossom.css"
 
-HEADING: Final = '<h2 class="list-heading" id="homework" tabindex="-1">Due this week</h2>'
-THAT_WEEK: Final = '<h2 class="list-heading" id="homework" tabindex="-1">Due that week</h2>'
 TOP_FOCUSED: Final = '<p class="problem week-problem" role="alert" tabindex="-1" autofocus>'
 TOP_PLAIN_ALERT: Final = '<p class="problem week-problem" role="alert">'
 TOP_BESIDE_A_CARD: Final = '<p class="problem week-problem">'
@@ -131,7 +144,6 @@ OTHER_WEEK_SENTENCE: Final = (
     "different week.</p>"
 )
 NO_PLAN_YET: Final = "No plan for today yet."
-EMPTY_WEEK: Final = "No assignments are recorded as due this week."
 NOT_HERS: Final = "Sign in as the student to update."
 NOT_HERS_TO_SIGNAL: Final = (
     "Sign in as the student to press Too much right now or Undo 'Too much right now'."
@@ -152,36 +164,6 @@ def as_a_parent(client: TestClient) -> None:
 def planner(plan: Callable[[], DailyPlan]) -> Callable[..., PlanGraphs]:
     """Scripted graphs whose planner answers with this plan every time it is asked."""
     return scripted_graphs(lambda: [plan()] * 3, lambda: [accepting()])
-
-
-def to_turn_in(
-    store: ProjectStateStore, assignment_id: str = ESSAY_ID, step: str = "Print it"
-) -> None:
-    """Her word that the work is still to turn in, with this next step, over whatever she
-    said before."""
-    readings = store.hand_in_readings([assignment_id]).readable
-    head = readings[assignment_id].head_id if assignment_id in readings else None
-    store.record_hand_in(
-        assignment_id, NEEDS_HAND_IN, step, None, expected_head=head, now=NOW, today=PLAN_DATE
-    )
-
-
-def turned_in(store: ProjectStateStore, assignment_id: str = ESSAY_ID) -> None:
-    readings = store.hand_in_readings([assignment_id]).readable
-    head = readings[assignment_id].head_id if assignment_id in readings else None
-    store.record_hand_in(
-        assignment_id, TURNED_IN, None, None, expected_head=head, now=NOW, today=PLAN_DATE
-    )
-
-
-def a_note(store: ProjectStateStore) -> None:
-    waiting_note(store, course="Geometry", title="Questions 4-8", text="Questions 4-8, from class")
-
-
-def off_the_record(store: ProjectStateStore, *names: str) -> None:
-    for name in names:
-        store._connection.execute("DELETE FROM assignments WHERE assignment_id = ?", (name,))
-    store._connection.commit()
 
 
 def everything_done(store: ProjectStateStore) -> None:
@@ -293,15 +275,12 @@ def next_tab_stop(page: str, after: int) -> int:
 
 
 def item_of(page: str, title: str) -> tuple[int, int]:
-    """Where the card or the row due later with this title starts and ends on the page."""
-    for opening, name, ending in (
-        ("<article ", f'tabindex="-1">{title}</h2>', "</article>"),
-        ("<li id=", f"<strong>{title}</strong>", "</li>"),
-    ):
-        if name in page:
-            place = page.index(name)
-            return page.rindex(opening, 0, place), page.index(ending, place)
-    raise AssertionError(title)
+    """Where the card with this title starts and ends on the page, of the week's homework
+    or of the work due later: its title is a heading of the third or fourth level."""
+    named = re.search(rf'tabindex="-1">{re.escape(str(escape(title)))}</h[34]>', page)
+    assert named is not None, title
+    start = page.rindex("<article ", 0, named.start())
+    return start, start + len(element_from(page, start))
 
 
 RING: Final = "outline: 3px solid var(--blue-action); outline-offset: 2px;"
@@ -390,12 +369,9 @@ def test_the_report_helper_sends_the_week_it_read_and_lands_on_that_week() -> No
 
 # ------------------------------------------------------------------ the order (U-01, T-U6)
 
-TODAY: Final = '<section class="panel today" id="today" tabindex="-1">'
 APART: Final = '<section class="panel apart">'
-ASSIGNED: Final = '<section class="panel assigned">'
 TO_TURN_IN: Final = '<section class="panel to-turn-in" id="to-turn-in" tabindex="-1">'
 NOTES: Final = '<section class="panel homework-notes" id="homework-notes" tabindex="-1">'
-HELP: Final = '<section class="panel help-panel" aria-labelledby="help">'
 PRIVACY: Final = "<summary>How Blossom uses"
 PLACES: Final = (
     "Today",
@@ -420,13 +396,13 @@ def inside_a_fold(page: str, place: int) -> bool:
 def places_of(page: str) -> dict[str, int]:
     """Where each place of her week starts, for the places the page has. The cards are the
     first card of the week's own that is in no fold, and Reported done the fold of the
-    week's own Done cards, before the work given out for later."""
+    week's own Done cards, before the heading of the work given out for later."""
     found: dict[str, int] = {}
     for name, marker in (
         ("Today", TODAY),
         ("apart", APART),
         ("homework", HEADING),
-        ("given out for later", ASSIGNED),
+        ("given out for later", ASSIGNED_LATER),
         ("To turn in", TO_TURN_IN),
         ("homework notes", NOTES),
         ("Help", HELP),
@@ -494,8 +470,9 @@ def test_her_week_reads_today_then_the_homework_then_the_lists_and_help(
     state: str, reader: str, tmp_path: pathlib.Path
 ) -> None:
     """Whoever reads: Today, any card shown apart, the homework heading, the active cards,
-    Reported done, the work given out for later, and only then To turn in, the homework
-    notes, Help and how Blossom uses her information."""
+    the fold of finished work due this week, the heading of the work given out for later,
+    and only then To turn in, the homework notes, Help and how Blossom uses her
+    information."""
     make, expected, active = STATES[state]
     with reading(reader, tmp_path) as client:
         params = make(client)
@@ -540,8 +517,8 @@ def test_another_week_shows_its_homework_and_none_of_today_or_the_lists(
 def test_to_turn_in_needs_no_done_fold_when_every_assignment_is_done(
     reader: str, tmp_path: pathlib.Path
 ) -> None:
-    """With all the work Done the list is its own panel, after Reported done and inside no
-    fold, and Today still links to it."""
+    """With all the work Done the list is its own panel, after the fold of finished work
+    due this week and inside no fold, and Today still links to it."""
     with reading(reader, tmp_path) as client:
         all_done(client)
         page = main_of(page_of(client))
@@ -551,16 +528,8 @@ def test_to_turn_in_needs_no_done_fold_when_every_assignment_is_done(
     assert not inside_a_fold(page, panel_at)
     assert "<details" not in panel
     assert "To turn in (1)" in panel
-    assert page.index("<summary>Finished homework (") < panel_at
+    assert page.index("<summary>Finished, due this week (") < panel_at
     assert 'action="/student/actions/plan"' not in page
-
-
-FOLD_STATE: Final = (
-    '<span class="fold-state"><span class="fold-show">Show</span>'
-    '<span class="fold-hide">Hide</span></span>'
-)
-"""What the summary of a fold of finished homework says it does: Show while it is closed,
-Hide while it is open, one of the two shown at a time."""
 
 
 @pytest.mark.parametrize("reader", READERS)
@@ -568,9 +537,10 @@ def test_finished_homework_is_a_row_to_open_said_in_the_readers_words(
     reader: str, tmp_path: pathlib.Path
 ) -> None:
     """With every assignment Done, the fold of this week's cards and the fold of the work
-    given out for later are each a closed row with the number of cards Done, Show and Hide,
-    and a line saying these are her Done updates and not what the school has received, in
-    the words of whoever reads, and to her that turn-in updates are there too. How Blossom
+    given out for later are each a closed row named for its section, with the number of
+    cards Done, Show and Hide, and a line saying these are her Done updates and not what
+    the school has received, in the words of whoever reads, and to her that turn-in updates
+    are there too. Every card of each section is inside its fold. How Blossom
     uses her information and what Blossom keeps take the quieter class, their summaries as
     they are."""
     with reading(reader, tmp_path) as client:
@@ -587,13 +557,19 @@ def test_finished_homework_is_a_row_to_open_said_in_the_readers_words(
     folds = re.findall(
         r'<details class="steps reported-done"( open)?>\s*<summary>(.*?)</summary>', page, re.S
     )
-    later = at(page, ASSIGNED)
-    counts = [
-        page[at(page, HEADING) : later].count('<article class="assignment'),
-        page[later : page.index("</section>", later)].count('<li id="assignment-'),
+    sections = [
+        section_of(page, "Due this week"),
+        section_of(page, "Assigned this week, due later"),
     ]
+    counts = [section.count('<article class="assignment') for section in sections]
     assert all(counts)
-    assert folds == [("", f"Finished homework ({count}) {FOLD_STATE}{says}") for count in counts]
+    names = ("Finished, due this week", "Finished, due later")
+    assert folds == [
+        ("", f"{name} ({count}) {FOLD_STATE}{says}")
+        for name, count in zip(names, counts, strict=True)
+    ]
+    for section in sections:
+        assert '<article class="assignment' not in unfinished_of(section)
     assert "Reported done" not in page
     whom = "her" if reader == "a parent" else "your"
     for fold, summary in (
@@ -734,9 +710,11 @@ WORK_LEFT: Final[dict[str, tuple[Callable[[TestClient], dict[str, str]], str]]] 
 def test_after_see_homework_the_next_tab_is_inside_the_first_work_left(
     case: str, reader: str, tmp_path: pathlib.Path
 ) -> None:
-    """See homework lands on the title of the first card or row still to do, outside every
-    fold, so the next Tab is inside it whatever sits above it under the heading, which stays
-    in place."""
+    """See homework lands on the title of the first card still to do, outside every fold,
+    so the next Tab is inside it whatever sits above it under the heading, which stays in
+    place. That Tab goes to the first control the card writes after its title: the link to
+    what the sources say when the card says to check its date, and otherwise the summary of
+    the card's Update fold, which is closed."""
     make, first = WORK_LEFT[case]
     with reading(reader, tmp_path) as client:
         params = make(client)
@@ -750,6 +728,15 @@ def test_after_see_homework_the_next_tab_is_inside_the_first_work_left(
     start, end = item_of(page, titles[first])
     stop = next_tab_stop(page, page.index(landing) + len(landing))
     assert start < page.index(landing) < stop < end, page[stop : stop + 160]
+    card = page[start:end]
+    fold = update_fold(card, reader)
+    assert not is_open(fold)
+    to_sources = SOURCES_LINK.search(card[: card.index(fold)])
+    assert (to_sources is not None) == ("Check this date." in card)
+    if to_sources is not None:
+        assert stop == start + to_sources.start()
+    else:
+        assert stop == start + card.index(fold) + fold.index("<summary>")
     assert landing.endswith(f'id="{title_anchor(first)}" tabindex="-1">')
     assert folds_open_around(page, landing)
     assert '<details class="steps reported-done" open' not in page
@@ -758,7 +745,7 @@ def test_after_see_homework_the_next_tab_is_inside_the_first_work_left(
     if "school report" in case:
         assert heading < page.index("to check:</strong>") < start
     if "Reported done" in case:
-        assert heading < page.index("<summary>Finished homework (5) ") < start
+        assert heading < page.index("<summary>Finished, due this week (5) ") < start
 
 
 def later_work_keeps_the_plan_button(client: TestClient) -> None:
@@ -771,22 +758,17 @@ def later_work_keeps_the_plan_button(client: TestClient) -> None:
             reported(store, "done", item.assignment_id)
 
 
-def an_empty_week(client: TestClient) -> None:
-    store = store_of(client)
-    off_the_record(store, *[item.assignment_id for item in store.all_assignments()])
-
-
 OMITTED: Final[dict[str, tuple[Callable[[TestClient], None], bool, tuple[str, ...]]]] = {
     "every assignment Done": (
         lambda client: everything_done(store_of(client)),
         False,
-        (NOTHING_TO_PLAN, "<summary>Finished homework (5) "),
+        (NOTHING_TO_PLAN, "<summary>Finished, due this week (5) "),
     ),
     "an empty week": (an_empty_week, False, (NOTHING_TO_PLAN, EMPTY_WEEK)),
     "this week Done, later work planned": (
         later_work_keeps_the_plan_button,
         False,
-        (NO_PLAN_YET, "<summary>Finished homework (5) "),
+        (NO_PLAN_YET, "<summary>Finished, due this week (5) "),
     ),
     "a plan today": (
         lambda client: None,
@@ -997,16 +979,18 @@ def test_every_place_the_week_links_to_is_there_to_land_on(
 def test_a_way_back_lands_on_the_cards_title_or_says_the_card_is_gone(
     reader: str, tmp_path: pathlib.Path
 ) -> None:
-    """A link to a card lands on its title, never on the whole card, which keeps its id for
-    an address that names it. A link to a card not on record now lands on a line above the
-    week's homework that says so; a card on record has no such line."""
+    """A link to a card lands on its title, a heading of the third level for her and of
+    the fourth for a parent, never on the whole card, which keeps its id for an address
+    that names it. A link to a card not on record now lands on a line above the week's
+    homework that says so; a card on record has no such line."""
     with reading(reader, tmp_path) as client:
         shown = main_of(page_of(client, show=ESSAY_ID))
         gone = main_of(page_of(client, show="assignment-nowhere"))
         saved = main_of(page_of(client, saved="assignment-nowhere"))
 
+    level = "h4" if reads_as_parent(reader) else "h3"
     assert lands_on(shown, f"#{title_anchor(ESSAY_ID)}") == (
-        f'<h2 id="{title_anchor(ESSAY_ID)}" tabindex="-1">'
+        f'<{level} class="assignment-title" id="{title_anchor(ESSAY_ID)}" tabindex="-1">'
     )
     assert re.search(r'<article class="assignment[^>]*tabindex', shown) is None
     assert re.search(r'<li id="assignment-[^"]*" tabindex', shown) is None
@@ -1028,6 +1012,7 @@ def test_the_homework_heading_is_a_place_to_land_with_the_arrival_cue() -> None:
     as tall as a control."""
     for selector in (
         ".list-heading:focus",
+        ".assignment-title:focus",
         '.assignment h2[tabindex="-1"]:focus',
         ".assigned .row-title:focus",
         ".card-gone:focus",

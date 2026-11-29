@@ -11,8 +11,13 @@ forms. An address that asks to change a card, a refusal of her update, and a sav
 because the card changed elsewhere show that card's whole form on the server, with what she
 chose and typed. The details keep their form, and a parent reads no form and no button.
 
-The fixture week through the app, a pinned day, synthetic words, and forms read from the
-pages' own HTML. No model is asked.
+Each card holds her work and Turning it in, with every form and button the card has, in
+one Update fold. The fold is closed on an ordinary visit and open for the one card a
+response is about, a press lands on a place inside no closed fold, and the forms and
+controls of a card are the listed ones.
+
+The fixture week and a made-up ordinary week through the app, a pinned day, synthetic
+words, and forms read from the pages' own HTML. No model is asked.
 """
 
 import pathlib
@@ -20,13 +25,15 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from html.parser import HTMLParser
 from typing import Final
 
 import pytest
 from fastapi.testclient import TestClient
+from markupsafe import escape
 
 from blossom.reconciliation import SourceChannel
-from blossom.routes.navigation import assignment_anchor
+from blossom.routes.navigation import INSTRUCTIONS, assignment_anchor, details_href
 from blossom.school_instructions import InstructionChoice, InstructionSeen
 from blossom.stores.project_state import ProjectStateStore
 from tests.support import (
@@ -39,36 +46,50 @@ from tests.support import (
     FIXTURE_WEEK,
     HER_PAGE,
     LATER_WEEK,
+    MADE_UP_WEEKS,
     NONE_APPLIES,
     NOW,
+    ORDINARY_WEEK_ASSIGNMENTS,
     PAGE_HEADERS,
     PLAN_DATE,
     QUIZ_ID,
+    READERS,
     READING_LOG_ID,
     REPORT,
     SYLLABUS_ID,
     UNDO,
+    WEEK_CROWD,
+    WEEK_DONE,
+    WEEK_DUE_BEFORE_TODAY,
+    WEEK_DUE_LATER,
+    WEEK_PLAIN,
     Answer,
     after,
     already_undone,
     bad_return,
     browser,
     card_for,
+    card_of,
     conflict,
     control_names,
     declared_for,
     due,
+    element_from,
     failed_undo,
     failed_write,
     form_fields,
+    is_open,
     lands_on,
     main_of,
     malformed,
     no_choice,
     not_this_cards,
     note_too_long,
+    ordinary_week,
     page_of,
+    pressed_form,
     reading,
+    reads_as_parent,
     refuse_writes,
     reported,
     save,
@@ -77,7 +98,9 @@ from tests.support import (
     school_missing,
     stale_undo,
     store_of,
+    summary_of,
     undone,
+    update_fold,
     week_card,
     whole_form,
     words,
@@ -194,20 +217,31 @@ def quick_buttons(html: str) -> list[tuple[str, str]]:
     return QUICK_BUTTON.findall(html)
 
 
-def in_a_fold(html: str, at: int) -> bool:
-    """Whether the place ``at`` is inside a disclosure that is not open."""
-    depth = 0
-    for tag in re.finditer(r"<details\b(?![^>]*\sopen)[^>]*>|</details>", html[:at]):
-        depth += -1 if tag.group(0) == "</details>" else 1
-    return depth > 0
+def folds_holding(html: str, at: int) -> list[str]:
+    """The opening tag of each fold that holds the place ``at``, the outermost first."""
+    held: list[str] = []
+    for tag in re.finditer(r"<details\b[^>]*>|</details>", html[:at]):
+        if tag.group(0) == "</details>":
+            held.pop()
+        else:
+            held.append(tag.group(0))
+    return held
+
+
+UPDATE_FOLD: Final = re.compile(r'<details class="card-update"( open)?>')
+"""The opening tag of a card's Update fold, closed or open."""
+
+
+def update_open(item: str) -> bool:
+    """Whether the one Update fold of a card is open."""
+    (opened,) = UPDATE_FOLD.findall(item)
+    return bool(opened)
 
 
 def items(page: str) -> dict[str, str]:
-    """Each card and row due later on the page, by its id: from its opening tag to the next
-    one's."""
-    places = [(found.start(), found.group(1)) for found in ITEM.finditer(page)]
-    ends = [start for start, _ in places[1:]] + [len(page)]
-    return {name: page[start:end] for (start, name), end in zip(places, ends, strict=True)}
+    """Each card on the page, of the week's homework and of the work due later, by its id,
+    whole."""
+    return {found.group(1): element_from(page, found.start()) for found in ITEM.finditer(page)}
 
 
 def without_the_form(item: str) -> str:
@@ -224,15 +258,23 @@ def autofocused(page: str) -> list[str]:
 
 
 def check_the_cards(page: str) -> None:
-    """No card or row folds its form. One with no update shows its whole form or its Done and
-    Not yet buttons, never both; one left Not yet has Done beside Change; one reported done
-    has neither; each set of buttons holds a folded note and hidden fields alone, outside any
-    closed fold; and at most one element asks for the focus."""
+    """Every update form of a card is inside the card's one Update fold and inside no other
+    fold. A card that shows its whole form has that fold open, so the form is in view, and
+    at most one card's Update fold is open on a page. A card with no update shows its whole
+    form or its Done and Not yet buttons, never both; one left Not yet has Done beside
+    Change; one reported done has neither; each set of buttons holds a folded note and
+    hidden fields alone; and at most one element asks for the focus."""
     assert "update-fold" not in page
+    assert len([name for name, item in items(page).items() if update_open(item)]) <= 1
     for name, item in items(page).items():
         whole, quick = forms_of(item, WHOLE_FORM), forms_of(item, QUICK_FORM)
         standing = re.search(r'<span class="pill">Your update: (Done|Not yet)</span>', item)
         assert len(whole) + len(quick) <= 1, name
+        for form in whole + quick:
+            (around,) = folds_holding(item, item.index(form.html))
+            assert UPDATE_FOLD.fullmatch(around), (name, around)
+        if whole:
+            assert update_open(item), name
         if whole or 'class="actions"' not in item:
             # The whole form is shown, or the reader has nothing to press here.
             assert quick_buttons(item) == [], name
@@ -244,7 +286,6 @@ def check_the_cards(page: str) -> None:
         for form in quick:
             assert form.owner == name
             assert QUICK_ONLY.fullmatch(form.html), (name, form.html[:400])
-            assert not in_a_fold(item, item.index(form.html)), name
     assert len(autofocused(page)) <= 1, autofocused(page)
 
 
@@ -361,11 +402,13 @@ def test_only_the_card_a_response_is_about_shows_its_whole_form(
 def test_an_ordinary_visit_offers_done_and_not_yet_on_every_card_with_no_update(
     reader: str, tmp_path: pathlib.Path
 ) -> None:
-    """Each button is outside any fold, names its assignment, and is described by the one
-    line that says what Done means; the note waits folded in the same form."""
+    """Each button is inside its card's Update fold, which is closed on an ordinary visit,
+    names its assignment, and is described by the one line that says what Done means; the
+    note waits folded in the same form."""
     with reading(reader, tmp_path) as client:
         page = main_of(page_of(client))
 
+    assert [name for name, item in items(page).items() if update_open(item)] == []
     quick = quick_forms(page)
     assert [form.owner for form in quick] == [assignment_anchor(name) for name in UNREPORTED]
     assert whole_forms(page) == []
@@ -418,8 +461,9 @@ def test_a_save_refused_after_an_undo_elsewhere_shows_the_form_under_her_unsaved
 
     (form,) = forms_of(card, WHOLE_FORM)
     assert re.search(
-        r'<h4 class="update-heading">Your unsaved update</h4>\s*<form method="post"', card
+        r'<h5 class="update-heading">Your unsaved update</h5>\s*<form method="post"', card
     )
+    assert update_open(card)
     assert 'value="done" checked>' in form.html
     assert ">\nMine.</textarea>" in form.html
     assert quick_forms(card) == []
@@ -522,9 +566,11 @@ WEEKS: Final[dict[str, tuple[Callable[[TestClient], None], int]]] = {
 def test_a_cards_facts_links_and_lines_stay_outside_its_buttons(
     week: str, reader: str, tmp_path: pathlib.Path
 ) -> None:
-    """The form of Done and Not yet holds its folded note and the buttons alone: the title,
-    the course, the due line, Details, Read instructions, the hand-in line and the school's
-    words that apply are outside it."""
+    """The form of Done and Not yet holds its folded note and the buttons alone. The title,
+    the course, the due line, Details and Read instructions are on the card outside its
+    Update fold; the hand-in line is in the fold, outside the form. The school's words that
+    apply, and its earlier ones folded, are read where Read instructions leads: on the
+    assignment's details."""
     arrange, count = WEEKS[week]
     with reading(reader, tmp_path) as client:
         arrange(client)
@@ -534,24 +580,36 @@ def test_a_cards_facts_links_and_lines_stay_outside_its_buttons(
             assignment_anchor(item.assignment_id): item
             for item in store_of(client).all_assignments()
         }
+        details = main_of(client.get(DETAILS, headers=PAGE_HEADERS).text)
 
     check_the_cards(page)
     check_the_cards(edited)
     offered = {name: item for name, item in items(page).items() if quick_forms(item)}
     assert len(offered) == count
     for name, item in offered.items():
-        outside, record = without_the_form(item), records[name]
-        assert re.search(rf"<(h2|strong)\b[^>]*>{re.escape(record.title)}</\1>", outside), name
-        assert record.course in outside
-        assert re.search(r'<p class="due">|<span class="due">Due \w+day, ', outside), name
-        assert 'aria-label="Details: ' in outside
-        assert '<div class="hand-in-line">' in outside
+        record = records[name]
+        fold = update_fold(item, reader)
+        on_the_card = item.replace(fold, "")
+        assert re.search(rf"<h3\b[^>]*>{re.escape(record.title)}</h3>", on_the_card), name
+        assert record.course in on_the_card
+        assert '<p class="due">' in on_the_card, name
+        assert 'aria-label="Details: ' in on_the_card
+        assert '<div class="hand-in-line">' in fold
+        assert '<div class="hand-in-line">' not in on_the_card
+        assert '<div class="hand-in-line">' not in "".join(form.html for form in quick_forms(item))
     if week.startswith("long"):
-        essay = without_the_form(items(page)[assignment_anchor(ESSAY_ID)])
-        assert 'aria-label="Read instructions: ' in essay
-        assert f'From the school: <q class="authored-text">{LONG_INSTRUCTION}</q>' in essay
-        assert f'From the school: <q class="authored-text">{APPLIES}</q>' in essay
-        assert '<details class="earlier-instructions">' in essay
+        essay = items(page)[assignment_anchor(ESSAY_ID)]
+        to_read = details_href(ESSAY_ID, fragment=INSTRUCTIONS, return_to="week", week=FIXTURE_WEEK)
+        assert (
+            f'href="{escape(to_read)}" aria-label="Read instructions: '
+            f'{ESSAY_TITLE}, {ESSAY.course}">Read instructions</a>'
+        ) in essay.replace(update_fold(essay, reader), "")
+        assert "From the school: " not in essay
+        assert lands_on(details, to_read)
+        said = 'From the school portal: <q class="authored-text">'
+        assert f"{said}{LONG_INSTRUCTION}</q>" in details
+        assert f"{said}{APPLIES}</q>" in details
+        assert '<details class="earlier-instructions">' in details
 
 
 # ------------------------------------------------------------------ the other folds, apart
@@ -619,24 +677,43 @@ EARLIER_RESPONSES: Final[dict[str, Callable[[TestClient], Answer]]] = {
 
 
 @pytest.mark.parametrize("case", list(EARLIER_RESPONSES))
-def test_earlier_instructions_hold_only_the_schools_earlier_and_waiting_words(
+def test_earlier_instructions_are_folded_and_waiting_ones_apart_from_what_applies(
     case: str,
 ) -> None:
+    """Whatever her week last answered with, its cards hold none of the school's words.
+    The details of each assignment hold the earlier ones alone in a closed fold, and the
+    ones waiting for a parent's review under a heading of their own, each said not to
+    apply and apart from the ones that do."""
     with browser() as client:
         instructions(client)
-        page = main_of(EARLIER_RESPONSES[case](client).text)
-    essay, syllabus = card_for(page, ESSAY_ID), card_for(page, SYLLABUS_ID)
+        week = main_of(EARLIER_RESPONSES[case](client).text)
+        essay = main_of(client.get(DETAILS, headers=PAGE_HEADERS).text)
+        syllabus = main_of(
+            client.get(f"/student/assignments/{SYLLABUS_ID}", headers=PAGE_HEADERS).text
+        )
+        page = essay + syllabus
+
+    assert "earlier-instructions" not in week
+    for said in (APPLIES, EARLIER, WAITING):
+        assert said not in week
 
     assert " ".join(earlier_fold(essay).split()) == (
-        '<details class="earlier-instructions"> <summary>Instructions from the school waiting '
-        f'for review, and earlier ones</summary> <ul> <li><q class="authored-text">{WAITING}</q> '
-        '<span class="source">Waiting for a parent\'s review; it does not apply until '
-        f'then.</span></li> <li><q class="authored-text">{EARLIER}</q> <span class="source">'
-        "Earlier; does not apply now.</span></li> </ul> </details>"
+        '<details class="earlier-instructions"> <summary>Earlier instructions from the school'
+        "</summary> <ul> <li>From the school portal, earlier: "
+        f'<q class="authored-text">{EARLIER}</q> <span class="source">'
+        "It does not apply now.</span></li> </ul> </details>"
     )
     assert words(earlier_fold(syllabus)) == (
-        f"Earlier instructions from the school {EARLIER} Earlier; does not apply now."
+        "Earlier instructions from the school From the school portal, earlier: "
+        f"{EARLIER} It does not apply now."
     )
+    in_the_open = essay.replace(earlier_fold(essay), "")
+    waiting = in_the_open.split('id="waiting-instructions"', 1)[1].split("</ul>", 1)[0]
+    assert words(waiting.split(">", 1)[1]) == (
+        "Waiting for a parent's review From the school email, waiting for a parent's "
+        f"review: {WAITING} It does not apply until then."
+    )
+    assert f': <q class="authored-text">{APPLIES}</q></p>' in in_the_open.replace(waiting, "")
     assert APPLIES in essay.replace(earlier_fold(essay), "")
     assert NONE_APPLIES in syllabus.replace(earlier_fold(syllabus), "")
     assert '<details class="earlier-instructions" open' not in page
@@ -765,7 +842,8 @@ def test_a_press_on_a_card_another_device_has_updated_is_refused_with_her_choice
 
     assert answer.status_code == 409, answer.text[:300]
     assert [event.status for event in events] == ["not_yet"]
-    assert '<h4 class="update-heading">Your unsaved update</h4>' in shown
+    assert '<h5 class="update-heading">Your unsaved update</h5>' in shown
+    assert update_open(shown)
     (form,) = forms_of(shown, WHOLE_FORM)
     assert 'value="done" checked>' in form.html
     assert "update-result" not in shown
@@ -1000,3 +1078,411 @@ def test_the_details_keep_the_form_unfolded_and_change_lands_where_it_did(
     assert f'<form method="get" action="{DETAILS}#update-or-turn-in" class="action">' in (
         saved_details
     )
+
+
+# ------------------------------------------------------------------ the Update fold
+
+
+def closed_folds_around(page: str, place: int) -> list[str]:
+    """The opening tags of the closed folds that hold a place on the page."""
+    held: list[str] = []
+    for found in re.finditer(r"<details\b[^>]*>|</details>", page[:place]):
+        if found.group(0) == "</details>":
+            held.pop()
+        else:
+            held.append(found.group(0))
+    return [tag for tag in held if not is_open(tag)]
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("week", ["ordinary", "crowded", "all finished"])
+def test_every_card_has_one_update_fold_closed_on_an_ordinary_visit(
+    week: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """On a plain visit each card's Update fold is closed. Its summary reads Update to
+    her and with the sign-in off, and Her update to a parent, and its name goes on to the
+    assignment's title and class."""
+    with reading(reader, tmp_path) as client:
+        MADE_UP_WEEKS[week](client)
+        page = main_of(page_of(client))
+
+    label = "Her update" if reads_as_parent(reader) else "Update"
+    on_record = [*ORDINARY_WEEK_ASSIGNMENTS, *(WEEK_CROWD if week == "crowded" else ())]
+    for item in on_record:
+        fold = update_fold(card_of(page, item.assignment_id), reader)
+        said, name = summary_of(fold)
+        assert not is_open(fold), item.title
+        assert said == label
+        assert name.startswith(label), name
+        assert item.title in name, name
+        assert item.course in name, name
+
+
+def report_action(assignment_id: str, press: str = "report") -> str:
+    return f"/student/actions/assignments/{assignment_id}/{press}"
+
+
+def saves(assignment_id: str, status: str | None, note: str = "") -> Callable[[TestClient], Answer]:
+    """Her update sent from the card's whole form, as Change opens it."""
+
+    def sent(client: TestClient) -> Answer:
+        return save(client, week_card(client, assignment_id), status, note, assignment_id)
+
+    return sent
+
+
+def undoes(assignment_id: str) -> Callable[[TestClient], Answer]:
+    """Undo pressed on a card whose update stands."""
+
+    def undone_there(client: TestClient) -> Answer:
+        action = report_action(assignment_id, "undo-report")
+        card = card_for(page_of(client), assignment_id)
+        return client.post(action, data=form_fields(card, action), headers=PAGE_HEADERS)
+
+    return undone_there
+
+
+def asks(**params: str) -> Callable[[TestClient], Answer]:
+    return lambda client: client.get(HER_PAGE, params=params, headers=PAGE_HEADERS)
+
+
+def not_yet_then_undone(client: TestClient) -> Answer:
+    reported(store_of(client), "not_yet", WEEK_PLAIN)
+    return then_shown(undoes(WEEK_PLAIN))(client)
+
+
+def done_then_undo_pressed(client: TestClient) -> Answer:
+    reported(store_of(client), "done", WEEK_PLAIN)
+    return undoes(WEEK_PLAIN)(client)
+
+
+def turn_in_pressed(client: TestClient) -> Answer:
+    """I turned it in pressed on the essay's card as a plain visit shows it."""
+    card = card_of(page_of(client), WEEK_PLAIN)
+    action, sent = pressed_form(card, "hand_in_head")
+    return client.post(action, data=sent, headers=PAGE_HEADERS)
+
+
+def turn_in_undone(client: TestClient) -> Answer:
+    """The Undo beside the result of that press, pressed."""
+    result = after(client, turn_in_pressed(client))
+    action, sent = pressed_form(card_of(result.text, WEEK_PLAIN), "undo_hand_in")
+    return client.post(action, data=sent, headers=PAGE_HEADERS)
+
+
+def included_from_the_card(client: TestClient) -> Answer:
+    """Include in today's plan pressed on the card of work due before today, left Not
+    yet."""
+    reported(store_of(client), "not_yet", WEEK_DUE_BEFORE_TODAY)
+    action = report_action(WEEK_DUE_BEFORE_TODAY, "earlier-work")
+    card = card_of(page_of(client), WEEK_DUE_BEFORE_TODAY)
+    return client.post(action, data=form_fields(card, action), headers=PAGE_HEADERS)
+
+
+def to_check_followed(client: TestClient) -> Answer:
+    """The link above the cards to a finished assignment the school reports missing."""
+    reported(store_of(client), "done", WEEK_DUE_BEFORE_TODAY)
+    link = re.search(
+        r'<p class="confidence disagree to-check" role="status">.*?<a href="([^"]+)"',
+        page_of(client),
+        re.S,
+    )
+    assert link is not None
+    answer = client.get(link.group(1).replace("&amp;", "&"), headers=PAGE_HEADERS)
+    return after(client, answer) if answer.status_code == 303 else answer
+
+
+# response: (make it, its status, the card it is about, the readers who can make it)
+PRESSES: Final = ("her", "sign-in off")
+ABOUT: Final[dict[str, tuple[Callable[[TestClient], Answer], int, str, tuple[str, ...]]]] = {
+    "a save, Done": (then_shown(saves(WEEK_PLAIN, "done")), 200, WEEK_PLAIN, PRESSES),
+    "a save, Not yet": (then_shown(saves(WEEK_PLAIN, "not_yet", "kept")), 200, WEEK_PLAIN, PRESSES),
+    "an undo": (not_yet_then_undone, 200, WEEK_PLAIN, PRESSES),
+    "Change": (asks(change=WEEK_PLAIN), 200, WEEK_PLAIN, PRESSES),
+    "a save refused for no choice": (saves(WEEK_PLAIN, None, "kept"), 422, WEEK_PLAIN, PRESSES),
+    "a note refused, typing kept": (saves(WEEK_PLAIN, "done", "x" * 501), 422, WEEK_PLAIN, PRESSES),
+    "a turn-in press": (then_shown(turn_in_pressed), 200, WEEK_PLAIN, PRESSES),
+    "a turn-in press undone": (then_shown(turn_in_undone), 200, WEEK_PLAIN, PRESSES),
+    "earlier work included": (
+        then_shown(included_from_the_card),
+        200,
+        WEEK_DUE_BEFORE_TODAY,
+        PRESSES,
+    ),
+    "a to-check link": (to_check_followed, 200, WEEK_DUE_BEFORE_TODAY, READERS),
+    "a link that shows the card": (asks(show=WEEK_PLAIN), 200, WEEK_PLAIN, READERS),
+    "Change in finished work": (asks(change=WEEK_DONE), 200, WEEK_DONE, PRESSES),
+    "a save in finished work": (
+        then_shown(saves(WEEK_DONE, "done", "kept")),
+        200,
+        WEEK_DONE,
+        PRESSES,
+    ),
+    "an undo in finished work": (then_shown(undoes(WEEK_DONE)), 200, WEEK_DONE, PRESSES),
+    "a refusal in finished work": (saves(WEEK_DONE, "done", "x" * 501), 422, WEEK_DONE, PRESSES),
+    "a link that shows finished work": (asks(show=WEEK_DONE), 200, WEEK_DONE, READERS),
+}
+CASES: Final = [(case, reader) for case, made in ABOUT.items() for reader in made[3]]
+
+
+@pytest.mark.parametrize(("case", "reader"), CASES)
+def test_the_fold_of_the_card_a_response_is_about_is_open_and_no_other(
+    case: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """A save, an undo, Change, a refusal, a turn-in press and its Undo, the earlier-work
+    press made on a card, and a link that shows a card each answer with that card's Update
+    fold open and every other card's closed. When the card is in its section's finished
+    work, that fold is open too, so the card itself is inside no closed fold."""
+    make, status, about, _ = ABOUT[case]
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        answer = make(client)
+
+    assert answer.status_code == status, answer.text[:300]
+    page = main_of(answer.text)
+    opened = {
+        item.assignment_id: is_open(update_fold(card_of(page, item.assignment_id), reader))
+        for item in ORDINARY_WEEK_ASSIGNMENTS
+    }
+    assert [name for name, state in opened.items() if state] == [about]
+    place = page.index(f'id="{assignment_anchor(about)}"')
+    assert closed_folds_around(page, place) == []
+
+
+LANDINGS: Final = ("a save, Done", "an undo", "a turn-in press", "a save in finished work")
+
+
+@pytest.mark.parametrize("reader", PRESSES)
+@pytest.mark.parametrize("case", LANDINGS)
+def test_a_press_from_a_card_lands_on_a_place_inside_no_closed_fold(
+    case: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """The address a press is answered with names a place on the page it opens, inside
+    the card the press was made on and inside no closed fold."""
+    presses = {
+        "a save, Done": (saves(WEEK_PLAIN, "done"), WEEK_PLAIN),
+        "an undo": (done_then_undo_pressed, WEEK_PLAIN),
+        "a turn-in press": (turn_in_pressed, WEEK_PLAIN),
+        "a save in finished work": (saves(WEEK_DONE, "done", "kept"), WEEK_DONE),
+    }
+    press, about = presses[case]
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        answer = press(client)
+        assert answer.status_code == 303, answer.text[:300]
+        address = answer.headers["location"]
+        page = client.get(address, headers=PAGE_HEADERS).text
+
+    tag = lands_on(page, address)
+    assert tag, address
+    assert tag in card_of(page, about)
+    assert closed_folds_around(page, page.index(tag)) == []
+    update_fold(card_of(page, about), reader)
+
+
+PER_REQUEST: Final = frozenset(
+    {
+        "expected_report_id",
+        "report_id",
+        "made_with",
+        "in_place",
+        "hand_in_head",
+        "undo_hand_in",
+    }
+)
+"""The fields and buttons whose value is made for one page or names a saved row."""
+
+
+class Controls(HTMLParser):
+    """Every form of a piece of a page and every control in it, in the order written: a
+    form's method and action; an input's type, name and value; a text area's name; a
+    button's type, name, value, ``formaction`` and whether it names its form by id. A
+    value made per request is written as a star."""
+
+    def __init__(self, html: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.listed: list[tuple[str, ...]] = []
+        self.feed(html)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        given = {name: value or "" for name, value in attrs}
+        if tag == "form":
+            self.listed.append(("form", given.get("method", ""), given.get("action", "")))
+        elif tag == "input":
+            name = given.get("name", "")
+            value = "*" if name in PER_REQUEST else given.get("value", "")
+            self.listed.append(("input", given.get("type", "text"), name, value))
+        elif tag == "textarea":
+            self.listed.append(("textarea", given.get("name", "")))
+        elif tag == "button":
+            name = given.get("name", "")
+            self.listed.append(
+                (
+                    "button",
+                    given.get("type", "submit"),
+                    name,
+                    "*" if name in PER_REQUEST else given.get("value", ""),
+                    given.get("formaction", ""),
+                    "by id" if "form" in given else "inside",
+                )
+            )
+
+
+def as_it_stands(client: TestClient) -> str:
+    return page_of(client)
+
+
+def essay_not_yet(client: TestClient) -> str:
+    reported(store_of(client), "not_yet", WEEK_PLAIN)
+    return page_of(client)
+
+
+def essay_done(client: TestClient) -> str:
+    reported(store_of(client), "done", WEEK_PLAIN)
+    return page_of(client)
+
+
+def essay_being_changed(client: TestClient) -> str:
+    return page_of(client, change=WEEK_PLAIN)
+
+
+def earlier_left_not_yet(client: TestClient) -> str:
+    reported(store_of(client), "not_yet", WEEK_DUE_BEFORE_TODAY)
+    return page_of(client)
+
+
+Listed = list[tuple[str, ...]]
+WEEK_FIELDS: Final[Listed] = [
+    ("input", "hidden", "week", FIXTURE_WEEK),
+    ("input", "hidden", "in_place", "*"),
+]
+PLAIN_BUTTON: Final = ("button", "submit", "", "", "", "inside")
+HEAD: Final = ("input", "hidden", "expected_report_id", "*")
+
+
+def turn_in_by_id(name: str) -> tuple[str, ...]:
+    """I turned it in as a button of the update form, posting to the turn-in route."""
+    return ("button", "submit", "hand_in_head", "*", report_action(name, "turned-in"), "by id")
+
+
+def done_and_not_yet(name: str) -> Listed:
+    """A card with no update: one form with Done and Not yet, and I turned it in."""
+    return [
+        ("form", "post", report_action(name)),
+        ("textarea", "note"),
+        HEAD,
+        *WEEK_FIELDS,
+        ("button", "submit", "status", "done", "", "inside"),
+        ("button", "submit", "status", "not_yet", "", "inside"),
+        turn_in_by_id(name),
+    ]
+
+
+def done_alone(name: str) -> Listed:
+    """Done on a card left Not yet, which keeps her note."""
+    return [
+        ("form", "post", report_action(name)),
+        ("input", "hidden", "note", ""),
+        HEAD,
+        *WEEK_FIELDS,
+        ("button", "submit", "status", "done", "", "inside"),
+    ]
+
+
+def change_undo_and_turn_in(name: str) -> Listed:
+    """A card with an update: Change, Undo, and I turned it in, each a form of its own."""
+    return [
+        ("form", "get", f"/student/due-this-week#update-choice-{name}"),
+        ("input", "hidden", "week", FIXTURE_WEEK),
+        ("input", "hidden", "change", name),
+        ("input", "hidden", "in_place", "*"),
+        PLAIN_BUTTON,
+        ("form", "post", report_action(name, "undo-report")),
+        ("input", "hidden", "report_id", "*"),
+        *WEEK_FIELDS,
+        PLAIN_BUTTON,
+        ("form", "post", report_action(name, "turned-in")),
+        *WEEK_FIELDS,
+        ("button", "submit", "hand_in_head", "*", "", "inside"),
+    ]
+
+
+WHOLE_FORM_LISTED: Final[Listed] = [
+    ("form", "post", report_action(WEEK_PLAIN)),
+    ("input", "radio", "status", "done"),
+    ("input", "radio", "status", "not_yet"),
+    ("textarea", "note"),
+    HEAD,
+    *WEEK_FIELDS,
+    PLAIN_BUTTON,
+    turn_in_by_id(WEEK_PLAIN),
+]
+INCLUDE_EARLIER: Final[Listed] = [
+    ("form", "post", report_action(WEEK_DUE_BEFORE_TODAY, "earlier-work")),
+    ("input", "hidden", "choice", "include"),
+    ("input", "hidden", "made_with", "*"),
+    ("input", "hidden", "week", ""),
+    ("input", "hidden", "place", "card"),
+    ("input", "hidden", "in_place", "*"),
+    PLAIN_BUTTON,
+]
+
+# state: (make the page, the card, the forms and controls the card has in that state)
+FORMS: Final[dict[str, tuple[Callable[[TestClient], str], str, Listed]]] = {
+    "no update": (as_it_stands, WEEK_PLAIN, done_and_not_yet(WEEK_PLAIN)),
+    "Not yet": (
+        essay_not_yet,
+        WEEK_PLAIN,
+        [*done_alone(WEEK_PLAIN), *change_undo_and_turn_in(WEEK_PLAIN)],
+    ),
+    "Done": (essay_done, WEEK_PLAIN, change_undo_and_turn_in(WEEK_PLAIN)),
+    "the whole form": (essay_being_changed, WEEK_PLAIN, WHOLE_FORM_LISTED),
+    "due before today, Not yet": (
+        earlier_left_not_yet,
+        WEEK_DUE_BEFORE_TODAY,
+        [
+            *INCLUDE_EARLIER,
+            *done_alone(WEEK_DUE_BEFORE_TODAY),
+            *change_undo_and_turn_in(WEEK_DUE_BEFORE_TODAY),
+        ],
+    ),
+    "given out for later": (as_it_stands, WEEK_DUE_LATER, done_and_not_yet(WEEK_DUE_LATER)),
+}
+
+
+@pytest.mark.parametrize("reader", PRESSES)
+@pytest.mark.parametrize("state", list(FORMS))
+def test_a_cards_forms_and_controls_are_the_listed_ones(
+    state: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """Each form of a card, its method and action, every field with its value, and every
+    button with where it posts, are the listed ones, in the listed order, whatever holds
+    them on the card. Values made per request are left out."""
+    make, name, expected = FORMS[state]
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        card = card_of(main_of(make(client)), name)
+
+    assert Controls(card).listed == expected
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("state", list(FORMS))
+def test_every_form_and_button_of_a_card_is_inside_its_update_fold(
+    state: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """Her work and Turning it in are inside Update with every form and button the card
+    has, and a parent's card has none."""
+    make, name, _ = FORMS[state]
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        card = card_of(main_of(make(client)), name)
+
+    fold = update_fold(card, reader)
+    outside = card.replace(fold, "", 1)
+    assert Controls(outside).listed == []
+    held = [words(found) for found in re.findall(r"<h\d\b[^>]*>(.*?)</h\d>", fold, re.S)]
+    assert held[:1] == ["Her work" if reads_as_parent(reader) else "Your work"], held
+    assert "Turning it in" in held
+    if reads_as_parent(reader):
+        assert Controls(card).listed == []

@@ -24,7 +24,7 @@ from blossom.reconciliation import SourceChannel, SourceConfidence, classify_con
 from blossom.routes.student import build_student_due_this_week_view
 from blossom.settings import REPOSITORY_ROOT, SAMPLE_VARIABLE, Settings
 from blossom.sources import FixtureSource
-from tests.support import SAME_ORIGIN, fixture_settings, store_of
+from tests.support import SAME_ORIGIN, card_of, fixture_settings, store_of
 
 SAMPLE = REPOSITORY_ROOT / "data" / "sample"
 SAMPLE_DAY = "2026-09-07"
@@ -79,8 +79,10 @@ def test_the_sample_page_is_a_plain_week_with_the_reading_log_assigned_for_later
     for title in ("HW U1.1 Pg 11 #16, 17, 22, 23", "Syllabus, signed", "Binder and dividers check"):
         assert title in cards
     assert "Reading log" not in cards
-    assert "<strong>Reading log</strong> &middot; Humanities" in later
-    assert "Due Monday, September 14" in later
+    log = card_of(later, "sample-reading-log")
+    assert '<p class="course">Humanities</p>' in log
+    assert ">Reading log</h3>" in log
+    assert "Due Monday, September 14" in log
     assert cards.count('<span class="source">School portal</span>') == 3
     assert later.count('<span class="source">School portal</span>') == 1
     assert 'class="confidence disagree"' not in this_week

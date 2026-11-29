@@ -36,7 +36,14 @@ from blossom.reconciliation import (
 from blossom.routes.navigation import segment
 from blossom.stores.project_state import Assignment, AssignmentKind, ProjectStateStore
 from blossom.views import StudentAssignmentView
-from tests.support import FIXTURE_TIMEZONE, SAME_ORIGIN, fixture_clock, fixture_settings
+from tests.support import (
+    FIXTURE_TIMEZONE,
+    SAME_ORIGIN,
+    card_of,
+    fixture_clock,
+    fixture_settings,
+    sources_behind,
+)
 
 ZONE = ZoneInfo(FIXTURE_TIMEZONE)
 PLAN_DATE = date(2026, 8, 19)
@@ -555,12 +562,15 @@ def test_the_page_shows_an_undated_task_and_a_self_disagreeing_source(
 
     with TestClient(create_app(settings), headers=SAME_ORIGIN) as client:
         page = client.get("/student/due-this-week").text
+        essay = card_of(page, "assignment-canal-essay")
+        listed = sources_behind(client, essay)
 
     assert "Syllabus, signed" in page
     assert "Due date not recorded" in page
     assert "a task, not a sitting" not in page
-    assert "school portal (day header): 2026-08-21" in page
-    assert "school portal (title): 2026-08-22" in page
+    assert "<strong>Check this date.</strong> Sources disagree about it" in essay
+    assert "school portal (day header): 2026-08-21" in listed
+    assert "school portal (title): 2026-08-22" in listed
 
 
 def test_the_store_lists_everything_dated_work_first_then_undated() -> None:
