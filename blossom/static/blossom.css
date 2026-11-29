@@ -3068,6 +3068,16 @@ details.quiet-fold > summary {
   min-height: 2.75rem;
 }
 
+/* The same link beside a quiet line on a card with no date warning is held the same way.
+   The line is about a date a parent's entry or her own report gives, one that differs
+   from the record's or the only one, or about a value that could not be read as a date.
+   It carries this class only when it carries the link, and no other page writes it. */
+.assignment:not(.detail) > .links-to-sources a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+}
+
 /* Update, Details and Read instructions share a row and wrap where it is narrow. Each is
    as tall as a button. Update opened takes the row's whole width, with her work and
    Turning it in under its summary, and the links follow it. */

@@ -794,6 +794,109 @@ def test_the_instructions_are_said_whole_with_where_each_came_from(
         assert card.count(">Read instructions</a>") == int(beside_a_note)
         assert (UNREADABLE_BESIDE_A_NOTE in page) == beside_a_note
         assert ("Found in the old note field" in page) == beside_a_note
+    # The school's words stay on the details: the card quotes none of them, a school
+    # note left in the old note field among them, and says no one of the family wrote it.
+    assert "Found in the old note field" not in card
+    assert "wrote:" not in card
+    for said in (A, B, C, D, LEGACY):
+        assert str(escape(said)) not in card, said
+
+
+DETAILS_LINK = re.compile(
+    r'<a class="assignment-link" href="([^"]+)" aria-label="Details: [^"]*">Details</a>'
+)
+"""A card's link to its assignment's details."""
+EARLIER_FOLD = re.compile(
+    r'<details class="earlier-instructions">\s*'
+    r"<summary>Earlier instructions from the school</summary>"
+)
+"""The details' fold of instructions said before: a native disclosure, closed, with its
+name as the summary a reader presses to open it."""
+
+
+def instructions_section(details: str) -> str:
+    """The details' part about the school's instructions, from its heading to her update."""
+    return details[details.index(HEADING) : details.index('id="update-or-turn-in"')]
+
+
+@pytest.mark.parametrize("reader", ["her", "a parent"])
+def test_earlier_instructions_alone_are_reached_through_details_and_opened_there(
+    tmp_path: pathlib.Path, reader: str
+) -> None:
+    """When every instruction of the school's was said before and none applies or waits for
+    review, the card says nothing about instructions and offers no Read instructions,
+    only its Details link. The details that link opens for the same reader say that no
+    instruction applies and hold the earlier one inside a native fold named Earlier
+    instructions from the school, and nowhere else."""
+    with reading(reader, tmp_path) as client:
+        earlier_only(store_of(client))
+        card = card_for(client.get(HER_PAGE, headers=PAGE_HEADERS).text, ESSAY_ID)
+        (written,) = DETAILS_LINK.findall(card)
+        answer = client.get(unescape(written), headers=PAGE_HEADERS)
+
+    assert ">Read instructions</a>" not in card
+    assert "#instructions" not in card
+    for line in (UNAVAILABLE, CARD_UNREADABLE_BESIDE_A_NOTE, "From the school", FOLD, CARD_FOLD):
+        assert line not in card, line
+    assert "instruction" not in card.lower()
+    assert str(escape(A)) not in card
+    assert unescape(written) == f"{DETAILS}?return_to=week&week={FIXTURE_WEEK}"
+    assert answer.status_code == 200
+    page = main_of(answer.text)
+    section = instructions_section(page)
+    said_before = earlier_item("school portal", A)
+    assert len(EARLIER_FOLD.findall(section)) == 1
+    assert section.count(said_before) == 1
+    fold = EARLIER_FOLD.search(section)
+    assert fold is not None
+    assert fold.start() < section.index(said_before)
+    assert folded_around(page, page.index(said_before)) == [
+        '<details class="earlier-instructions">'
+    ]
+    assert page.count(str(escape(A))) == 1
+    assert NONE_APPLIES in section
+    assert '<p class="from-teacher">From the ' not in page
+    assert WAITING_HEADING not in page
+    assert "is waiting" not in page
+    assert "Found in the old note field" not in page
+
+
+@pytest.mark.parametrize("reader", ["her", "a parent"])
+@pytest.mark.parametrize("case", list(CASES))
+def test_read_instructions_is_on_a_card_exactly_when_the_details_have_words_to_read(
+    tmp_path: pathlib.Path, case: str, reader: str
+) -> None:
+    """In every state of the school's words, what the card offers follows from what the
+    details hold for the same reader. Read instructions is on the card, once, exactly when
+    the details say an instruction that applies, list one that waits for review, or list
+    an older school note as not yet reviewed; instructions said before are no reason for
+    it. The card says the instructions are not shown only when the details say so and the
+    link is absent, and says the older note has not been reviewed only when the details
+    say so and the link is there."""
+    arrange = CASES[case][0]
+    with reading(reader, tmp_path) as client:
+        arrange(store_of(client))
+        card = card_for(client.get(HER_PAGE, headers=PAGE_HEADERS).text, ESSAY_ID)
+        answer = client.get(f"{DETAILS}?return_to=week&week={FIXTURE_WEEK}", headers=PAGE_HEADERS)
+
+    assert answer.status_code == 200
+    section = instructions_section(main_of(answer.text))
+    to_read = {
+        "one applies": '<p class="from-teacher">From the ' in section,
+        "one waits": ", waiting for a parent's review: " in section,
+        "an older school note": "<li>Found in the old note field" in section,
+    }
+    linked = card.count(">Read instructions</a>")
+    assert linked == int(any(to_read.values())), to_read
+    assert card.count(read_instructions(FIXTURE_WEEK)) == linked
+    not_shown = UNAVAILABLE in card
+    older_note = CARD_UNREADABLE_BESIDE_A_NOTE in card
+    assert not_shown == (UNAVAILABLE in section)
+    assert older_note == (UNREADABLE_BESIDE_A_NOTE in section)
+    assert not (not_shown and linked)
+    assert not (older_note and not linked)
+    if older_note:
+        assert to_read["an older school note"]
 
 
 def test_each_line_keeps_the_channel_of_its_own_row() -> None:

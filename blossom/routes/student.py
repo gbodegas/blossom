@@ -373,7 +373,9 @@ PAGE: Final = "/student/due-this-week"
 A_WEEK: Final = timedelta(days=7)
 
 # The words her page uses for each channel a date can come from. The page
-# speaks to her, so her own report is "what you reported".
+# speaks to her, so her own report is "what you reported". A card of her week
+# read by a signed-in parent says "what she reported" in its place, which the
+# card's template does (student_card_facts.html).
 CHANNEL_WORDS: Final[dict[str, str]] = {
     SourceChannel.LMS: "the school portal",
     SourceChannel.EMAIL: "an email from the school",

@@ -25,12 +25,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from blossom.reconciliation import SourceChannel
-from blossom.routes.navigation import assignment_anchor, title_anchor
+from blossom.routes.navigation import assignment_anchor, details_href, title_anchor
 from tests.support import (
     ASSIGNED,
     CARD_ID,
     EMPTY_WEEK,
     FINISHED_FOLD,
+    FIXTURE_WEEK,
     FOLD_STATE,
     FUTURE_WEEK_DONE,
     FUTURE_WEEK_DUE,
@@ -65,12 +66,14 @@ from tests.support import (
     WEEK_PARENT_SAYS_ANOTHER_DATE,
     WEEK_PLAIN,
     WEEK_TURNED_IN_NO_UPDATE,
+    WEEK_UNREAD_CLAIM,
     a_sunday,
     after,
     all_finished_week,
     card_of,
     element_from,
     empty_week,
+    evidence_on_details,
     finished_of,
     is_open,
     main_of,
@@ -99,6 +102,85 @@ def groups_of(section: str) -> list[tuple[str, list[str]]]:
     for heading, under in zip(pieces[1::2], pieces[2::2], strict=True):
         found.append((words(heading), CARD_ID.findall(under)))
     return found
+
+
+SETTLED: Final = "week-graph-set"
+"""Recorded for Friday; the school portal gives that date and a family entry gives words
+that read as no date."""
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_a_confirmed_date_beside_a_claim_that_reads_as_no_date_is_grouped_by_its_date(
+    reader: str, tmp_path: pathlib.Path
+) -> None:
+    """The school portal gives the record's date and a family entry gives words that read
+    as no date: the date is the portal's, so the card has no date warning, no link to the
+    sources and no line about the claim, and a parent reads it under Later this week,
+    never under Date to check. The claim is listed on the details as not read as a date."""
+    homework = week_homework(SETTLED, "Graph paper set", "Math", date(2026, 8, 21))
+    claims = [
+        record(SourceChannel.LMS, "2026-08-21"),
+        record(SourceChannel.PARENT_ENTRY, WEEK_UNREAD_CLAIM),
+    ]
+    evidence_at = details_href(SETTLED, fragment="evidence", return_to="week", week=FIXTURE_WEEK)
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        store_of(client).put_on_record([homework], {SETTLED: claims})
+        page = main_of(page_of(client))
+        evidence = words(evidence_on_details(client, evidence_at))
+
+    card = card_of(page, SETTLED)
+    said = words(card)
+    assert "Due Friday, August 21" in said
+    assert '<span class="source">School portal</span>' in card
+    assert "Recorded date" not in said
+    assert "Check this date" not in said
+    assert 'class="confidence' not in card
+    assert "See what the sources say" not in said
+    assert "could not be read as a date" not in said
+    assert WEEK_UNREAD_CLAIM not in said
+    if reads_as_parent(reader):
+        held = [
+            heading
+            for heading, cards in groups_of(section_of(page, "Due this week"))
+            if SETTLED in cards
+        ]
+        assert held == ["Later this week (3)"]
+    assert "school portal: 2026-08-21" in evidence
+    assert f"family entry: {WEEK_UNREAD_CLAIM} Not read as a date." in evidence
+
+
+NOT_READ: Final = "week-tide-chart"
+"""Recorded for Friday or with no date; the school portal gives words that read as no date
+and no source confirms the date."""
+
+
+@pytest.mark.parametrize("recorded", ["a recorded date", "no recorded date"])
+def test_a_value_that_reads_as_no_date_leaves_a_parents_card_in_its_deadline_group(
+    recorded: str, tmp_path: pathlib.Path
+) -> None:
+    """No source confirms the date and the school portal's value reads as no date: the
+    card's quiet line carries the link to the sources and no date warning, and a parent
+    reads the card with a recorded date under that date's group, Later this week, and the
+    card with none under Date to check, each under one heading."""
+    on = date(2026, 8, 21) if recorded == "a recorded date" else None
+    homework = week_homework(NOT_READ, "Tide chart", "Science", on)
+    claims = [record(SourceChannel.LMS, WEEK_UNREAD_CLAIM)]
+    with reading("a parent", tmp_path) as client:
+        ordinary_week(client)
+        store_of(client).put_on_record([homework], {NOT_READ: claims})
+        page = main_of(page_of(client))
+
+    card = card_of(page, NOT_READ)
+    assert "could not be read as a date. See what the sources say." in words(card)
+    assert "Check this date" not in words(card)
+    assert 'class="confidence' not in card
+    held = [
+        heading.rsplit(" (", 1)[0]
+        for heading, cards in groups_of(section_of(page, "Due this week"))
+        if NOT_READ in cards
+    ]
+    assert held == (["Later this week"] if on else ["Date to check"])
 
 
 def says(reader: str, *, turn_in_too: bool = True) -> str:

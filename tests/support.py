@@ -4888,6 +4888,25 @@ def her_name_answered(browser: TestClient, draft_id: str, page: str) -> str:
     return browser.get(f"/parent/imports/{draft_id}").text
 
 
+def screenshot_review_of_eight(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The screenshot review of eight screenshots, each read as one homework card with a
+    title of its own, her name answered and every card's Type kept as homework: the page
+    a parent reads before saving, each card with its link to its screenshot."""
+    answers = [
+        (
+            png(color=(30 * n, 90, 120)),
+            homework_answer(cards=[homework_card(title=f"Practice {n}")]),
+        )
+        for n in range(1, 9)
+    ]
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, *answers)
+        page = her_name_answered(browser, draft_id, page)
+        for key in fields_named(review_form(page), "answer:kind:"):
+            keep(browser, draft_id, ("kind", key, "HOMEWORK"))
+        return browser.get(f"/parent/imports/{draft_id}").text
+
+
 def split_answers() -> tuple[object, object]:
     """One assigned card read under two day headings: one row whose assigned days differ."""
     card = homework_card(footer="Due (10/9/2026)")
@@ -5469,7 +5488,9 @@ ASSIGNED_LATER: Final = '<h2 class="list-heading">Assigned this week, due later<
 SOURCES_LINK: Final = re.compile(
     r'<a href="([^"]+)" aria-label="See what the sources say: [^"]*">See what the sources say</a>'
 )
-"""The link a card with a date in doubt carries beside Check this date."""
+"""The link a card carries to what the sources say: beside Check this date, or, on a card
+with no warning, beside the quiet line about a family date that differs or is the only
+one, or about a value that could not be read as a date."""
 
 
 def sources_address(card: str) -> str:

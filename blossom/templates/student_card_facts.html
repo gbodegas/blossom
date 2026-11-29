@@ -25,10 +25,20 @@
   Where the claims are not on this page, as on a card of her week, ``evidence_href``
   is the address of the evidence on the assignment's details, and the banner links there
   by the assignment's name; on the details the banner points down the page, and the
-  quiet line says the sources are below only there.
+  quiet line says the sources are below only there. A card with no banner whose quiet
+  line names what a source gave, a date a parent's entry or her own report gives
+  otherwise or a value that could not be read as a date, carries the same link beside
+  that line, so a card has one link to the evidence and never two. The line carries the
+  class ``links-to-sources`` when it carries the link, and only then: the stylesheet's
+  rule for the link names that class, and the details write the line without it.
+
+  The view names her own report as the page says it to her, "what you reported". A card
+  read by a signed-in parent says "what she reported"; the details keep the view's words
+  for every reader.
 #}
 {% set show_date = part == "date" %}
 {% set show_evidence = part == "evidence" %}
+{% set her_report = "what she reported" if (evidence_href is defined and viewer == "parent") else "what you reported" %}
       {#
         The due line carries the record's date and, when one label can say
         it, where that date came from: the channel that gave it, or the
@@ -62,9 +72,10 @@
       {% include "student_claim_warning.html" %}
       {% if assignment.source_label %}
       {% elif assignment.deadline_confidence == "UNVERIFIED" %}
-        <p class="source">
+        <p class="source{% if evidence_href is defined %} links-to-sources{% endif %}">
           {% if assignment.due_date %}Date from the family's record;{% else %}No date on the family's record;{% endif %}
-          a value from {{ assignment.unreadable_sources }} could not be read as a date.
+          a value from {{ assignment.unreadable_sources|replace("what you reported", her_report) }} could not be read as a date.
+          {% if evidence_href is defined %}<a href="{{ evidence_href }}" aria-label="See what the sources say: {{ assignment.title }}, {{ assignment.course }}">See what the sources say</a>.{% endif %}
         </p>
       {% elif assignment.deadline_confidence == "SOURCES_DISAGREE" %}
         <p class="source">
@@ -72,11 +83,12 @@
           the sources{% if evidence_href is not defined %} below{% endif %} give different ones.
         </p>
       {% elif assignment.contradiction %}
-        <p class="source">
-          {% if assignment.due_date %}Date from the family's record; {{ assignment.readable_sources }}
+        <p class="source{% if evidence_href is defined and not assignment.school_contradicts %} links-to-sources{% endif %}">
+          {% if assignment.due_date %}Date from the family's record; {{ assignment.readable_sources|replace("what you reported", her_report) }}
           {% if assignment.readable_channels|length == 1 %}has{% else %}have{% endif %} a different one.
-          {% else %}No date on the family's record; {{ assignment.readable_sources }}
+          {% else %}No date on the family's record; {{ assignment.readable_sources|replace("what you reported", her_report) }}
           {% if assignment.readable_channels|length == 1 %}has{% else %}have{% endif %} one.{% endif %}
+          {% if evidence_href is defined and not assignment.school_contradicts %}<a href="{{ evidence_href }}" aria-label="See what the sources say: {{ assignment.title }}, {{ assignment.course }}">See what the sources say</a>.{% endif %}
         </p>
       {% endif %}
       {% endif %}
@@ -100,7 +112,8 @@
       {#
         The banner is for the school's date. A parent's entry or her own
         report that differs from the record is said in the quiet line above,
-        and what they gave is in the details' evidence.
+        and what they gave is in the details' evidence, which a card's quiet
+        line links to, as it does for a value that could not be read as a date.
       #}
       {#
         When the sources disagree among themselves, the banner above already

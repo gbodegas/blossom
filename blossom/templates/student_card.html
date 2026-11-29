@@ -3,20 +3,23 @@
 {#
   One assignment as a compact card of her week: the class, the title, the due
   line with any doubt about the date, what the school reports, a school score
-  the gradebook holds for it, and one line with her update and what she said
-  about turning it in. Under them, Update, Details and Read instructions.
+  the gradebook holds for it, a note the family typed with it, and one line
+  with her update and what she said about turning it in. Under them, Update,
+  Details and Read instructions.
   Included by her page for every card of the week's homework and of the work
   given out for later, the ones in the open and the ones in a fold of finished
   work alike, and for the card shown apart, so every card reads the same.
 
   The date in doubt, its banner and the school's reports are read with every
-  fold closed. The claims each source made, the school's instructions and the
-  notes are read on the assignment's details, which the banner, Details and
-  Read instructions link to with the way back to this week. Instructions that
-  cannot be read are said on the card itself. Alone they offer no Read
-  instructions. Beside an older school note that can be read, the card says
-  the list is what failed and that the note has not been reviewed, and Read
-  instructions leads to that note on the details.
+  fold closed, and so is a note the family typed with the assignment, in the
+  family's own words, said as a parent's or as hers to whoever reads. The
+  claims each source made and the school's instructions, a school note left in
+  the old note field among them, are read on the assignment's details, which
+  the banner, Details and Read instructions link to with the way back to this
+  week. Instructions that cannot be read are said on the card itself. Alone
+  they offer no Read instructions. Beside an older school note that can be
+  read, the card says the list is what failed and that the note has not been
+  reviewed, and Read instructions leads to that note on the details.
 
   The line under the facts says her update with its day, or that there is none
   yet, in the reader's words, and then each recorded hand-in status with its
@@ -63,7 +66,9 @@
       {% endfor %}{% if assignment.words.unreadable %}
       <p class="source">{% if assignment.words.left_in_the_note_field %}Blossom can't read the instruction list right now. The older school note has not been reviewed.{% else %}The school's instructions for this assignment cannot be read right now, so they are not shown.{% endif %}</p>{% endif %}{% with scores = school_scores.get(key) %}{% if scores and scores|length == 1 %}{% with score = scores[0] %}
       <p class="effect">{{ score.line }}</p>
-      <p class="details-link"><a class="assignment-link" href="{{ score.details }}" aria-label="Grade details: {{ assignment.title }}, {{ assignment.course }}">Grade details</a></p>{% endwith %}{% elif scores %}{% with about = assignment %}{% include "student_school_results.html" %}{% endwith %}{% endif %}{% endwith %}{% with checks = gradebook.get(key, ())|selectattr("check")|list %}{% if checks %}{% with about = assignment %}{% include "student_to_check.html" %}{% endwith %}{% endif %}{% endwith %}
+      <p class="details-link"><a class="assignment-link" href="{{ score.details }}" aria-label="Grade details: {{ assignment.title }}, {{ assignment.course }}">Grade details</a></p>{% endwith %}{% elif scores %}{% with about = assignment %}{% include "student_school_results.html" %}{% endwith %}{% endif %}{% endwith %}{% with checks = gradebook.get(key, ())|selectattr("check")|list %}{% if checks %}{% with about = assignment %}{% include "student_to_check.html" %}{% endwith %}{% endif %}{% endwith %}{% if assignment.words.note and assignment.words.note_by == "parent" %}
+      <p class="from-teacher">A parent wrote: <q>{{ assignment.words.note }}</q></p>{% elif assignment.words.note and assignment.words.note_by == "student" %}
+      <p class="from-teacher">{% if to_a_parent %}She wrote{% else %}You wrote{% endif %}: <q>{{ assignment.words.note }}</q></p>{% endif %}
       {% set hi = assignment.hand_in %}
       {% set reported_missing = assignment.school_statements|selectattr("status", "equalto", "missing")|list %}
       <p class="card-status">

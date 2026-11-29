@@ -21,7 +21,9 @@ A link is inline unless a rule lays it out otherwise, and an inline box takes no
 minimum height, so a link to the details is as tall as a control only where
 the cascade gives it a box of its own and a minimum height of 44 pixels. The
 one that ends the hand-in line's sentence takes a box that stays in the line,
-and so do the link that ends a date warning on a card of her week, the titles
+and so do the link that ends a date warning on a card of her week, the same
+link beside a card's quiet line about a family date that differs or is the only
+one, or about a value that could not be read as a date, the titles
 that lead the rows of her To turn in list and of the
 family page's updates, the family page's link to adding assignments, the line
 of links under the homework notes, and the link that ends each homework note's
@@ -64,10 +66,12 @@ from tests.support import (
     hidden,
     household_client,
     planned,
+    record,
     report,
     reported,
     rules_named,
     school_said,
+    screenshot_review_of_eight,
     selector,
     sign_in_as,
     state_of,
@@ -1173,6 +1177,208 @@ def test_the_height_check_fails_when_the_date_warning_rule_stops_doing_its_work(
         for width in WIDTHS:
             is_short = short_of_a_control(sheet, link, View(width), IN_THE_LINE)
             assert is_short == (width > fine_up_to), (place_of(link), width)
+
+
+QUIET_RULE = (
+    ".assignment:not(.detail) > .links-to-sources a {\n  display: inline-flex;\n"
+    "  align-items: center;\n  min-height: 2.75rem;\n}"
+)
+"""The rule for the link beside a card's line about a family date that differs from the
+record's or is the only one, or about a value that could not be read as a date. It names
+the class that line carries when it carries the link."""
+QUIET_OPEN_ID = "assignment-quiet-date-open"
+QUIET_DONE_ID = "assignment-quiet-date-done"
+QUIET_NOT_READ_ID = "assignment-quiet-date-not-read"
+QUIET_NOT_READ_TITLE = "Quiet date words"
+QUIET_WEEKS: dict[str, str] = {}
+
+
+@pytest.fixture
+def quiet_weeks() -> dict[str, str]:
+    """Her week with two assignments a parent's entry dates a day after the record does,
+    one with no update and one she reports done, and one whose only source gives words
+    that read as no date. Kept once rendered, as ``rendered`` is."""
+    if QUIET_WEEKS:
+        return QUIET_WEEKS
+    on_record = PLAN_DATE + timedelta(days=1)
+    entered = [record(SourceChannel.PARENT_ENTRY, (on_record + timedelta(days=1)).isoformat())]
+    with browser() as client:
+        state_of(client).project_state.put_on_record(
+            [
+                due(QUIET_OPEN_ID, "Quiet date set", on_record),
+                due(QUIET_DONE_ID, "Quiet date review", on_record),
+                due(QUIET_NOT_READ_ID, QUIET_NOT_READ_TITLE, on_record),
+            ],
+            {
+                QUIET_OPEN_ID: entered,
+                QUIET_DONE_ID: entered,
+                QUIET_NOT_READ_ID: [record(SourceChannel.LMS, "end of next week")],
+            },
+        )
+        report(client, QUIET_DONE_ID, "done")
+        QUIET_WEEKS["her week"] = client.get(HER_PAGE, headers=PAGE_HEADERS).text
+    return QUIET_WEEKS
+
+
+def beside_a_quiet_line(pages: dict[str, str]) -> list[Element]:
+    """Each link to the sources that stands in a card's quiet line about the date, a
+    paragraph of the source class, and in no date warning."""
+    return [
+        link
+        for link in links_named(pages, TO_THE_SOURCES)
+        if any(above.tag == "p" and "source" in above.classes for above in link.ancestors())
+    ]
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_link_beside_a_quiet_date_line_is_as_tall_as_a_control(
+    quiet_weeks: dict[str, str], width: int
+) -> None:
+    """On a card of her week whose date a family source gives otherwise, in the open and
+    among her finished work, and on a card whose source gave a value that could not be
+    read as a date, the link beside the quiet line stays in its sentence and is 44 pixels
+    tall, at each width, with or without less motion."""
+    sheet = read_sheet(stylesheet())
+    found = beside_a_quiet_line(quiet_weeks)
+
+    assert {place_of(link) for link in found} == {"a card", "a card she reports done"}
+    assert len(found) == 3
+    assert sum(QUIET_NOT_READ_TITLE in link.attributes["aria-label"] for link in found) == 1
+    for view in (View(width), View(width, reduced_motion=True)):
+        for link in found:
+            where = (place_of(link), link.attributes["aria-label"], view)
+            assert link.attributes["aria-label"].startswith(f"{TO_THE_SOURCES}: "), where
+            assert link.attributes["href"].endswith("#evidence"), where
+            assert not short_of_a_control(sheet, link, view, IN_THE_LINE), where
+
+
+@pytest.mark.parametrize(
+    ("becomes", "fine_up_to"),
+    [
+        pytest.param(
+            QUIET_RULE.replace("> .links-to-sources a {", "> .links-to-sources b {"),
+            0,
+            id="selector-broken",
+        ),
+        pytest.param(QUIET_RULE.replace("inline-flex", "inline"), 0, id="laid-out-inline"),
+        pytest.param(QUIET_RULE.replace("inline-flex", "flex"), 0, id="out-of-its-sentence"),
+        pytest.param(QUIET_RULE.replace("2.75rem", "1.5rem"), 0, id="too-short"),
+        pytest.param(f"@media (max-width: 30rem) {{\n{QUIET_RULE}\n}}", 480, id="only-on-a-phone"),
+    ],
+)
+def test_the_height_check_fails_when_the_quiet_line_rule_stops_doing_its_work(
+    quiet_weeks: dict[str, str], becomes: str, fine_up_to: int
+) -> None:
+    """Every link beside a quiet date line is short of a control on each screen the broken
+    rule leaves it."""
+    css = stylesheet()
+    assert css.count(QUIET_RULE) == 1
+    sheet = read_sheet(css.replace(QUIET_RULE, becomes))
+    found = beside_a_quiet_line(quiet_weeks)
+
+    assert found
+    for link in found:
+        for width in WIDTHS:
+            is_short = short_of_a_control(sheet, link, View(width), IN_THE_LINE)
+            assert is_short == (width > fine_up_to), (place_of(link), width)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("state", STATES)
+def test_the_link_beside_a_quiet_date_line_takes_the_color_of_its_surface(
+    quiet_weeks: dict[str, str], state: str, width: int
+) -> None:
+    """The link beside a quiet date line gets its color from the stylesheet, visited or
+    not: the action color on a plain surface, and on a tint a color with at least 4.5 to 1
+    against it."""
+    sheet = read_sheet(stylesheet())
+    found = beside_a_quiet_line(quiet_weeks)
+
+    assert found
+    for view in (View(width), View(width, reduced_motion=True)):
+        for link in found:
+            where = (place_of(link), state, view)
+            color = color_of(sheet, link, state, view)
+            assert color is not None, where
+            tint = tint_under(sheet, link, view)
+            if tint is None:
+                assert color == sheet.tokens["blue-action"], where
+            else:
+                assert readable_on(sheet, color, tint) >= 4.5, where
+
+
+QUIET_CLASS = "links-to-sources"
+"""The class of a card's quiet paragraph that carries the link to the sources, which the
+quiet line's rule names."""
+SCREENSHOT_REVIEW: dict[str, str] = {}
+
+
+@pytest.fixture
+def screenshot_review(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The screenshot review of eight screenshots, one homework card each. Kept once
+    rendered, as ``rendered`` is."""
+    if not SCREENSHOT_REVIEW:
+        SCREENSHOT_REVIEW["page"] = screenshot_review_of_eight(tmp_path, monkeypatch)
+    return SCREENSHOT_REVIEW["page"]
+
+
+def to_a_screenshot(page: str) -> list[Element]:
+    """Each View screenshot link of a card on the screenshot review: a link in a paragraph
+    of the source class that is a child of an element of the assignment class."""
+    found = []
+    for link in links_in(page):
+        line = link.parent
+        if link.text.strip() != "View screenshot" or line is None or line.parent is None:
+            continue
+        if line.tag == "p" and "source" in line.classes and "assignment" in line.parent.classes:
+            found.append(link)
+    return found
+
+
+def laid_out(sheet: Sheet, link: Element, view: View) -> tuple[str | None, ...]:
+    """The layout, the minimum height and the padding the sheet gives a link on a screen."""
+    return tuple(
+        winning(rules, sheet, link, "link", view)
+        for rules in (sheet.displays, sheet.heights, sheet.paddings)
+    )
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_week_cards_link_rules_leave_the_screenshot_review_links_as_they_are(
+    screenshot_review: str, width: int
+) -> None:
+    """Each View screenshot link of the screenshot review takes the same layout, minimum
+    height and padding from the stylesheet as from the stylesheet without the two rules
+    for a week card's link to the sources, at each width, with or without less motion."""
+    css = stylesheet()
+    assert css.count(BANNER_RULE) == 1
+    assert css.count(QUIET_RULE) == 1
+    sheet = read_sheet(css)
+    without = read_sheet(css.replace(BANNER_RULE, "").replace(QUIET_RULE, ""))
+    found = to_a_screenshot(screenshot_review)
+
+    assert len(found) == 8
+    for view in (View(width), View(width, reduced_motion=True)):
+        changed = [
+            place
+            for place, link in enumerate(found, 1)
+            if laid_out(sheet, link, view) != laid_out(without, link, view)
+        ]
+        assert not changed, (view, changed)
+
+
+def test_only_the_card_facts_template_writes_the_class_the_quiet_line_rule_names() -> None:
+    """The quiet line's rule reaches a link through one class, which the template of a
+    card's date facts writes and no other template does."""
+    templates = REPOSITORY_ROOT / "blossom" / "templates"
+    writers = sorted(
+        path.name
+        for path in templates.rglob("*.html")
+        if QUIET_CLASS in path.read_text(encoding="utf-8")
+    )
+
+    assert f"> .{QUIET_CLASS} a {{" in QUIET_RULE
+    assert writers == ["student_card_facts.html"]
 
 
 SCIENCE_ID = "assignment-science-fair-proposal"
