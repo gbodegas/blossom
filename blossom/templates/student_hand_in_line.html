@@ -17,8 +17,10 @@
   work's, so the two groups under their headings look alike.
 
   ``ctx`` is the card's own update context, and ``row`` says the group is on a
-  row of the work given out for later, whose title is no heading: there each
-  group heading is named by its own words and the row's title.
+  card of the work given out for later: there each group heading carries an id
+  an address can land on and is named by its own words and the card's title.
+  ``group_level`` is the heading level of the group, one under the card's
+  title, and the third where no card passes one.
 #}
 {% from "student_turn_in_buttons.html" import press, undo %}
 {% macro day(value) %}{{ value.strftime("%B") }} {{ value.day }}{% if ctx.with_year %}, {{ value.year }}{% endif %}{% endmacro %}
@@ -30,7 +32,8 @@
 {% set wf = work_form(assignment, card, ctx) %}
 {% set links = {"return_to": "week", "week": view.week.start.isoformat()} %}
 <div class="hand-in-line">
-  <h3 class="update-heading"{% if row is defined and row %} id="{{ turn_in_group_anchor(key) }}" aria-labelledby="{{ turn_in_group_anchor(key) }} {{ title_anchor(key) }}"{% endif %}>Turning it in</h3>
+  {% set heading = "h" ~ (group_level|default(3)) %}
+  <{{ heading }} class="update-heading"{% if row is defined and row %} id="{{ turn_in_group_anchor(key) }}" aria-labelledby="{{ turn_in_group_anchor(key) }} {{ title_anchor(key) }}"{% endif %}>Turning it in</{{ heading }}>
   <div class="update">
   {% if shown and shown.said %}
     <p class="note update-result" role="status" id="{{ hand_in_result_anchor(key) }}" tabindex="-1"{% if turn_in_direct %} autofocus{% endif %}>{{ shown.said }}</p>

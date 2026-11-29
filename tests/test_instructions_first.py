@@ -40,6 +40,7 @@ from blossom.views import school_words
 from tests.support import (
     ARRIVAL_CUE,
     DETAILS,
+    DETAILS_LINK,
     ESSAY,
     ESSAY_ID,
     ESSAY_TITLE,
@@ -64,6 +65,7 @@ from tests.support import (
     landing_in,
     planned,
     school_missing,
+    section_of,
     signed_in,
     signed_in_household,
     store_of,
@@ -111,6 +113,12 @@ UNREADABLE_BESIDE_A_NOTE = (
 )
 """What the details say when the kept instructions cannot be read and a school note left in
 the old note field can: the list is what failed, and the note below is still unreviewed."""
+CARD_UNREADABLE_BESIDE_A_NOTE = (
+    '<p class="source">Blossom can\'t read the instruction list right now. The older school '
+    "note has not been reviewed.</p>"
+)
+"""What her week's card says in that state: the same words without "below", since the note
+is on the details, where the card's Read instructions leads."""
 ONE_WAITS = (
     '<p class="source">1 instruction from the school is waiting for a parent\'s review. It '
     'does not apply until then. <a href="#waiting-instructions">Read the waiting instruction'
@@ -723,7 +731,9 @@ def test_the_instructions_are_said_whole_with_where_each_came_from(
     name each instruction's own channel, in the one order; say that none applies when none
     does, and that they cannot be read when they cannot, never both; list what waits for a
     parent's review in the open, apart from what applies; and fold only what was said
-    before. The card says the school's words as it does. Looking writes nothing."""
+    before. The card leaves the school's words to the details, for the same reader, and
+    links to them once with Read instructions when there is an instruction to read; when
+    they cannot be read it says so itself. Looking writes nothing."""
     arrange, shown, never = CASES[case]
     with reading(reader, tmp_path) as client:
         store = store_of(client)
@@ -765,16 +775,125 @@ def test_the_instructions_are_said_whole_with_where_each_came_from(
     set_unread = case == "unreadable" or case.endswith("cannot be read")
     offers_review = reader == "a parent" and something_kept and not set_unread
     assert ("Review school instructions</a>" in page) == offers_review
-    if case == "one applies":
-        assert f"From the school: {quoted(A)}" in card
-    if case.startswith("several"):
-        assert card.count("From the school: ") == 3
-    if case in ("one waiting", "two waiting"):
-        assert CARD_FOLD in card
-        assert in_a_fold(card, str(quoted(C)))
+    if case in ("one applies", "one waiting", "two waiting") or case.startswith("several"):
+        assert card.count(read_instructions(FIXTURE_WEEK)) == 1
+        assert card.count(">Read instructions</a>") == 1
+        assert "From the school" not in card
+        assert CARD_FOLD not in card
+        for said in (A, B, C, D):
+            assert str(quoted(said)) not in card
     if set_unread:
-        assert UNAVAILABLE in card
+        # The card's message agrees with what Read instructions opens. Beside an older
+        # school note that can be read, the card says the list is what failed and links
+        # once to the details, which list that note as not yet reviewed. With no such
+        # note the card says the instructions are not shown and offers no link.
+        beside_a_note = case.endswith("cannot be read")
+        assert (CARD_UNREADABLE_BESIDE_A_NOTE in card) == beside_a_note
+        assert (UNAVAILABLE in card) == (not beside_a_note)
         assert UNREADABLE_BESIDE_A_NOTE not in card
+        assert card.count(read_instructions(FIXTURE_WEEK)) == int(beside_a_note)
+        assert card.count(">Read instructions</a>") == int(beside_a_note)
+        assert (UNREADABLE_BESIDE_A_NOTE in page) == beside_a_note
+        assert ("Found in the old note field" in page) == beside_a_note
+    # The school's words stay on the details: the card quotes none of them, a school
+    # note left in the old note field among them, and says no one of the family wrote it.
+    assert "Found in the old note field" not in card
+    assert "wrote:" not in card
+    for said in (A, B, C, D, LEGACY):
+        assert str(escape(said)) not in card, said
+
+
+EARLIER_FOLD = re.compile(
+    r'<details class="earlier-instructions">\s*'
+    r"<summary>Earlier instructions from the school</summary>"
+)
+"""The details' fold of instructions said before: a native disclosure, closed, with its
+name as the summary a reader presses to open it."""
+
+
+def instructions_section(details: str) -> str:
+    """The details' part about the school's instructions, from its heading to her update."""
+    return details[details.index(HEADING) : details.index('id="update-or-turn-in"')]
+
+
+@pytest.mark.parametrize("reader", ["her", "a parent"])
+def test_earlier_instructions_alone_are_reached_through_details_and_opened_there(
+    tmp_path: pathlib.Path, reader: str
+) -> None:
+    """When every instruction of the school's was said before and none applies or waits for
+    review, the card says nothing about instructions and offers no Read instructions,
+    only its Details link. The details that link opens for the same reader say that no
+    instruction applies and hold the earlier one inside a native fold named Earlier
+    instructions from the school, and nowhere else."""
+    with reading(reader, tmp_path) as client:
+        earlier_only(store_of(client))
+        card = card_for(client.get(HER_PAGE, headers=PAGE_HEADERS).text, ESSAY_ID)
+        (written,) = DETAILS_LINK.findall(card)
+        answer = client.get(unescape(written), headers=PAGE_HEADERS)
+
+    assert ">Read instructions</a>" not in card
+    assert "#instructions" not in card
+    for line in (UNAVAILABLE, CARD_UNREADABLE_BESIDE_A_NOTE, "From the school", FOLD, CARD_FOLD):
+        assert line not in card, line
+    assert "instruction" not in card.lower()
+    assert str(escape(A)) not in card
+    assert unescape(written) == f"{DETAILS}?return_to=week&week={FIXTURE_WEEK}"
+    assert answer.status_code == 200
+    page = main_of(answer.text)
+    section = instructions_section(page)
+    said_before = earlier_item("school portal", A)
+    assert len(EARLIER_FOLD.findall(section)) == 1
+    assert section.count(said_before) == 1
+    fold = EARLIER_FOLD.search(section)
+    assert fold is not None
+    assert fold.start() < section.index(said_before)
+    assert folded_around(page, page.index(said_before)) == [
+        '<details class="earlier-instructions">'
+    ]
+    assert page.count(str(escape(A))) == 1
+    assert NONE_APPLIES in section
+    assert '<p class="from-teacher">From the ' not in page
+    assert WAITING_HEADING not in page
+    assert "is waiting" not in page
+    assert "Found in the old note field" not in page
+
+
+@pytest.mark.parametrize("reader", ["her", "a parent"])
+@pytest.mark.parametrize("case", list(CASES))
+def test_read_instructions_is_on_a_card_exactly_when_the_details_have_words_to_read(
+    tmp_path: pathlib.Path, case: str, reader: str
+) -> None:
+    """In every state of the school's words, what the card offers follows from what the
+    details hold for the same reader. Read instructions is on the card, once, exactly when
+    the details say an instruction that applies, list one that waits for review, or list
+    an older school note as not yet reviewed; instructions said before are no reason for
+    it. The card says the instructions are not shown only when the details say so and the
+    link is absent, and says the older note has not been reviewed only when the details
+    say so and the link is there."""
+    arrange = CASES[case][0]
+    with reading(reader, tmp_path) as client:
+        arrange(store_of(client))
+        card = card_for(client.get(HER_PAGE, headers=PAGE_HEADERS).text, ESSAY_ID)
+        answer = client.get(f"{DETAILS}?return_to=week&week={FIXTURE_WEEK}", headers=PAGE_HEADERS)
+
+    assert answer.status_code == 200
+    section = instructions_section(main_of(answer.text))
+    to_read = {
+        "one applies": '<p class="from-teacher">From the ' in section,
+        "one waits": ", waiting for a parent's review: " in section,
+        "an older school note": "<li>Found in the old note field" in section,
+    }
+    linked = card.count(">Read instructions</a>")
+    assert linked == int(any(to_read.values())), to_read
+    assert card.count(read_instructions(FIXTURE_WEEK)) == linked
+    not_shown = UNAVAILABLE in card
+    older_note = CARD_UNREADABLE_BESIDE_A_NOTE in card
+    assert not_shown == (UNAVAILABLE in section)
+    assert older_note == (UNREADABLE_BESIDE_A_NOTE in section)
+    assert not (not_shown and linked)
+    assert not (older_note and not linked)
+    if older_note:
+        assert to_read["an older school note"]
 
 
 def test_each_line_keeps_the_channel_of_its_own_row() -> None:
@@ -1504,10 +1623,8 @@ def read_instructions(week: str) -> str:
     )
 
 
-def read_instructions_in_a_row(week: str) -> str:
-    return read_instructions(week).replace(
-        '<a class="assignment-link"', '<a class="details-link assignment-link"'
-    )
+LATER = "Assigned this week, due later"
+"""The heading of the work given out in the week shown and due after it, on this week."""
 
 
 @pytest.mark.parametrize("reader", READERS)
@@ -1515,48 +1632,53 @@ def read_instructions_in_a_row(week: str) -> str:
 def test_read_instructions_is_on_every_card_and_row_with_instructions_to_read(
     tmp_path: pathlib.Path, state: str, reader: str
 ) -> None:
-    """On her card, the card shown apart, a card she reports done, and both lists of work
-    due later, a link to the instructions is beside Details when an instruction applies or
-    waits for review, and nowhere else. It carries the week shown, is outside the update and
-    every fold but Reported done, and lands on the instructions' heading."""
+    """On her card, the card shown apart, a card she reports done, and the cards of work due
+    later, in the open and reported done, a link to the instructions is beside Details when
+    an instruction applies or waits for review, and nowhere else. It carries the week shown,
+    is outside Update and every fold but the one of finished work, and lands on the
+    instructions' heading."""
     arrange, shown = LINK_STATES[state]
     with reading(reader, tmp_path) as client:
         store = store_of(client)
         arrange(store)
-        places = {"a card": card_for(client.get(HER_PAGE, headers=PAGE_HEADERS).text, ESSAY_ID)}
+        week_page = client.get(HER_PAGE, headers=PAGE_HEADERS).text
+        places = {"a card": (week_page, card_for(week_page, ESSAY_ID))}
         apart = client.get(
             HER_PAGE, params={"week": "2026-08-24", "show": ESSAY_ID}, headers=PAGE_HEADERS
         ).text
-        places["the card shown apart"] = card_for(
-            apart[apart.index('<section class="panel apart">') :], ESSAY_ID
+        places["the card shown apart"] = (
+            apart,
+            card_for(apart[apart.index('<section class="panel apart">') :], ESSAY_ID),
         )
         dated(store, date(2026, 8, 18), date(2026, 9, 1))
         later = client.get(HER_PAGE, headers=PAGE_HEADERS).text
-        places["a row due later"] = card_for(
-            later.split("<h2>Assigned this week, due later</h2>", 1)[1], ESSAY_ID
-        )
+        places["a card due later"] = (later, card_for(section_of(later, LATER), ESSAY_ID))
         reported(store, "done")
         later_done = client.get(HER_PAGE, headers=PAGE_HEADERS).text
-        places["a row due later she reports done"] = card_for(
-            later_done.split("<h2>Assigned this week, due later</h2>", 1)[1], ESSAY_ID
+        places["a card due later she reports done"] = (
+            later_done,
+            card_for(section_of(later_done, LATER), ESSAY_ID),
         )
         dated(store, None, date(2026, 8, 21))
         done = client.get(HER_PAGE, headers=PAGE_HEADERS).text
-        places["a card she reports done"] = card_for(done, ESSAY_ID)
+        places["a card she reports done"] = (done, card_for(done, ESSAY_ID))
         landed = client.get(f"{DETAILS}?return_to=week&week=2026-08-24", headers=PAGE_HEADERS).text
 
-    for place, card in places.items():
+    for place, (page, card) in places.items():
         week = "2026-08-24" if place == "the card shown apart" else FIXTURE_WEEK
-        link = read_instructions_in_a_row(week) if "row" in place else read_instructions(week)
+        link = read_instructions(week)
         assert (link in card) == shown, place
         assert card.count(">Read instructions</a>") == int(shown), place
         if not shown:
             continue
         assert card.index(link) > card.index(">Details</a>"), place
-        assert card.index(link) < card.index('<div class="update">'), place
+        around = folded_around(page, page.index(card) + card.index(link))
+        finished = [tag for tag in around if "reported-done" in tag]
+        assert around == finished, place
+        assert bool(finished) == ("reports done" in place), place
     for page, place in (
         (done, "a card she reports done"),
-        (later_done, "a row due later she reports done"),
+        (later_done, "a card due later she reports done"),
     ):
         if shown:
             around = folded_around(page, page.index(">Read instructions</a>"))

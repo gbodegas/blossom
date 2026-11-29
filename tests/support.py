@@ -10,8 +10,10 @@ drive, the fixture-week plans and route override the application tests
 drive, the browser on her page with its cards and forms, the small store
 her reports and the family's checks are tested in, the reading of a page
 and its stylesheet that the layout and link color tests work out the cascade
-with, the cards and headings of a screenshot's reading, and the screenshot
-review driven through its routes with made-up images and a stand-in reader.
+with, the cards and headings of a screenshot's reading, the screenshot
+review driven through its routes with made-up images and a stand-in reader,
+and the made-up weeks her week's page is read on, with the reading of its
+cards, folds and sections.
 
 This is a plain module rather than `conftest.py`: importing from a conftest
 makes the same file reachable under two module names, which mypy rejects.
@@ -99,6 +101,7 @@ from blossom.grades.review import (
     ReviewPage,
     SaveOutcome,
 )
+from blossom.hand_in import NEEDS_HAND_IN, NOT_REQUIRED, TURNED_IN, UNKNOWN, HandInState
 from blossom.heuristic_relevance import Criterion, CriterionFinding, CriticVerdict, Judgment
 from blossom.intake import PASTE_DAY, identity
 from blossom.noticing import Noticing, Verdict
@@ -116,6 +119,7 @@ from blossom.routes.runs import (
     make_plan,
     plan_graphs,
 )
+from blossom.school_instructions import InstructionSeen
 from blossom.screenshot_prompt import PROMPT_VERSION, SCHEMA_VERSION
 from blossom.screenshot_save import correction_digest
 from blossom.screenshots import homework_reading
@@ -1081,6 +1085,24 @@ def card_for(page: str, assignment_id: str) -> str:
     start = page.index(f'id="{assignment_anchor(assignment_id)}"')
     following = page.find('id="assignment-', start + 1)
     return page[start:] if following < 0 else page[start:following]
+
+
+UPDATE_FOLD: Final = '<details class="card-update"'
+"""How a card's Update fold starts, as her week's page writes it."""
+
+
+def in_the_open(card: str) -> str:
+    """A card of her week up to its Update fold: what it shows with every fold closed."""
+    return card[: card.index(UPDATE_FOLD)]
+
+
+SCHOOL_PILL: Final = '<span class="pill">The school reports this'
+"""How a card's pill for a school channel's report starts, whatever it reports."""
+SCHOOL_SAYS: Final = SCHOOL_PILL + " {}</span>"
+"""What a school channel reports, as a card of her week says it, with a place for the
+status."""
+SCHOOL_REPORTS_MISSING: Final = SCHOOL_SAYS.format("missing")
+"""A school channel's report that the work is missing, as a card of her week says it."""
 
 
 def hidden(html: str, name: str) -> str:
@@ -4884,6 +4906,25 @@ def her_name_answered(browser: TestClient, draft_id: str, page: str) -> str:
     return browser.get(f"/parent/imports/{draft_id}").text
 
 
+def screenshot_review_of_eight(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The screenshot review of eight screenshots, each read as one homework card with a
+    title of its own, her name answered and every card's Type kept as homework: the page
+    a parent reads before saving, each card with its link to its screenshot."""
+    answers = [
+        (
+            png(color=(30 * n, 90, 120)),
+            homework_answer(cards=[homework_card(title=f"Practice {n}")]),
+        )
+        for n in range(1, 9)
+    ]
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, *answers)
+        page = her_name_answered(browser, draft_id, page)
+        for key in fields_named(review_form(page), "answer:kind:"):
+            keep(browser, draft_id, ("kind", key, "HOMEWORK"))
+        return browser.get(f"/parent/imports/{draft_id}").text
+
+
 def split_answers() -> tuple[object, object]:
     """One assigned card read under two day headings: one row whose assigned days differ."""
     card = homework_card(footer="Due (10/9/2026)")
@@ -5043,3 +5084,463 @@ def essay_row(browser: TestClient) -> tuple[Any, set[tuple[str, str | None]], li
     readable = record.school_instruction_readings([row.assignment_id]).readable
     found = readable.get(row.assignment_id)
     return row, claims, [] if found is None else [each.text for each in found.kept]
+
+
+# ------------------------------------------------------------------ her week's page
+
+READERS: Final = ("her", "a parent", "sign-in off")
+HEADING: Final = '<h2 class="list-heading" id="homework" tabindex="-1">Due this week</h2>'
+THAT_WEEK: Final = '<h2 class="list-heading" id="homework" tabindex="-1">Due that week</h2>'
+EMPTY_WEEK: Final = "No assignments are recorded as due this week."
+TODAY: Final = '<section class="panel today" id="today" tabindex="-1">'
+ASSIGNED: Final = '<section class="panel assigned">'
+HELP: Final = '<section class="panel help-panel" aria-labelledby="help">'
+FOLD_STATE: Final = (
+    '<span class="fold-state"><span class="fold-show">Show</span>'
+    '<span class="fold-hide">Hide</span></span>'
+)
+"""What the summary of a fold of finished homework says it does: Show while it is closed,
+Hide while it is open, one of the two shown at a time."""
+
+
+def to_turn_in(
+    store: ProjectStateStore, assignment_id: str = ESSAY_ID, step: str = "Print it"
+) -> None:
+    """Her word that the work is still to turn in, with this next step, over whatever she
+    said before."""
+    readings = store.hand_in_readings([assignment_id]).readable
+    head = readings[assignment_id].head_id if assignment_id in readings else None
+    store.record_hand_in(
+        assignment_id, NEEDS_HAND_IN, step, None, expected_head=head, now=NOW, today=PLAN_DATE
+    )
+
+
+def turned_in(store: ProjectStateStore, assignment_id: str = ESSAY_ID) -> None:
+    readings = store.hand_in_readings([assignment_id]).readable
+    head = readings[assignment_id].head_id if assignment_id in readings else None
+    store.record_hand_in(
+        assignment_id, TURNED_IN, None, None, expected_head=head, now=NOW, today=PLAN_DATE
+    )
+
+
+def a_note(store: ProjectStateStore) -> None:
+    waiting_note(store, course="Geometry", title="Questions 4-8", text="Questions 4-8, from class")
+
+
+def off_the_record(store: ProjectStateStore, *names: str) -> None:
+    for name in names:
+        store._connection.execute("DELETE FROM assignments WHERE assignment_id = ?", (name,))
+    store._connection.commit()
+
+
+def an_empty_week(client: TestClient) -> None:
+    store = store_of(client)
+    off_the_record(store, *[item.assignment_id for item in store.all_assignments()])
+
+
+# ------------------------------------------------------------------ the made-up weeks
+
+PAST_WEEK: Final = "2026-08-10"
+"""The Monday of the week before the pinned day's week."""
+
+WEEK_PLAIN: Final = "week-canal-essay"
+"""The card the presses are made on: due later in the week, with nothing said about it."""
+WEEK_DUE_BEFORE_TODAY: Final = "week-map-quiz"
+"""Due the day before the pinned day; the school reports it missing and it has no update."""
+WEEK_DUE_TODAY: Final = "week-fractions"
+"""Due on the pinned day, with Not sure said about turning it in."""
+WEEK_DUE_TOMORROW: Final = "week-lab-notes"
+"""Due the day after the pinned day: Not yet with a note, a school instruction, a next step."""
+WEEK_TURNED_IN_NO_UPDATE: Final = "week-timeline"
+"""Due later in the week, reported turned in, with no update."""
+WEEK_DONE: Final = "week-spelling"
+"""Due later in the week, with a Done update."""
+WEEK_DATE_IN_DOUBT: Final = "week-poster"
+"""The poster whose sources give different dates."""
+WEEK_PARENT_SAYS_ANOTHER_DATE: Final = "week-vocabulary"
+"""The vocabulary cards a family entry dates otherwise."""
+WEEK_NO_DATE: Final = "week-reading-response"
+"""The reading response with no date on record and nothing to turn in."""
+WEEK_DUE_LATER: Final = "week-book-report"
+"""Given out in the week and due after it; a parent entered it with a note."""
+WEEK_DUE_LATER_DONE: Final = "week-unit-review"
+"""Given out in the week and due after it, with a Done update."""
+
+WEEK_INSTRUCTION: Final = "Label both axes of the graph."
+"""The school's instruction on the lab notes."""
+WEEK_PARENT_NOTE: Final = "Bring the library book on Monday."
+"""The note a parent entered with the book report."""
+WEEK_HER_NOTE: Final = "Stuck on question 2"
+"""Her note with the Not yet update on the lab notes."""
+WEEK_NEXT_STEP: Final = "Print it"
+"""Her next step for turning the lab notes in."""
+WEEK_UNREAD_CLAIM: Final = "end of next week"
+"""What a family entry gives as the poster's date, which reads as no date."""
+WEEK_DATE_IN_DOUBT_CLAIMS: Final = (
+    (SourceChannel.LMS, "2026-08-20"),
+    (SourceChannel.EMAIL, "2026-08-22"),
+    (SourceChannel.PARENT_ENTRY, WEEK_UNREAD_CLAIM),
+)
+"""Every claim a source makes about the poster's date, by its channel, as it was given:
+the school portal's, which is tomorrow, the school email's, and the family entry's."""
+
+
+def week_homework(
+    name: str, title: str, course: str, on: date | None, *, assigned: date | None = None
+) -> Assignment:
+    """Homework in ``course`` due on ``on``, or with no date on record."""
+    made = due(name, title, on or PLAN_DATE, assigned=assigned)
+    return made.model_copy(update={"course": course, "due_date": on})
+
+
+ORDINARY_WEEK_ASSIGNMENTS: Final[tuple[Assignment, ...]] = (
+    week_homework(WEEK_DUE_BEFORE_TODAY, "Map quiz corrections", "Geography", date(2026, 8, 18)),
+    week_homework(WEEK_DUE_TODAY, "Fraction practice", "Math", date(2026, 8, 19)),
+    week_homework(WEEK_DUE_TOMORROW, "Lab notes", "Science", date(2026, 8, 20)),
+    week_homework(WEEK_PLAIN, "Canal essay outline", "World History", date(2026, 8, 21)),
+    week_homework(WEEK_TURNED_IN_NO_UPDATE, "Timeline draft", "World History", date(2026, 8, 21)),
+    week_homework(WEEK_DONE, "Spelling list 4", "English", date(2026, 8, 21)),
+    week_homework(WEEK_DATE_IN_DOUBT, "Volcano poster", "Science", date(2026, 8, 21)),
+    week_homework(WEEK_PARENT_SAYS_ANOTHER_DATE, "Vocabulary cards", "English", date(2026, 8, 22)),
+    week_homework(WEEK_NO_DATE, "Reading response", "English", None),
+    week_homework(
+        WEEK_DUE_LATER,
+        "Book report outline",
+        "English",
+        date(2026, 8, 27),
+        assigned=date(2026, 8, 18),
+    ).model_copy(
+        update={
+            "note": WEEK_PARENT_NOTE,
+            "origins": {
+                "record": SourceChannel.PARENT_ENTRY,
+                "note": SourceChannel.PARENT_ENTRY,
+            },
+        }
+    ),
+    week_homework(
+        WEEK_DUE_LATER_DONE, "Unit 2 review", "Math", date(2026, 8, 25), assigned=date(2026, 8, 17)
+    ),
+)
+"""The ordinary week's assignments: nine the week holds and two given out in it for later."""
+
+WEEK_ASSIGNMENTS_BY_ID: Final = {item.assignment_id: item for item in ORDINARY_WEEK_ASSIGNMENTS}
+"""The ordinary week's assignments by their ids."""
+WEEK_DUE_IN_IT: Final = tuple(item.assignment_id for item in ORDINARY_WEEK_ASSIGNMENTS[:9])
+"""The ids of the nine assignments the ordinary week holds."""
+WEEK_GIVEN_FOR_LATER: Final = (WEEK_DUE_LATER, WEEK_DUE_LATER_DONE)
+"""The ids of the two assignments given out in the ordinary week for later."""
+
+WEEK_CROWD: Final = tuple(
+    due(f"crowd-{n}", f"Crowd set {n}", date(2026, 8, 20 + n % 3)) for n in range(14)
+)
+"""Fourteen more assignments due in the pinned week, the ones tests/test_week_order.py
+crowds its week with."""
+
+
+def said_about_turning_in(store: ProjectStateStore, assignment_id: str, state: HandInState) -> None:
+    """What she said about turning one assignment in, with no next step and no note."""
+    store.record_hand_in(
+        assignment_id, state, None, None, expected_head=None, now=NOW, today=PLAN_DATE
+    )
+
+
+def ordinary_week(client: TestClient) -> None:
+    """Wren's ordinary week on the pinned day, a Wednesday.
+
+    Due in the week: map quiz corrections due yesterday that the school reports missing,
+    with no update; fraction practice due today, with Not sure about turning it in; lab
+    notes due tomorrow, Not yet with a note, an instruction from the school, and still to
+    turn in with a next step; the essay and a timeline draft due Friday with no update,
+    the draft reported turned in; a spelling list that is Done; a poster whose sources
+    disagree, one of them naming tomorrow and one giving no date; vocabulary cards a
+    family entry dates otherwise; and a reading response with no date and nothing to turn
+    in. Given out this week for later: a book report a parent entered with a note, and a
+    unit review that is Done.
+    """
+    store = store_of(client)
+    an_empty_week(client)
+    store.put_on_record(
+        list(ORDINARY_WEEK_ASSIGNMENTS),
+        {
+            WEEK_DATE_IN_DOUBT: [
+                record(channel, claim) for channel, claim in WEEK_DATE_IN_DOUBT_CLAIMS
+            ],
+            WEEK_PARENT_SAYS_ANOTHER_DATE: [record(SourceChannel.PARENT_ENTRY, "2026-08-25")],
+        },
+        {WEEK_DUE_BEFORE_TODAY: [school_missing(PLAN_DATE)]},
+    )
+    store.settle_school_instructions(
+        WEEK_DUE_TOMORROW,
+        [InstructionSeen(WEEK_INSTRUCTION, SourceChannel.LMS)],
+        None,
+        authored_by="parent",
+        now=NOW,
+        today=PLAN_DATE,
+    )
+    store.report_status(
+        WEEK_DUE_TOMORROW, "not_yet", WEEK_HER_NOTE, expected_head=None, now=NOW, today=PLAN_DATE
+    )
+    reported(store, "done", WEEK_DONE)
+    reported(store, "done", WEEK_DUE_LATER_DONE)
+    said_about_turning_in(store, WEEK_DUE_TODAY, UNKNOWN)
+    to_turn_in(store, WEEK_DUE_TOMORROW, WEEK_NEXT_STEP)
+    turned_in(store, WEEK_TURNED_IN_NO_UPDATE)
+    said_about_turning_in(store, WEEK_NO_DATE, NOT_REQUIRED)
+
+
+def empty_week(client: TestClient) -> None:
+    """A week with no assignment on record."""
+    an_empty_week(client)
+
+
+def crowded_week(client: TestClient) -> None:
+    """The ordinary week with fourteen more assignments due in it and three homework
+    notes."""
+    ordinary_week(client)
+    store = store_of(client)
+    store.put_on_record(list(WEEK_CROWD), {})
+    for _ in range(3):
+        a_note(store)
+
+
+def all_finished_week(client: TestClient) -> None:
+    """The ordinary week with a Done update on every assignment of both lists."""
+    ordinary_week(client)
+    store = store_of(client)
+    for item in ORDINARY_WEEK_ASSIGNMENTS:
+        if item.assignment_id not in (WEEK_DONE, WEEK_DUE_LATER_DONE):
+            reported(store, "done", item.assignment_id)
+
+
+MADE_UP_WEEKS: Final[dict[str, Callable[[TestClient], None]]] = {
+    "ordinary": ordinary_week,
+    "empty": empty_week,
+    "crowded": crowded_week,
+    "all finished": all_finished_week,
+}
+"""The made-up weeks by name; each function puts its week on record for one client."""
+
+PAST_WEEK_DUE: Final = "past-fractions"
+"""Due in the week before the pinned day's, with no update."""
+PAST_WEEK_DONE: Final = "past-spelling"
+"""Due in the week before the pinned day's, with a Done update."""
+PAST_WEEK_LATER: Final = "past-project"
+"""Given out in the week before and due after the pinned day's week."""
+PAST_WEEK_LATER_OLD: Final = "past-map"
+"""Given out in the week before and due the day before the pinned day."""
+PAST_WEEK_LATER_DONE: Final = "past-review"
+"""Given out in the week before for later, with a Done update."""
+FUTURE_WEEK_DUE: Final = "next-fractions"
+"""Due in the week after the pinned day's, with no update."""
+FUTURE_WEEK_DONE: Final = "next-spelling"
+"""Due in the week after the pinned day's, with a Done update."""
+FUTURE_WEEK_LATER: Final = "next-project"
+"""Given out in the week after the pinned day's for later."""
+FUTURE_WEEK_LATER_DONE: Final = "next-review"
+"""Given out in the week after the pinned day's for later, with a Done update."""
+
+
+def other_weeks(client: TestClient) -> None:
+    """The week before the pinned day's and the week after it, each with a card, a Done
+    card, work given out in it for later and a Done row of that work; the earlier week
+    gave out one more that was due yesterday."""
+    store = store_of(client)
+    an_empty_week(client)
+    store.put_on_record(
+        [
+            due(PAST_WEEK_DUE, "Fraction review", date(2026, 8, 12)),
+            due(PAST_WEEK_DONE, "Spelling list 3", date(2026, 8, 13)),
+            due(PAST_WEEK_LATER, "Bridge project", date(2026, 9, 3), assigned=date(2026, 8, 11)),
+            due(PAST_WEEK_LATER_OLD, "Map labels", date(2026, 8, 18), assigned=date(2026, 8, 12)),
+            due(
+                PAST_WEEK_LATER_DONE, "Unit 1 review", date(2026, 9, 4), assigned=date(2026, 8, 12)
+            ),
+            due(FUTURE_WEEK_DUE, "Fraction quiz practice", date(2026, 8, 26)),
+            due(FUTURE_WEEK_DONE, "Spelling list 5", date(2026, 8, 27)),
+            due(FUTURE_WEEK_LATER, "Garden project", date(2026, 9, 2), assigned=date(2026, 8, 25)),
+            due(
+                FUTURE_WEEK_LATER_DONE,
+                "Unit 3 review",
+                date(2026, 9, 8),
+                assigned=date(2026, 8, 26),
+            ),
+        ],
+        {},
+    )
+    for name in (PAST_WEEK_DONE, PAST_WEEK_LATER_DONE, FUTURE_WEEK_DONE, FUTURE_WEEK_LATER_DONE):
+        reported(store, "done", name)
+
+
+SUNDAY_CASE_MONDAY_SET: Final = "sunday-monday-set"
+"""Given out in the pinned week and due on the Monday after it."""
+SUNDAY_CASE_DAY: Final = date(2026, 8, 23)
+"""The Sunday that ends the pinned week."""
+
+
+def a_sunday(client: TestClient) -> None:
+    """The household's day set to the Sunday that ends the pinned week, with one
+    assignment given out in that week and due on the Monday after it."""
+    an_empty_week(client)
+    store_of(client).put_on_record(
+        [
+            due(
+                SUNDAY_CASE_MONDAY_SET,
+                "Monday's set",
+                date(2026, 8, 24),
+                assigned=date(2026, 8, 19),
+            )
+        ],
+        {},
+    )
+    with_clock(client, SetClock(SUNDAY_CASE_DAY, datetime(2026, 8, 23, 16, 0, tzinfo=UTC)))
+
+
+# ------------------------------------------------------------------ reading her week's cards
+
+
+def reads_as_parent(reader: str) -> bool:
+    """Whether ``reader`` is the parent among the readers."""
+    return reader == "a parent"
+
+
+def element_from(page: str, start: int) -> str:
+    """The element whose opening tag starts at ``start``, whole, found by counting the
+    opening and closing tags of its own name."""
+    opened = re.match(r"<(\w+)", page[start:])
+    assert opened is not None, page[start : start + 40]
+    tag = opened.group(1)
+    depth = 0
+    for found in re.finditer(rf"<{tag}\b|</{tag}>", page[start:]):
+        depth += -1 if found.group(0).startswith("</") else 1
+        if depth == 0:
+            return page[start : start + found.end()]
+    msg = f"<{tag}> at {start} never closes"
+    raise AssertionError(msg)
+
+
+def card_of(page: str, assignment_id: str) -> str:
+    """One assignment's card, the element that carries its id, whole."""
+    anchor = re.escape(str(escape(assignment_anchor(assignment_id))))
+    found = re.search(rf'<\w+\b[^>]*\sid="{anchor}"[^>]*>', page)
+    assert found is not None, assignment_id
+    return element_from(page, found.start())
+
+
+def top_folds(html: str) -> list[str]:
+    """Each fold of a piece of a page that sits in no other fold of it, whole."""
+    found, at = [], 0
+    while (start := html.find("<details", at)) >= 0:
+        fold = element_from(html, start)
+        found.append(fold)
+        at = start + len(fold)
+    return found
+
+
+def summary_of(fold: str) -> tuple[str, str]:
+    """A fold's summary as (the words it shows, the name it is called by)."""
+    found = re.search(r"<summary\b.*?</summary>", fold, re.S)
+    assert found is not None, fold[:80]
+    ((shown, name),) = control_names(found.group(0))
+    return shown, name
+
+
+def is_open(fold: str) -> bool:
+    opening = fold[: fold.index(">") + 1]
+    return re.search(r"\sopen(?=[\s>=])", opening) is not None
+
+
+def update_fold(card: str, reader: str) -> str:
+    """The card's one Update fold, which sits in no other fold of the card."""
+    label = "Her update" if reads_as_parent(reader) else "Update"
+    shown = [summary_of(fold)[0] for fold in top_folds(card)]
+    assert shown.count(label) == 1, (label, shown)
+    return top_folds(card)[shown.index(label)]
+
+
+LIST_HEADING: Final = re.compile(r'<h2 class="list-heading"[^>]*>(.*?)</h2>', re.S)
+SECTION_END: Final = re.compile(r'<h2 class="list-heading"|<section\b')
+CARD_ID: Final = re.compile(r'\sid="assignment-([^"]+)"')
+FINISHED_FOLD: Final = '<details class="steps reported-done"'
+
+
+def section_of(page: str, heading: str) -> str:
+    """One section of the week's work: from the end of its heading, an ``h2`` of the
+    list-heading class with exactly these words, to the next such heading or panel."""
+    found = [made for made in LIST_HEADING.finditer(page) if words(made.group(1)) == heading]
+    assert len(found) == 1, (
+        heading,
+        [words(made.group(1)) for made in LIST_HEADING.finditer(page)],
+    )
+    rest = page[found[0].end() :]
+    end = SECTION_END.search(rest)
+    return rest if end is None else rest[: end.start()]
+
+
+def finished_of(section: str) -> list[tuple[bool, str, list[str]]]:
+    """Each fold of finished work in a section: whether it is open, its summary's HTML,
+    and the cards inside it."""
+    found = []
+    for fold in top_folds(section):
+        if fold.startswith(FINISHED_FOLD):
+            summary = re.search(r"<summary>(.*?)</summary>", fold, re.S)
+            assert summary is not None
+            found.append((is_open(fold), summary.group(1), CARD_ID.findall(fold)))
+    return found
+
+
+def unfinished_of(section: str) -> str:
+    """A section without its fold of finished work."""
+    for fold in top_folds(section):
+        if fold.startswith(FINISHED_FOLD):
+            section = section.replace(fold, "", 1)
+    return section
+
+
+ASSIGNED_LATER: Final = '<h2 class="list-heading">Assigned this week, due later</h2>'
+"""The heading of the work given out in the current week and due after it, whole."""
+
+
+# ------------------------------------------------------------------ from a card to its details
+
+SOURCES_LINK: Final = re.compile(
+    r'<a href="([^"]+)" aria-label="See what the sources say: [^"]*">See what the sources say</a>'
+)
+"""The link a card carries to what the sources say: beside Check this date, or, on a card
+with no warning, beside the quiet line about a family date that differs or is the only
+one, or about a value that could not be read as a date."""
+
+
+DETAILS_LINK: Final = re.compile(
+    r'<a class="assignment-link" href="([^"]+)" aria-label="Details: [^"]*">Details</a>'
+)
+"""A card's link to its assignment's details."""
+
+
+def evidence_of(details: str) -> str:
+    """The details' section of what is on record, where each source's claim is listed."""
+    return element_from(details, details.index('<section class="evidence" id="evidence"'))
+
+
+def sources_address(card: str) -> str:
+    """Where the card's one link to what the sources say goes, as a browser reads it."""
+    found: list[str] = SOURCES_LINK.findall(card)
+    (address,) = found
+    return unescape(address)
+
+
+def evidence_on_details(client: TestClient, address: str) -> str:
+    """The evidence section of an assignment's details, read at ``address`` by whoever
+    this client is signed in as."""
+    answer = client.get(address, headers=PAGE_HEADERS)
+    assert answer.status_code == 200, answer.text[:300]
+    return evidence_of(main_of(answer.text))
+
+
+def sources_behind(client: TestClient, card: str) -> str:
+    """What the sources say about a card whose date is in doubt, read where the card's
+    own link leads: the evidence of the assignment's details, for the same reader. The
+    link names the evidence, so a browser lands on it."""
+    address = sources_address(card)
+    assert urlsplit(address).fragment == "evidence", address
+    return evidence_on_details(client, address)

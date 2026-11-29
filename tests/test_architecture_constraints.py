@@ -24,7 +24,13 @@ from blossom.stores.reflections import Reflection, ReflectionsStore, ReflectionS
 from blossom.templating import answering, fresh_answer, lands
 from blossom.tools import TOOL_REGISTRY
 from blossom.views import ParentCheckpointView, StudentAssignmentView, VerifierClaimView
-from tests.support import SAME_ORIGIN, fixture_settings, fresh_signal_fields
+from tests.support import (
+    SAME_ORIGIN,
+    card_of,
+    fixture_settings,
+    fresh_signal_fields,
+    sources_behind,
+)
 
 
 class RecordingRetriever:
@@ -431,16 +437,21 @@ def test_three_principal_views_are_distinct_and_forbid_absent_fields() -> None:
 
 
 def test_student_due_this_week_renders_disagreement() -> None:
-    """The clock is pinned because the fixtures carry fixed August 2026 dates."""
+    """The clock is pinned because the fixtures carry fixed August 2026 dates. The card
+    says the sources disagree, and its link leads to the assignment's details, which
+    list what each source gave."""
     settings = fixture_settings(BLOSSOM_TODAY="2026-08-19")
 
     with TestClient(create_app(settings), headers=SAME_ORIGIN) as client:
         response = client.get("/student/due-this-week")
+        card = card_of(response.text, "assignment-canal-essay")
+        listed = sources_behind(client, card)
 
     assert response.status_code == 200
-    assert "What the sources say" in response.text
-    assert "school portal: 2026-08-21" in response.text
-    assert "family entry: 2026-08-22" in response.text
+    assert "<strong>Check this date.</strong> Sources disagree about it" in card
+    assert "What the sources say" in listed
+    assert "school portal: 2026-08-21" in listed
+    assert "family entry: 2026-08-22" in listed
 
 
 # ------------------------------------------------------------------ where an answer lands

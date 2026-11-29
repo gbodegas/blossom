@@ -373,7 +373,9 @@ PAGE: Final = "/student/due-this-week"
 A_WEEK: Final = timedelta(days=7)
 
 # The words her page uses for each channel a date can come from. The page
-# speaks to her, so her own report is "what you reported".
+# speaks to her, so her own report is "what you reported". A card of her week
+# read by a signed-in parent says "what she reported" in its place, which the
+# card's template does (student_card_facts.html).
 CHANNEL_WORDS: Final[dict[str, str]] = {
     SourceChannel.LMS: "the school portal",
     SourceChannel.EMAIL: "an email from the school",
@@ -1914,7 +1916,9 @@ def source_label(
     The channels that gave the record's date are named, "School portal" or
     "School portal and your report"; a date only the family has is "Entered by
     the family". Disagreement, contradiction, and claims that could not be
-    read are said in a line of their own instead.
+    read are said in a line of their own instead. The label names her own
+    report as the page says it to her; the template of a week card writes it
+    as "her report" for a signed-in parent.
     """
     if confidence is SourceConfidence.UNVERIFIED:
         return "" if unreadable else "Entered by the family"
@@ -2443,8 +2447,10 @@ class InPlace:
 
     Each is a card's key (``place_key``) and whether it is shown with the work reported done. A
     card saved Done stays among the active cards, and one changed or undone from Done stays
-    in Reported done, until her next visit groups the week by its updates again. Only the
-    page uses it; what is saved and what a plan reads never do.
+    in Reported done, until her next visit groups the week by its updates again. A card
+    whose updates can't be read is the exception: wherever it is kept here, the page draws
+    it in the open part of its section (``shown_with_finished``). Only the page uses it;
+    what is saved and what a plan reads never do.
     """
 
     cards: tuple[tuple[str, bool], ...] = ()
@@ -3006,11 +3012,7 @@ def student_page(
     }
     listed = [*view.assignments, *view.assigned_this_week, *([view.apart] if view.apart else [])]
     kept = InPlace() if in_place is None else in_place
-    shown_done = {
-        item.assignment_id
-        for item in listed
-        if kept.shown_done(item.assignment_id, item.update_status == "done")
-    }
+    shown_done = shown_with_finished(listed, kept)
     for item in listed:
         card = said_after_undo(card, item)
     held_week = held_from_its_group(view.assignments, shown_done)
@@ -3019,6 +3021,8 @@ def student_page(
     turn_in_card = turned_in_on_the_card(turn_in, everything, viewer, on_the_page)
     if turn_in_card is not None and turn_in_card.problem is not None and problem is None:
         problem = turn_in_card.problem
+    open_cards = cards_about(card, turn_in_card, earlier_note)
+    this_week = "this" if view.week.current else "that"
     by_a_card = card is not None and card.problem is not None and problem is None
     # A card's problem is said on the card only when the card is on the page: a form made
     # for an id that is not on record is refused before any lookup, and has no card.
@@ -3053,6 +3057,26 @@ def student_page(
                 for item in listed
             },
             "shown_done": shown_done,
+            # The week's two sections, each with its counts, its cards in the open and in its
+            # fold of finished work, and a parent's deadline groups; and the cards this
+            # response is about, which show their update unfolded.
+            "sections": {
+                "week": week_section(
+                    view.assignments,
+                    shown_done,
+                    open_cards,
+                    view.today,
+                    rest=(f"Later {this_week} week" if viewer == "parent" else None),
+                ),
+                "later": week_section(
+                    view.assigned_this_week,
+                    shown_done,
+                    open_cards,
+                    view.today,
+                    rest=(f"Due after {this_week} week" if viewer == "parent" else None),
+                ),
+            },
+            "open_cards": open_cards,
             # Whether a card of this week's list, or of the work given out for later, is shown
             # away from the group its saved update puts it in, and whether every card held so
             # has an update standing, which an Undo can leave it without; and the plain
@@ -3401,14 +3425,161 @@ def said_after_undo(card: CardState | None, assignment: StudentAssignmentView) -
     return replace(card, said=what_undo_restored(assignment, card.undo_event))
 
 
+def shown_with_finished(cards: Iterable[StudentAssignmentView], kept: InPlace) -> set[str]:
+    """The cards drawn with the finished work: each where the visit keeps it, or by its
+    update when the visit keeps it nowhere. A card whose updates can't be read, whichever
+    part of the record fails and whatever status it carries, is never among them, however
+    the visit keeps it: it is drawn once, in the open part of its own section, where its
+    warning shows with every fold closed, as a visit that keeps nothing draws it. Every
+    section, a parent's deadline groups, each fold's cards and the count of cards kept in
+    place are worked out from this one set."""
+    return {
+        card.assignment_id
+        for card in cards
+        if not card.updates_unavailable
+        and kept.shown_done(card.assignment_id, card.update_status == DONE)
+    }
+
+
 def held_from_its_group(
     cards: Sequence[StudentAssignmentView], shown_done: set[str]
 ) -> list[StudentAssignmentView]:
     """The cards shown away from the group their saved update puts them in: Done among the
-    active cards, or anything else in the fold of finished homework."""
+    active cards, or anything else in the fold of finished homework. A card whose updates
+    can't be read has no saved update to be shown away from, so it is never one of them,
+    whatever status it carries."""
     return [
-        card for card in cards if (card.assignment_id in shown_done) != (card.update_status == DONE)
+        card
+        for card in cards
+        if not card.updates_unavailable
+        and (card.assignment_id in shown_done) != (card.update_status == DONE)
     ]
+
+
+BEFORE_TODAY: Final = "Due before today"
+TODAY_AND_TOMORROW: Final = "Due today and tomorrow"
+DATE_TO_CHECK: Final = "Date to check"
+
+
+@dataclass(frozen=True)
+class DeadlineGroup:
+    """The cards of one section that share what is known about their deadline, under the
+    name a parent reads above them."""
+
+    name: str
+    cards: list[StudentAssignmentView]
+
+
+@dataclass(frozen=True)
+class WeekSection:
+    """One section of the week as the page draws it: the week's homework, or the work given
+    out in the week and due later.
+
+    ``assignments`` counts every assignment of the section, ``updates_unavailable`` those
+    whose update record can't be read, whichever part of it fails, and ``marked_done``
+    those among the others whose saved update is Done, wherever a card held in place is
+    drawn. An assignment whose updates can't be read is never counted as Done, whatever
+    its stored status says. ``active`` is the cards drawn in the open and ``finished`` the
+    cards drawn in the section's fold of finished work, each in the order the week holds
+    them; a card whose updates can't be read is among the active cards, however the visit
+    keeps it. ``groups`` is the active cards by deadline for a parent, and empty for every
+    other reader. ``finished_open`` says the fold holds a card the response is about, so
+    it is drawn open.
+    """
+
+    assignments: int
+    updates_unavailable: int
+    marked_done: int
+    active: list[StudentAssignmentView]
+    finished: list[StudentAssignmentView]
+    groups: list[DeadlineGroup]
+    finished_open: bool
+
+    @property
+    def all_done(self) -> bool:
+        """Whether the section has assignments, every update record can be read, and
+        each assignment has a Done update."""
+        return self.updates_unavailable == 0 and 0 < self.assignments == self.marked_done
+
+
+def date_in_doubt(card: StudentAssignmentView) -> bool:
+    """Whether a card's date is missing or in doubt: no date on record, sources that
+    disagree, or a source that contradicts the record. These are the conditions that keep
+    Today and Tomorrow off its due line."""
+    return (
+        card.due_date is None
+        or bool(card.contradiction)
+        or card.deadline_confidence is SourceConfidence.SOURCES_DISAGREE
+    )
+
+
+def deadline_groups(
+    cards: Sequence[StudentAssignmentView], today: date, rest: str
+) -> list[DeadlineGroup]:
+    """Cards grouped by what is known about the deadline, measured from the household's
+    today whichever week is shown: due before today, due today and tomorrow, a date to
+    check, and the rest under the name given. A date that is missing or in doubt is listed
+    under the date to check alone, whatever a source says. Each card is in one group, a
+    group keeps the order the cards came in, and a group with no card is left out."""
+    placed: dict[str, list[StudentAssignmentView]] = {
+        BEFORE_TODAY: [],
+        TODAY_AND_TOMORROW: [],
+        DATE_TO_CHECK: [],
+        rest: [],
+    }
+    for card in cards:
+        if card.due_date is None or date_in_doubt(card):
+            placed[DATE_TO_CHECK].append(card)
+        elif card.due_date < today:
+            placed[BEFORE_TODAY].append(card)
+        elif card.due_date <= today + timedelta(days=1):
+            placed[TODAY_AND_TOMORROW].append(card)
+        else:
+            placed[rest].append(card)
+    return [DeadlineGroup(name, held) for name, held in placed.items() if held]
+
+
+def week_section(
+    cards: Sequence[StudentAssignmentView],
+    shown_done: set[str],
+    about: set[str],
+    today: date,
+    *,
+    rest: str | None,
+) -> WeekSection:
+    """One section of the week from its cards: its counts, the cards drawn in the open and
+    those drawn in its fold of finished work, and, when ``rest`` names the last group, the
+    open cards by deadline for a parent. The Done updates are counted among the cards
+    whose update record can be read."""
+    active = [card for card in cards if card.assignment_id not in shown_done]
+    finished = [card for card in cards if card.assignment_id in shown_done]
+    return WeekSection(
+        assignments=len(cards),
+        updates_unavailable=sum(card.updates_unavailable for card in cards),
+        marked_done=sum(
+            card.update_status == DONE and not card.updates_unavailable for card in cards
+        ),
+        active=active,
+        finished=finished,
+        groups=[] if rest is None else deadline_groups(active, today, rest),
+        finished_open=any(card.assignment_id in about for card in finished),
+    )
+
+
+def cards_about(
+    card: CardState | None, turn_in: "TurnInShown | None", earlier_note: "EarlierNote | None"
+) -> set[str]:
+    """The assignments a response is about, whose cards show their update unfolded: the card
+    a save, an undo, Change, a refusal or a link that shows a card names, the card a press
+    about turning it in was made on, and the card the earlier-work press was made on."""
+    about: set[str] = set()
+    if card is not None:
+        about.add(card.assignment_id)
+    if turn_in is not None:
+        about.add(turn_in.assignment_id)
+    if earlier_note is not None and earlier_note.on_card:
+        about.add(earlier_note.assignment_id)
+    return about
 
 
 def carrying(query: bytes, kept: InPlace) -> bytes:

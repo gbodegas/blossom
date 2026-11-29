@@ -1485,7 +1485,13 @@ def test_a_grade_card_is_drawn_with_the_week_card_s_parts_and_one_rule_for_its_t
     assert week.count('<p class="course">{{ assignment.course }}</p>') == 1
     facts = (TEMPLATES / "student_card_facts.html").read_text(encoding="utf-8")
     assert facts.count('<p class="due">') == 1
-    assert facts.count('<span class="source">{{ assignment.source_label }}</span>') == 1
+    assert (
+        facts.count(
+            '<span class="source">{{ assignment.source_label|replace("Your report", '
+            'her_label|capitalize)|replace("your report", her_label) }}</span>'
+        )
+        == 1
+    )
     update = (TEMPLATES / "student_update.html").read_text(encoding="utf-8")
     assert update.count('<div class="update">') == 1
 

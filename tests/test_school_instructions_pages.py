@@ -1,20 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
-"""The school's instructions on the pages: her week's card and an assignment's details show
-the school's words apart from anyone's note, those that apply in the one order, and the rest
-folded, in the voice of whoever reads them.
+"""The school's instructions on the pages: an assignment's details show the school's words
+apart from anyone's note, those that apply in the one order, and the earlier ones folded, in
+the voice of whoever reads them, and her week's card leads to them with Read instructions.
 """
 
 import json
 import pathlib
+import re
 import sqlite3
 from datetime import date
+from html import unescape
+from urllib.parse import urlsplit
 
 import pytest
+from fastapi.testclient import TestClient
 from markupsafe import escape
 
 from blossom.reconciliation import SourceChannel
-from blossom.routes.navigation import details_href, instructions_review_href
+from blossom.routes.navigation import INSTRUCTIONS, details_href, instructions_review_href
 from blossom.school_instructions import InstructionChoice, InstructionSeen
 from blossom.stores.project_state import ProjectStateStore
 from tests.support import (
@@ -27,6 +31,7 @@ from tests.support import (
     card_for,
     client_for,
     school_missing,
+    section_of,
     signed_in,
     signed_in_household,
     store_of,
@@ -39,6 +44,28 @@ TODAY = date(2026, 8, 19)
 TYPED = "Ask about the library pass."
 FOLD = "Earlier instructions from the school"
 SAID = "These are the school's words. Which of them apply is chosen by the family"
+WAITING = (
+    '<h3 class="update-heading" id="waiting-instructions" tabindex="-1">'
+    "Waiting for a parent's review</h3>"
+)
+READ_INSTRUCTIONS = re.compile(
+    r'<a class="assignment-link" href="([^"]+)" aria-label="Read instructions: [^"]*">'
+    r"Read instructions</a>"
+)
+"""A card's link to the school's instructions on its assignment's details."""
+
+
+def instructions_behind(client: TestClient, card: str) -> str:
+    """The school's instructions as a card of her week leads to them, for the same reader:
+    its one Read instructions link names the instructions' heading on the assignment's
+    details, and what the details say from that heading to her update is returned."""
+    (written,) = READ_INSTRUCTIONS.findall(card)
+    address = unescape(written)
+    assert urlsplit(address).fragment == INSTRUCTIONS, address
+    answer = client.get(address, headers=PAGE_HEADERS)
+    assert answer.status_code == 200
+    start = answer.text.index(f'id="{INSTRUCTIONS}"')
+    return answer.text[start : answer.text.index('id="update-or-turn-in"', start)]
 
 
 def kept(store: ProjectStateStore, *texts: str, applies: frozenset[str]) -> None:
@@ -67,20 +94,27 @@ def kept(store: ProjectStateStore, *texts: str, applies: frozenset[str]) -> None
 def test_her_card_shows_what_applies_and_folds_the_earlier_in_her_voice(
     tmp_path: pathlib.Path,
 ) -> None:
+    """Her card leaves the school's words to the details and leads to them: there, what
+    applies is shown, the earlier one is folded, and the page speaks to her and offers no
+    review."""
     settings = signed_in_household(tmp_path)
     with client_for(settings) as client:
         signed_in(client, HERS)
         kept(store_of(client), A, B, applies=frozenset({A}))
         page = client.get(HER_PAGE, headers=PAGE_HEADERS).text
+        card = card_for(page, ESSAY_ID)
+        said = instructions_behind(client, card)
 
-    card = card_for(page, ESSAY_ID)
-    assert f'From the school: <q class="authored-text">{escape(A)}</q>' in card
-    shown, folded = card.split(f"<summary>{FOLD}</summary>", 1)
+    assert str(escape(A)) not in card
+    assert str(escape(B)) not in card
+    assert "Review school instructions" not in card
+    assert f'From the school portal: <q class="authored-text">{escape(A)}</q>' in said
+    shown, folded = said.split(f"<summary>{FOLD}</summary>", 1)
     assert str(escape(B)) not in shown
     assert str(escape(B)) in folded.split("</details>", 1)[0]
-    assert SAID in card
-    assert "nor your own updates" in card
-    assert "Review school instructions" not in card
+    assert SAID in said
+    assert "nor your own updates" in said
+    assert "Review school instructions" not in said
 
 
 def test_a_parent_reading_her_details_is_told_about_her_and_offered_the_review(
@@ -146,8 +180,8 @@ def test_an_instruction_waiting_for_review_is_shown_apart_and_applies_to_nothing
     tmp_path: pathlib.Path,
 ) -> None:
     """The details list what waits for a parent's review in the open, under its own
-    heading and apart from what applies; her week's card keeps it folded with the earlier
-    ones."""
+    heading and apart from what applies; her week's card writes neither and leads to the
+    same reading with Read instructions."""
     settings = signed_in_household(tmp_path)
     with client_for(settings) as client:
         kept(store_of(client), A, applies=frozenset({A}))
@@ -162,12 +196,9 @@ def test_an_instruction_waiting_for_review_is_shown_apart_and_applies_to_nothing
         signed_in(client, HERS)
         page = client.get(details_href(ESSAY_ID), headers=PAGE_HEADERS).text
         week = client.get(HER_PAGE, headers=PAGE_HEADERS).text
+        behind = instructions_behind(client, card_for(week, ESSAY_ID))
 
-    applies, waits = page.split(
-        '<h3 class="update-heading" id="waiting-instructions" tabindex="-1">'
-        "Waiting for a parent's review</h3>",
-        1,
-    )
+    applies, waits = page.split(WAITING, 1)
     assert f'From the school portal: <q class="authored-text">{escape(A)}</q>' in applies
     assert str(escape(C)) not in applies
     assert (
@@ -177,13 +208,13 @@ def test_an_instruction_waiting_for_review_is_shown_apart_and_applies_to_nothing
     ) in waits.split("</ul>", 1)[0]
     assert "<details" not in waits.split("</ul>", 1)[0]
     card = card_for(week, ESSAY_ID)
-    shown, folded = card.split(
-        "<summary>Instructions from the school waiting for review, and earlier ones</summary>", 1
-    )
-    assert f'From the school: <q class="authored-text">{escape(A)}</q>' in shown
+    assert str(escape(A)) not in card
+    assert str(escape(C)) not in card
+    shown, waiting = behind.split(WAITING, 1)
+    assert f'From the school portal: <q class="authored-text">{escape(A)}</q>' in shown
     assert str(escape(C)) not in shown
-    assert "Waiting for a parent's review" in folded
-    assert str(escape(C)) in folded.split("</details>", 1)[0]
+    assert str(escape(C)) in waiting.split("</ul>", 1)[0]
+    assert "It does not apply until then." in waiting.split("</ul>", 1)[0]
 
 
 def test_an_instruction_that_cannot_be_read_is_said_and_offers_no_review(
@@ -321,8 +352,9 @@ def test_work_due_later_shows_the_schools_words_in_both_lists(
     tmp_path: pathlib.Path, week: str, done: bool, standing: str
 ) -> None:
     """The essay is assigned in the week shown and due after it, to do or reported done, in
-    the week of today or one looked back on. Its row shows the school's words, those that
-    apply and the rest folded, or that they cannot be read."""
+    the week of today or one looked back on. Its card leads to the school's words on the
+    details, those that apply, the one that waits apart and the earlier one folded, or says
+    itself that they cannot be read and offers nothing to read."""
     assigned, due, looked_at = (
         (date(2026, 8, 18), date(2026, 9, 1), None)
         if week == "this-week"
@@ -351,21 +383,26 @@ def test_work_due_later_shows_the_schools_words_in_both_lists(
         page = client.get(
             HER_PAGE, params={"week": looked_at} if looked_at else None, headers=PAGE_HEADERS
         ).text
+        heading = f"Assigned {'that' if looked_at else 'this'} week, due later"
+        row = card_for(section_of(page, heading), ESSAY_ID)
+        behind = instructions_behind(client, row) if standing == "kept" else ""
 
-    later = page.split("<h2>Assigned this week, due later</h2>", 1)[1]
-    row = card_for(later, ESSAY_ID)
     if standing == "kept":
-        assert f'From the school: <q class="authored-text">{escape(A)}</q>' in row
-        folded = row.split(
-            "<summary>Instructions from the school waiting for review, and earlier ones</summary>",
-            1,
-        )[1]
-        assert str(escape(B)) in folded
-        assert str(escape(C)) in folded
-        assert "nor your own updates" in row
+        applies, rest = behind.split(WAITING, 1)
+        assert f'<q class="authored-text">{escape(A)}</q>' in applies
+        assert "From the school" in applies
+        assert str(escape(B)) not in applies
+        assert str(escape(C)) not in applies
+        waits, folded = rest.split(f"<summary>{FOLD}</summary>", 1)
+        assert str(escape(C)) in waits.split("</ul>", 1)[0]
+        assert str(escape(B)) in folded.split("</details>", 1)[0]
+        assert "nor your own updates" in behind
+        assert "Review school instructions" not in behind
     else:
         assert "cannot be read right now" in row
-        assert str(escape(A)) not in row
+        assert ">Read instructions</a>" not in row
+    for said in (A, B, C):
+        assert str(escape(said)) not in row
     assert "Review school instructions" not in row
 
 

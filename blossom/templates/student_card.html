@@ -1,35 +1,95 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
 {#- Copyright (C) 2026 Gerardo Bodegas Martinez -#}
 {#
-  One assignment as she sees it: the record's date and where it came from,
-  what the school reports, the teacher's words, and her own update last.
-  A school score the gradebook holds for it shows after its facts, with the
-  way to that result on class details.
-  Included by her page for every card in the week, the active ones and
-  the ones she has reported done alike, so the two groups read the same.
-  Beside Details, a link to the instructions on the details, while any of the
-  school's words apply or wait for a parent's review, with the same way back.
+  One assignment as a compact card of her week: the class, the title, the due
+  line with any doubt about the date, what the school reports, a school score
+  the gradebook holds for it, a note the family typed with it, and one line
+  with her update and what she said about turning it in. Under them, Update,
+  Details and Read instructions.
+  Included by her page for every card of the week's homework and of the work
+  given out for later, the ones in the open and the ones in a fold of finished
+  work alike, and for the card shown apart, so every card reads the same.
+
+  The date in doubt, its banner and the school's reports are read with every
+  fold closed, and so is a note the family typed with the assignment, in the
+  family's own words, said as a parent's or as hers to whoever reads. The
+  claims each source made and the school's instructions, a school note left in
+  the old note field among them, are read on the assignment's details, which
+  the banner, Details and Read instructions link to with the way back to this
+  week. Instructions that cannot be read are said on the card itself. Alone
+  they offer no Read instructions. Beside an older school note that can be
+  read, the card says the list is what failed and that the note has not been
+  reviewed, and Read instructions leads to that note on the details.
+
+  The line under the facts says her update with its day, or that there is none
+  yet, in the reader's words, and then each recorded hand-in status with its
+  day. With no hand-in record it says so only beside a Done update or a school
+  report that the work is missing; on any other card that sentence is inside
+  Update. Records that can't be read are said in the line: her updates, a
+  parent's check on the assignment, and the hand-in record.
+
+  Update is a native fold that holds her work and Turning it in, two groups
+  under headings of their own, with every form and press the card has. It is
+  open when the response is about this card, ``open_cards``, and closed on any
+  other visit. Its summary names the assignment for a reader who hears the
+  page. A parent reads the same groups under Her update and meets no control.
+
   A link to the card lands on its title, which takes the focus, so the outline
   marks the title and not the whole card; an address naming the card itself
-  still brings it into view. Her work comes first and Turning it in after it,
-  two groups under headings of their own, so the two reports never read as one.
+  still brings it into view. ``title_level`` is the title's heading level: the
+  third for her, and the fourth for a parent, whose cards sit under deadline
+  groups. The groups inside Update are one level under the title. ``row`` says
+  the card is in the list of work given out for later, where the two groups
+  carry ids of their own that an address can land on.
 #}
-    <article class="assignment confidence-{{ assignment.deadline_confidence|lower }}" id="{{ assignment_anchor(assignment.assignment_id) }}">
+{% set key = assignment.assignment_id %}
+{% set level = title_level|default(4 if viewer == "parent" else 3) %}
+{% set in_row = row is defined and row %}
+{% set links = {"return_to": "week", "week": view.week.start.isoformat()} %}
+{% set ctx = report_contexts[key] %}
+{% set group_level = level + 1 %}
+{% set to_a_parent = ctx.viewer == "parent" %}
+{% set who = "She" if to_a_parent else "You" %}
+{% macro day(value) %}{{ value.strftime("%B") }} {{ value.day }}{% if ctx.with_year %}, {{ value.year }}{% endif %}{% endmacro %}
+    <article class="assignment confidence-{{ assignment.deadline_confidence|lower }}" id="{{ assignment_anchor(key) }}">
       <p class="course">{{ assignment.course }}</p>
-      <h2 id="{{ title_anchor(assignment.assignment_id) }}" tabindex="-1">{{ assignment.title }}</h2>
+      <h{{ level }} class="assignment-title" id="{{ title_anchor(key) }}" tabindex="-1">{{ assignment.title }}</h{{ level }}>
       {#
         The week's range carries the year, so a card repeats it only when its
-        date is in a year the range does not cover: an item a source puts in
-        this week while the record puts it in another year.
+        date is in a year the range does not cover; work given out for later
+        says the year when it is not the year the week ends in.
       #}
-      {% with due_with_year = assignment.due_date and assignment.due_date.year not in (view.week.start.year, view.week.end.year), facts_level = 3, today_is = view.today %}{% include "student_card_facts.html" %}{% endwith %}{% with scores = school_scores.get(assignment.assignment_id) %}{% if scores and scores|length == 1 %}{% with score = scores[0] %}
+      {% set week_years = (view.week.end.year,) if in_row else (view.week.start.year, view.week.end.year) %}
+      {% with due_with_year = assignment.due_date and assignment.due_date.year not in week_years, today_is = view.today, part = "date", evidence_href = details_href(key, fragment="evidence", **links) %}{% include "student_card_facts.html" %}{% endwith %}
+      {% for statement in assignment.school_statements %}
+      <p class="school-says"><span class="pill">The school reports this {{ statement.status|replace("_", " ") }}</span> {{ statement.sentence }}</p>
+      {% endfor %}{% if assignment.words.unreadable %}
+      <p class="source">{% if assignment.words.left_in_the_note_field %}Blossom can't read the instruction list right now. The older school note has not been reviewed.{% else %}The school's instructions for this assignment cannot be read right now, so they are not shown.{% endif %}</p>{% endif %}{% with scores = school_scores.get(key) %}{% if scores and scores|length == 1 %}{% with score = scores[0] %}
       <p class="effect">{{ score.line }}</p>
-      <p class="details-link"><a class="assignment-link" href="{{ score.details }}" aria-label="Grade details: {{ assignment.title }}, {{ assignment.course }}">Grade details</a></p>{% endwith %}{% elif scores %}{% with about = assignment %}{% include "student_school_results.html" %}{% endwith %}{% endif %}{% endwith %}{% with checks = gradebook.get(assignment.assignment_id, ())|selectattr("check")|list %}{% if checks %}{% with about = assignment %}{% include "student_to_check.html" %}{% endwith %}{% endif %}{% endwith %}
-      <p class="details-link"><a class="assignment-link" href="{{ details_href(assignment.assignment_id, return_to="week", week=view.week.start.isoformat()) }}" aria-label="Details: {{ assignment.title }}, {{ assignment.course }}">Details</a></p>{% if assignment.words.to_read %}
-      <p class="details-link"><a class="assignment-link" href="{{ details_href(assignment.assignment_id, fragment=instructions_id, return_to="week", week=view.week.start.isoformat()) }}" aria-label="Read instructions: {{ assignment.title }}, {{ assignment.course }}">Read instructions</a></p>{% endif %}
-      {% with ctx = report_contexts[assignment.assignment_id] %}
-      <h3 class="update-heading">{% if ctx.viewer == "parent" %}Her work{% else %}Your work{% endif %}</h3>
-      {% include "student_update.html" %}
-      {% include "student_hand_in_line.html" %}
-      {% endwith %}
+      <p class="details-link"><a class="assignment-link" href="{{ score.details }}" aria-label="Grade details: {{ assignment.title }}, {{ assignment.course }}">Grade details</a></p>{% endwith %}{% elif scores %}{% with about = assignment %}{% include "student_school_results.html" %}{% endwith %}{% endif %}{% endwith %}{% with checks = gradebook.get(key, ())|selectattr("check")|list %}{% if checks %}{% with about = assignment %}{% include "student_to_check.html" %}{% endwith %}{% endif %}{% endwith %}{% if assignment.words.note and assignment.words.note_by == "parent" %}
+      <p class="from-teacher">A parent wrote: <q>{{ assignment.words.note }}</q></p>{% elif assignment.words.note and assignment.words.note_by == "student" %}
+      <p class="from-teacher">{% if to_a_parent %}She wrote{% else %}You wrote{% endif %}: <q>{{ assignment.words.note }}</q></p>{% endif %}
+      {% set hi = assignment.hand_in %}
+      {% set reported_missing = assignment.school_statements|selectattr("status", "equalto", "missing")|list %}
+      <p class="card-status">
+        <span class="status-part">{% if assignment.updates_unavailable %}<span class="status-problem">{% if to_a_parent %}Her{% else %}Your{% endif %} updates on this assignment can't be read right now.</span>{% elif assignment.update_status is not none %}<span class="pill">{% if to_a_parent %}Student update{% else %}Your update{% endif %}: {% if assignment.update_status == "done" %}Done{% else %}Not yet{% endif %}</span>{% if assignment.update_reported_on %} Reported {{ day(assignment.update_reported_on) }}{% if assignment.update_restored_on %}, restored {{ day(assignment.update_restored_on) }}{% endif %}.{% endif %}{% elif to_a_parent %}No student update yet.{% else %}No update yet.{% endif %}</span>
+        {% if assignment.checks_unavailable %}<span class="status-part"><span class="status-problem">A parent's check on this assignment can't be read right now.</span></span>
+        {% endif %}{% if hi.unavailable %}<span class="status-part"><span class="status-problem">The hand-in record cannot be read right now.</span></span>
+        {% elif hi.state is none %}{% if assignment.update_status == "done" or reported_missing %}<span class="status-part">Hand-in status not recorded.</span>{% endif %}
+        {% elif hi.state == "unknown" %}<span class="status-part">Hand-in status: Not sure. {{ who }} reported this on {{ day(hi.reported_on) }}.</span>
+        {% elif hi.state == "needs_hand_in" %}<span class="status-part">{{ who }} reported Still to turn in on {{ day(hi.reported_on) }}. Next: {% if hi.next_action %}<q class="authored-text">{{ hi.next_action }}</q>{% else %}Turn it in.{% endif %}</span>
+        {% elif hi.state == "turned_in" %}<span class="status-part">{{ who }} reported it turned in on {{ day(hi.reported_on) }}.</span>
+        {% else %}<span class="status-part">{{ who }} reported nothing to turn in on {{ day(hi.reported_on) }}.</span>
+        {% endif %}
+      </p>
+      <div class="card-actions">
+        <details class="card-update"{% if key in open_cards %} open{% endif %}>
+          <summary>{% if to_a_parent %}Her update{% else %}Update{% endif %}<span class="visually-hidden"> on {{ assignment.title }}, {{ assignment.course }}</span></summary>
+          <h{{ group_level }} class="update-heading"{% if in_row %} id="{{ work_group_anchor(key) }}" aria-labelledby="{{ work_group_anchor(key) }} {{ title_anchor(key) }}"{% endif %}>{% if to_a_parent %}Her work{% else %}Your work{% endif %}</h{{ group_level }}>
+          {% include "student_update.html" %}
+          {% include "student_hand_in_line.html" %}
+        </details>
+        <p class="details-link"><a class="assignment-link" href="{{ details_href(key, **links) }}" aria-label="Details: {{ assignment.title }}, {{ assignment.course }}">Details</a></p>{% if assignment.words.to_read %}
+        <p class="details-link"><a class="assignment-link" href="{{ details_href(key, fragment=instructions_id, **links) }}" aria-label="Read instructions: {{ assignment.title }}, {{ assignment.course }}">Read instructions</a></p>{% endif %}
+      </div>
     </article>

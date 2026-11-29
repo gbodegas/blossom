@@ -34,12 +34,16 @@
     opening on the screen however long the rest is. A plan press that ended without a plan links on
     to her homework, and to the dates of any assignment it names; the plan
     button below offers to try again. Its See homework goes where the one under
-    where today stands goes: the title of the first card or row still to do in the
+    where today stands goes: the title of the first card still to do in the
     week shown, or the week's homework heading when none is, so the two never
-    disagree.
+    disagree. The first card is the first the page shows this reader: the first
+    by date for her, and for a parent the first card of the first deadline
+    group shown.
   #}
   {% set work_left = (view.assignments + view.assigned_this_week)|rejectattr("update_status", "equalto", "done")|list %}
-  {% set see_homework_href = "#" ~ title_anchor(work_left[0].assignment_id) if work_left else "#homework" %}
+  {% set shown_groups = (sections.week.groups + sections.later.groups) if sections is defined else [] %}
+  {% set first_left = shown_groups[0].cards[0] if shown_groups else (work_left[0] if work_left else none) %}
+  {% set see_homework_href = "#" ~ title_anchor(first_left.assignment_id) if first_left else "#homework" %}
   {#
     What the plan button offers follows the evening as it stands: a plan
     for the smaller evening while her signal is up and no saved plan is a
@@ -390,13 +394,14 @@
   {#
     The card a save, an undo, or a link named, when its dates have taken it
     out of the week shown: apart, so the result and anything she typed are
-    never lost to a week the card has left.
+    never lost to a week the card has left. Its title is one level under the
+    panel's heading for every reader, since no deadline group stands between.
   #}
   {% if view.apart %}
     <section class="panel apart">
       <h2>Outside the week shown</h2>
       <p class="note">The dates of this assignment put it outside the week shown here, so it is shown apart with its update.</p>
-      {% with assignment = view.apart %}{% include "student_card.html" %}{% endwith %}
+      {% with assignment = view.apart, title_level = 3 %}{% include "student_card.html" %}{% endwith %}
     </section>
   {% endif %}
 
@@ -404,7 +409,36 @@
     The week's homework starts at its heading, a place to land on every week
     shown.
   #}
-  <h2 class="list-heading" id="homework" tabindex="-1">Due {% if view.week.current %}this{% else %}that{% endif %} week</h2>
+  {% set this_or_that = "this" if view.week.current else "that" %}
+  {% set title_level = 4 if viewer == "parent" else 3 %}
+  <h2 class="list-heading" id="homework" tabindex="-1">Due {{ this_or_that }} week</h2>
+
+  {#
+    Beside each of the two headings, how many assignments the section has and how
+    many of them carry a Done update, counted from the saved updates wherever a card
+    held in place is drawn. An assignment whose update record can't be read is not
+    counted as Done or as not Done: the line says for how many assignments updates
+    are unavailable and counts the Done updates among the others, or, with one
+    other assignment, says whether that one is marked Done. With every record
+    unreadable it says updates are unavailable for all of them, and for a single
+    assignment only that updates are unavailable. The words are the same for every
+    reader. A section whose assignments each have a Done update says so in one line
+    about the section alone, and only when every update record can be read; it says
+    nothing of today's plan. A section with no assignment counts nothing and reads
+    nothing of ``sections``, so an empty week renders from the view alone.
+  #}
+  {% macro section_count(part) -%}
+    {% if part.assignments %}
+      <p class="note section-count">{{ part.assignments }} assignment{% if part.assignments != 1 %}s{% endif %} &middot; {% if not part.updates_unavailable
+        %}{{ part.marked_done }} marked Done{% elif part.assignments == 1
+        %}Updates unavailable{% elif part.updates_unavailable == part.assignments
+        %}Updates unavailable for all {{ part.assignments }}{% elif part.assignments - part.updates_unavailable == 1
+        %}Updates unavailable for {{ part.updates_unavailable }} &middot; The other assignment {% if part.marked_done %}is{% else %}isn't{% endif %} marked Done{% else
+        %}Updates unavailable for {{ part.updates_unavailable }} &middot; {{ part.marked_done }} of the other {{ part.assignments - part.updates_unavailable }} marked Done{% endif %}</p>
+      {% if part.all_done %}<p class="note section-done">Each assignment here has a Done update.</p>{% endif %}
+    {% endif %}
+  {%- endmacro %}
+  {% if view.assignments %}{{ section_count(sections.week) }}{% endif %}
 
   {#
     A card she saves stays in the group it was in for the rest of her visit. While
@@ -413,7 +447,8 @@
     again at this heading, which names no card, so the week it shows is grouped by
     the updates and the line is gone. The line says her update is saved while
     every card held has one standing, and her change once an Undo leaves a card
-    held with none.
+    held with none. A card whose updates can't be read is not held: it is drawn in
+    the open part of its section with its warning, and the line says nothing of it.
   #}
   {% if held is defined and (held.week or held.later) %}
     <p class="note stays-here">{% if parent %}Her{% else %}Your{% endif %} {% if held.updated %}update{% else %}change{% endif %} is saved. This stays here so you don't lose your place. <a href="{{ refresh_list }}" aria-describedby="refresh-list-means">Refresh list</a> <span id="refresh-list-means">Group homework by its latest update.</span></p>
@@ -437,23 +472,52 @@
   {% endif %}
 
   {#
-    Work she has reported done stays in the week, under the active cards and
-    folded, so the week still reads whole and the cards that need her come first.
-    A card she saves stays in the group it was in for the rest of her visit, Done
-    among the active cards included, and moves on her next visit; ``shown_done`` is
-    the cards shown in the fold. The fold's summary counts the cards whose saved
-    update is Done; while a card of its list is held away from its group, it gives
-    no number and says it holds her recent updates too. It says once, in the
-    reader's words, that these are her Done updates, and her recent changes while
-    a card is held, and not what the school has received. The fold opens when the
-    card the address names is inside it, so a save on such a card lands in view.
-    The same card template renders both groups.
+    Work she has reported done stays in its section, under the active cards and
+    folded once, so the section still reads whole and the cards that need her come
+    first. A card she saves stays in the group it was in for the rest of her visit,
+    Done among the active cards included, and moves on her next visit;
+    ``sections`` holds each section's cards in the open and in its fold. The fold
+    is named for its section, and its summary counts the cards whose saved update
+    is Done; while a card of its list is held away from its group, it gives no
+    number and says it holds her recent updates too. It says once, in the reader's
+    words, that these are her Done updates, and her recent changes while a card is
+    held, and not what the school has received. The fold opens when a card the
+    response is about is inside it, so a save on such a card lands in view. A
+    hand-in report alone moves no card into the fold. The same card template
+    renders both groups.
+
+    A parent reads each section's cards in the open under headings by deadline,
+    each with its count: due before today, due today and tomorrow, a date to check,
+    and the rest. The days are the household's own whichever week is shown. Her own
+    page keeps one list per section.
   #}
-  {% macro finished_summary(count, held_here, cards) -%}
-    <summary>{% if held_here %}Finished homework and recent updates{% else %}Finished homework ({{ count }}){% endif %} <span class="fold-state"><span class="fold-show">Show</span><span class="fold-hide">Hide</span></span><span class="fold-says">{% if parent %}Her{% else %}Your{% endif %} Done updates{% if held_here %} and recent changes{% endif %}, not what the school has received</span>{% if not parent and viewer != "parent" and cards|rejectattr("hand_in.unavailable")|list %}<span class="fold-says">Turn-in updates are here too.</span>{% endif %}</summary>
+  {% macro finished_summary(name, count, held_here, cards) -%}
+    <summary>{% if held_here %}{{ name }}, and recent updates{% else %}{{ name }} ({{ count }}){% endif %} <span class="fold-state"><span class="fold-show">Show</span><span class="fold-hide">Hide</span></span><span class="fold-says">{% if parent %}Her{% else %}Your{% endif %} Done updates{% if held_here %} and recent changes{% endif %}, not what the school has received</span>{% if not parent and viewer != "parent" and cards|rejectattr("hand_in.unavailable")|list %}<span class="fold-says">Turn-in updates are here too.</span>{% endif %}</summary>
   {%- endmacro %}
-  {% set active_cards = view.assignments|rejectattr("assignment_id", "in", shown_done)|list %}
-  {% set done_cards = view.assignments|selectattr("assignment_id", "in", shown_done)|list %}
+  {% macro section_cards(part, name, held_here, in_row) -%}
+    {% with row = in_row %}
+    {% if part.groups %}
+      {% for group in part.groups %}
+        <h3 class="deadline-group">{{ group.name }} ({{ group.cards|length }})</h3>
+        {% for assignment in group.cards %}
+          {% include "student_card.html" %}
+        {% endfor %}
+      {% endfor %}
+    {% else %}
+      {% for assignment in part.active %}
+        {% include "student_card.html" %}
+      {% endfor %}
+    {% endif %}
+    {% if part.finished %}
+      <details class="steps reported-done"{% if part.finished_open %} open{% endif %}>
+        {{ finished_summary(name, part.finished|selectattr("update_status", "equalto", "done")|list|length, held_here, part.finished) }}
+        {% for assignment in part.finished %}
+          {% include "student_card.html" %}
+        {% endfor %}
+      </details>
+    {% endif %}
+    {% endwith %}
+  {%- endmacro %}
   {% set to_check = (view.assignments + view.assigned_this_week)|selectattr("check_school")|list %}
   {% if not view.week.current and (view.assignments or view.assigned_this_week or view.apart) %}
     <p class="note">Updates show the latest saved information, even when you view a different week.</p>
@@ -472,67 +536,17 @@
   {% endif %}{% if together_unknown %}
     <p class="problem">Check together can't be worked out right now.</p>
   {% endif %}
-  {% for assignment in active_cards %}
-    {% include "student_card.html" %}
-  {% endfor %}
-  {% if done_cards %}
-    {% set done_open = card and (card.assignment_id in done_cards|map(attribute="assignment_id")|list) %}
-    <details class="steps reported-done"{% if done_open %} open{% endif %}>
-      {{ finished_summary(done_cards|selectattr("update_status", "equalto", "done")|list|length, held is defined and held.week, done_cards) }}
-      {% for assignment in done_cards %}
-        {% include "student_card.html" %}
-      {% endfor %}
-    </details>
-  {% endif %}
+  {% if view.assignments %}{{ section_cards(sections.week, "Finished, due " ~ this_or_that ~ " week", held is defined and held.week, false) }}{% endif %}
 
+  {#
+    The work given out in the week shown and due after it: a section of its own
+    under a heading of the same level, its cards the same compact cards with no
+    panel around them.
+  #}
   {% if view.assigned_this_week %}
-    <section class="panel assigned">
-      <h2>Assigned this week, due later</h2>
-      {% set later_active = view.assigned_this_week|rejectattr("assignment_id", "in", shown_done)|list %}
-      {% set later_done = view.assigned_this_week|selectattr("assignment_id", "in", shown_done)|list %}
-      <ul>
-        {% for assignment in later_active %}
-          <li id="{{ assignment_anchor(assignment.assignment_id) }}">
-            <span class="row-title" id="{{ title_anchor(assignment.assignment_id) }}" tabindex="-1"><strong>{{ assignment.title }}</strong> &middot; {{ assignment.course }}</span>
-            {% with due_with_year = assignment.due_date.year != view.week.end.year, today_is = view.today, part = "date", evidence_href = details_href(assignment.assignment_id, fragment="evidence", return_to="week", week=view.week.start.isoformat()) %}{% include "student_card_facts.html" %}{% endwith %}
-            {% for statement in assignment.school_statements %}<br><span class="pill">The school reports this {{ statement.status|replace("_", " ") }}</span> {{ statement.sentence }}{% endfor %}
-            {% with words = assignment.words, to_a_parent = report_contexts[assignment.assignment_id].viewer == "parent", review_href = none %}{% include "school_words.html" %}{% endwith %}{% with scores = school_scores.get(assignment.assignment_id) %}{% if scores and scores|length == 1 %}{% with score = scores[0] %}
-            <p class="effect">{{ score.line }}</p>
-            <p class="details-link"><a class="assignment-link" href="{{ score.details }}" aria-label="Grade details: {{ assignment.title }}, {{ assignment.course }}">Grade details</a></p>{% endwith %}{% elif scores %}{% with about = assignment %}{% include "student_school_results.html" %}{% endwith %}{% endif %}{% endwith %}{% with checks = gradebook.get(assignment.assignment_id, ())|selectattr("check")|list %}{% if checks %}{% with about = assignment %}{% include "student_to_check.html" %}{% endwith %}{% endif %}{% endwith %}
-            <a class="details-link assignment-link" href="{{ details_href(assignment.assignment_id, return_to="week", week=view.week.start.isoformat()) }}" aria-label="Details: {{ assignment.title }}, {{ assignment.course }}">Details</a>{% if assignment.words.to_read %} <a class="details-link assignment-link" href="{{ details_href(assignment.assignment_id, fragment=instructions_id, return_to="week", week=view.week.start.isoformat()) }}" aria-label="Read instructions: {{ assignment.title }}, {{ assignment.course }}">Read instructions</a>{% endif %}
-            {% with ctx = report_contexts[assignment.assignment_id], row = true %}
-            <h3 class="update-heading" id="{{ work_group_anchor(assignment.assignment_id) }}" aria-labelledby="{{ work_group_anchor(assignment.assignment_id) }} {{ title_anchor(assignment.assignment_id) }}">{% if ctx.viewer == "parent" %}Her work{% else %}Your work{% endif %}</h3>
-            {% include "student_update.html" %}
-            {% include "student_hand_in_line.html" %}
-            {% endwith %}
-          </li>
-        {% endfor %}
-      </ul>
-      {% if later_done %}
-        {% set later_done_open = card and (card.assignment_id in later_done|map(attribute="assignment_id")|list) %}
-        <details class="steps reported-done"{% if later_done_open %} open{% endif %}>
-          {{ finished_summary(later_done|selectattr("update_status", "equalto", "done")|list|length, held is defined and held.later, later_done) }}
-          <ul>
-            {% for assignment in later_done %}
-              <li id="{{ assignment_anchor(assignment.assignment_id) }}">
-                <span class="row-title" id="{{ title_anchor(assignment.assignment_id) }}" tabindex="-1"><strong>{{ assignment.title }}</strong> &middot; {{ assignment.course }}</span>
-                {% with due_with_year = assignment.due_date.year != view.week.end.year, today_is = view.today, part = "date", evidence_href = details_href(assignment.assignment_id, fragment="evidence", return_to="week", week=view.week.start.isoformat()) %}{% include "student_card_facts.html" %}{% endwith %}
-                {% for statement in assignment.school_statements %}<br><span class="pill">The school reports this {{ statement.status|replace("_", " ") }}</span> {{ statement.sentence }}{% endfor %}
-                {% with words = assignment.words, to_a_parent = report_contexts[assignment.assignment_id].viewer == "parent", review_href = none %}{% include "school_words.html" %}{% endwith %}{% with scores = school_scores.get(assignment.assignment_id) %}{% if scores and scores|length == 1 %}{% with score = scores[0] %}
-                <p class="effect">{{ score.line }}</p>
-                <p class="details-link"><a class="assignment-link" href="{{ score.details }}" aria-label="Grade details: {{ assignment.title }}, {{ assignment.course }}">Grade details</a></p>{% endwith %}{% elif scores %}{% with about = assignment %}{% include "student_school_results.html" %}{% endwith %}{% endif %}{% endwith %}{% with checks = gradebook.get(assignment.assignment_id, ())|selectattr("check")|list %}{% if checks %}{% with about = assignment %}{% include "student_to_check.html" %}{% endwith %}{% endif %}{% endwith %}
-                <a class="details-link assignment-link" href="{{ details_href(assignment.assignment_id, return_to="week", week=view.week.start.isoformat()) }}" aria-label="Details: {{ assignment.title }}, {{ assignment.course }}">Details</a>{% if assignment.words.to_read %} <a class="details-link assignment-link" href="{{ details_href(assignment.assignment_id, fragment=instructions_id, return_to="week", week=view.week.start.isoformat()) }}" aria-label="Read instructions: {{ assignment.title }}, {{ assignment.course }}">Read instructions</a>{% endif %}
-                {% with ctx = report_contexts[assignment.assignment_id], row = true %}
-                <h3 class="update-heading" id="{{ work_group_anchor(assignment.assignment_id) }}" aria-labelledby="{{ work_group_anchor(assignment.assignment_id) }} {{ title_anchor(assignment.assignment_id) }}">{% if ctx.viewer == "parent" %}Her work{% else %}Your work{% endif %}</h3>
-                {% include "student_update.html" %}
-                {% include "student_hand_in_line.html" %}
-                {% endwith %}
-              </li>
-            {% endfor %}
-          </ul>
-        </details>
-      {% endif %}
-    </section>
+    <h2 class="list-heading">Assigned {{ this_or_that }} week, due later</h2>
+    {{ section_count(sections.later) }}
+    {{ section_cards(sections.later, "Finished, due later", held is defined and held.later, true) }}
   {% endif %}
 
   {% include "student_earlier_work.html" %}

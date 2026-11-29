@@ -135,7 +135,8 @@ Done beside a school report of Missing is something for the family to check,
 said on both pages and decided by neither. The form is a form alone, a parent
 signed in reads her update and cannot make one, and nothing writes her
 account but her own device. On her week a card she has not reported done
-offers its reports as buttons through the same route: Done and Not yet on a
+offers its reports as buttons inside its Update fold, through the same route:
+Done and Not yet on a
 card with no update, with an optional note folded beside them that the press
 sends too, and Done beside Change and Undo on a card left Not yet, carrying her
 note as it stands. Only a press saves. The server shows the whole form instead
@@ -525,8 +526,9 @@ accessibility tree, and nothing moves and the focus stays. Without scripts a
 page restored that way comes back as it was left, the petal already still. A
 page fetched again by Back, Forward or a refresh has no cookie, so it shows the
 result alone; `blossom.js` lands it on the place its address names, so the
-card she saved is in view, inside an open Reported done once her week has
-regrouped. A new note on a card already Done, the same press sent twice, an
+card she saved is in view with its Update open, inside the open fold of
+finished work once her week has regrouped: the page writes both folds open
+for the card its address names. A new note on a card already Done, the same press sent twice, an
 Undo, a refusal, a refresh, a return, and Back meet no petal. A result is
 hers: a parent who
 opens an address her save, undo, press, delete or request for help left reads

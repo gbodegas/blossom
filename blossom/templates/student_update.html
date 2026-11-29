@@ -60,7 +60,7 @@
 {% set kept = here and card.kept %}
 {% set head_token = card.token if kept else (assignment.update_head_id or '') %}
 {% set as_it_stands = wf.as_it_stands %}
-{% set sub = "h4" if ctx.place == "week" else "h3" %}
+{% set sub = ("h" ~ (group_level + 1)) if group_level is defined else ("h4" if ctx.place == "week" else "h3") %}
 {% set chosen = card.status if (here and card.status) else (assignment.update_status if (standing and here and card.change and not card.problem) else none) %}
 {% set typed = card.note if (here and card.note is not none) else ((assignment.update_note or "") if (standing and here and card.change) else "") %}
 {% set at_status = here and card.field == "status" %}

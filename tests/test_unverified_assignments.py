@@ -13,8 +13,13 @@ page down with it.
 
 import json
 import pathlib
+import re
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
+from html import unescape
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,12 +36,33 @@ from blossom.reconciliation import (
     classify_confidence,
 )
 from blossom.stores.project_state import DUE_THIS_WEEK_SPAN
-from tests.support import SAME_ORIGIN, fixture_settings, record, words
+from tests.support import (
+    DETAILS_LINK,
+    SAME_ORIGIN,
+    SOURCES_LINK,
+    evidence_of,
+    fixture_settings,
+    main_of,
+    record,
+    section_of,
+    sources_address,
+    words,
+)
 
 PINNED_TODAY = "2026-08-19"
+HER_WEEK = "/student/due-this-week"
+CHECK_THIS_DATE = "<strong>Check this date.</strong>"
+ANOTHER_DATE = re.compile(r"\b(?:has|have) (?:a different one|one)\.")
+"""How a card's quiet line ends when a source gives a date the record does not."""
+COULD_NOT_BE_READ = "could not be read as a date."
+"""How a card's quiet line ends when no source confirms the date and a value reads as none."""
+NOT_A_DATE = "Not read as a date."
+"""What the details say after a claim that could not be read as a date."""
 
 
-def student_page(fixture_root: pathlib.Path | None = None, week: str | None = None) -> str:
+@contextmanager
+def her_browser(fixture_root: pathlib.Path | None = None) -> Iterator[TestClient]:
+    """Her device on the pinned day, over the fixtures in ``fixture_root`` when given."""
     environment = {"BLOSSOM_TODAY": PINNED_TODAY}
     if fixture_root is not None:
         environment["BLOSSOM_FIXTURE_PATH"] = str(fixture_root)
@@ -47,11 +73,40 @@ def student_page(fixture_root: pathlib.Path | None = None, week: str | None = No
         environment["BLOSSOM_CHECKPOINT_PATH"] = str(state / "checkpoints.sqlite3")
         environment["BLOSSOM_TRACE_PATH"] = str(state / "traces.sqlite3")
     settings = fixture_settings(**environment)
-    params = {} if week is None else {"week": week}
     with TestClient(create_app(settings), headers=SAME_ORIGIN) as client:
-        response = client.get("/student/due-this-week", params=params)
+        yield client
+
+
+def student_page(fixture_root: pathlib.Path | None = None, week: str | None = None) -> str:
+    params = {} if week is None else {"week": week}
+    with her_browser(fixture_root) as client:
+        response = client.get(HER_WEEK, params=params)
     assert response.status_code == 200
     return response.text
+
+
+def card_named(page: str, title: str) -> str:
+    """One card of her week, from its title to its end."""
+    return page.split(title, 1)[1].split("</article>", 1)[0]
+
+
+def details_behind(client: TestClient, card: str) -> str:
+    """The assignment's details as the card leads to them, for the same reader: by the link
+    to what the sources say, which a card carries once, beside Check this date or beside
+    the line that says a source gives another date or a value that could not be read as
+    one, and which names the evidence; and by Details on a card with none of these, which
+    carries no such link."""
+    line = " ".join(card.split())
+    if CHECK_THIS_DATE in card or ANOTHER_DATE.search(line) or COULD_NOT_BE_READ in line:
+        address = sources_address(card)
+        assert urlsplit(address).fragment == "evidence", address
+    else:
+        assert not SOURCES_LINK.search(card)
+        (written,) = DETAILS_LINK.findall(card)
+        address = unescape(written)
+    answer = client.get(address)
+    assert answer.status_code == 200
+    return main_of(answer.text)
 
 
 LAB = {
@@ -79,12 +134,26 @@ def claim(value: str, channel: str = "LMS", seen_in: str | None = None) -> dict[
     return row
 
 
-def lab_page(tmp_path: pathlib.Path, sources: list[dict[str, object]], **row: object) -> str:
-    """Her page for one fixture assignment, the lab write-up, with the claims given."""
+def lab_fixture(tmp_path: pathlib.Path, sources: list[dict[str, object]], **row: object) -> None:
+    """One fixture assignment, the lab write-up, with the claims given."""
     (tmp_path / "assignments.json").write_text(json.dumps([{**LAB, **row}]), encoding="utf-8")
     (tmp_path / "deadline_sources.json").write_text(json.dumps(sources), encoding="utf-8")
-    page = student_page(tmp_path)
-    return page.split("Lab write-up", 1)[1].split("</article>", 1)[0]
+
+
+def lab_page(tmp_path: pathlib.Path, sources: list[dict[str, object]], **row: object) -> str:
+    """The lab write-up's card on her page, with the claims given."""
+    lab_fixture(tmp_path, sources, **row)
+    return card_named(student_page(tmp_path), "Lab write-up")
+
+
+def lab_with_details(
+    tmp_path: pathlib.Path, sources: list[dict[str, object]], **row: object
+) -> tuple[str, str]:
+    """The lab write-up's card on her page and the details the card leads to."""
+    lab_fixture(tmp_path, sources, **row)
+    with her_browser(tmp_path) as client:
+        card = card_named(client.get(HER_WEEK).text, "Lab write-up")
+        return card, details_behind(client, card)
 
 
 def test_reconciler_reports_absence_instead_of_raising() -> None:
@@ -128,12 +197,23 @@ def test_an_uncorroborated_assignment_is_shown_and_says_so_quietly() -> None:
 
 
 def test_disagreeing_sources_are_still_listed_individually() -> None:
-    """No channel is chosen as the winner; both claims stay visible."""
-    page = student_page()
+    """No channel is chosen as the winner: the card says the sources disagree, and its link
+    leads to the details, where both claims are listed."""
+    with her_browser() as client:
+        page = client.get(HER_WEEK).text
+        cards = [
+            card.split("</article>", 1)[0]
+            for card in page.split('<article class="assignment')[1:]
+            if "Sources disagree about it" in card
+        ]
+        listed = [evidence_of(details_behind(client, card)) for card in cards]
 
     assert "Sources disagree" in page
-    assert "school portal: 2026-08-21" in page
-    assert "family entry: 2026-08-22" in page
+    assert listed
+    assert any(
+        "school portal: 2026-08-21" in claims and "family entry: 2026-08-22" in claims
+        for claims in listed
+    )
 
 
 def test_a_corroborated_assignment_names_the_channels_that_agree() -> None:
@@ -157,7 +237,7 @@ def test_one_channel_saying_a_date_twice_is_still_one_source() -> None:
 
 def test_every_assignment_in_the_window_reaches_the_page(tmp_path: pathlib.Path) -> None:
     """Nothing filters. With no sources, the week is the record's alone, and every
-    item the record puts in the school week is on the page, each saying so, as each row
+    item the record puts in the school week is on the page, each saying so, as each card
     assigned this week and due later does."""
     fixtures = pathlib.Path("data/synthetic")
     assignments = json.loads((fixtures / "assignments.json").read_text(encoding="utf-8"))
@@ -182,13 +262,13 @@ def test_every_assignment_in_the_window_reaches_the_page(tmp_path: pathlib.Path)
     assert due_later
 
     page = student_page(tmp_path)
-    later = page.partition("Assigned this week, due later")[2]
+    later = section_of(page, "Assigned this week, due later")
 
     for assignment in in_window:
         assert assignment["title"] in page, f"{assignment['title']} was dropped"
     for assignment in due_later:
-        assert f"<strong>{assignment['title']}</strong>" in later, assignment["title"]
-    assert later.count('<span class="row-title"') == len(due_later)
+        assert f'tabindex="-1">{assignment["title"]}</h3>' in later, assignment["title"]
+    assert later.count('<article class="assignment') == len(due_later)
     assert page.count("Entered by the family") == len(in_window) + len(due_later)
 
 
@@ -209,9 +289,11 @@ def test_where_a_date_came_from_is_always_stated_never_left_to_absence(said: str
 
 def test_a_contradicted_card_names_the_record_as_the_date_shown() -> None:
     """The card shows the record's date, so the quiet line cannot attribute that
-    date to a source that gave another; the banner carries what the source said."""
-    page = student_page()
-    card = page.split("Vocabulary quiz, unit one", 1)[1].split("</article>", 1)[0]
+    date to a source that gave another; the banner says the school says otherwise, and
+    its link leads to what the source said."""
+    with her_browser() as client:
+        card = card_named(client.get(HER_WEEK).text, "Vocabulary quiz, unit one")
+        listed = evidence_of(details_behind(client, card))
     line = " ".join(card.split())
 
     assert "Recorded date Wednesday, August 26" in card
@@ -219,67 +301,86 @@ def test_a_contradicted_card_names_the_record_as_the_date_shown() -> None:
     assert "Date from the family's record; the school portal has a different one." in line
     assert "School portal</span>" not in card
     assert "The school says otherwise." in card
-    assert "school portal (day header): 2026-08-21" in card
+    assert "school portal (day header): 2026-08-21" in listed
 
 
 def test_disagreeing_sources_still_say_whose_date_is_on_the_card(tmp_path: pathlib.Path) -> None:
-    dated = " ".join(
-        lab_page(tmp_path, [claim("2026-08-21"), claim("2026-08-22", "PARENT_ENTRY")]).split()
-    )
-    undated = " ".join(
-        lab_page(
-            tmp_path, [claim("2026-08-21"), claim("2026-08-22", "PARENT_ENTRY")], due_date=None
-        ).split()
+    """The card says whose date it shows and that the sources give others; the details, which
+    list them, say they are below."""
+    sources = [claim("2026-08-21"), claim("2026-08-22", "PARENT_ENTRY")]
+    dated, dated_details = (" ".join(part.split()) for part in lab_with_details(tmp_path, sources))
+    undated, undated_details = (
+        " ".join(part.split()) for part in lab_with_details(tmp_path, sources, due_date=None)
     )
 
-    assert "Date from the family's record; the sources below give different ones." in dated
-    assert "No date on the family's record; the sources below give different ones." in undated
+    assert "Date from the family's record; the sources give different ones." in dated
+    assert "No date on the family's record; the sources give different ones." in undated
+    assert "Date from the family's record; the sources below give different ones." in dated_details
+    assert (
+        "No date on the family's record; the sources below give different ones." in undated_details
+    )
     assert "Sources disagree" in dated
     assert "Sources disagree" in undated
 
 
 def test_a_value_that_is_not_a_date_does_not_confirm_the_record(tmp_path: pathlib.Path) -> None:
     """Two portal entries saying "Friday" agree with each other and read as nothing. The
-    record's date is not from them, and the page does not say it is."""
-    card = lab_page(tmp_path, [claim("Friday"), claim("Friday", seen_in="title")])
+    record's date is not from them, and neither the card nor the details say it is: the
+    card's line carries its one link to the details, which list each value as not read as
+    a date."""
+    card, details = lab_with_details(tmp_path, [claim("Friday"), claim("Friday", seen_in="title")])
     line = " ".join(card.split())
+    listed = words(evidence_of(details))
 
     assert "Due Friday, August 21" in card
     assert (
         "Date from the family's record; a value from the school portal could not be read as a date."
         in line
     )
-    assert "Not read as a date: school portal: Friday; school portal (title): Friday." in card
+    assert len(SOURCES_LINK.findall(card)) == 1
+    assert "could not be read as a date. See what the sources say." in words(card)
+    assert not SOURCES_LINK.search(details)
+    assert f"school portal: Friday {NOT_A_DATE}" in listed
+    assert f"school portal (title): Friday {NOT_A_DATE}" in listed
     assert "School portal</span>" not in card
     assert 'class="confidence disagree"' not in card
+    assert 'class="confidence disagree"' not in details
 
 
 def test_a_date_the_record_lacks_is_said_to_be_the_sources(tmp_path: pathlib.Path) -> None:
-    card = lab_page(tmp_path, [claim("2026-08-21")], due_date=None)
+    card, details = lab_with_details(tmp_path, [claim("2026-08-21")], due_date=None)
     line = " ".join(card.split())
 
     assert "Due date not recorded" in card
     assert "No date on the family's record; the school portal has one." in line
     assert "The school says otherwise. It gives a date where none is recorded." in line
     assert "from the one recorded" not in line
-    assert "school portal: 2026-08-21" in card
+    assert "school portal: 2026-08-21" in evidence_of(details)
 
 
 def test_a_school_date_among_disagreeing_sources_is_one_banner_not_two(
     tmp_path: pathlib.Path,
 ) -> None:
     """Recorded the 21st, school the 22nd, family the 23rd: the sources disagree and
-    none supports the record. The disagreement banner lists every claim once, so
-    the school's contradiction adds no second banner and no second list."""
-    card = lab_page(tmp_path, [claim("2026-08-22"), claim("2026-08-23", "PARENT_ENTRY")])
+    none supports the record. The disagreement banner is the card's one banner with its
+    one link to the sources, and the details list every claim once, so the school's
+    contradiction adds no second banner and no second list."""
+    card, details = lab_with_details(
+        tmp_path, [claim("2026-08-22"), claim("2026-08-23", "PARENT_ENTRY")]
+    )
+    evidence = evidence_of(details)
 
     assert "Recorded date Friday, August 21" in card
     assert card.count('class="confidence disagree"') == 1
-    assert card.count("What the sources say") == 1
+    assert len(SOURCES_LINK.findall(card)) == 1
+    assert details.count('class="confidence disagree"') == 1
+    assert evidence.count("What the sources say") == 1
     assert "Sources disagree about it" in card
     assert "It gives a different date from the one recorded" not in card
+    assert "It gives a different date from the one recorded" not in details
     assert "What they gave" not in card
-    listed = card.split("What the sources say", 1)[1]
+    assert "What they gave" not in details
+    listed = evidence.split("What the sources say", 1)[1]
     assert "school portal: 2026-08-22" in listed
     assert "family entry: 2026-08-23" in listed
 
@@ -326,14 +427,16 @@ def test_claims_compared_as_dates_are_kept_as_the_source_spelled_them(
             record(SourceChannel.STUDENT_REPORT, "20260821"),
         ]
     )
-    card = lab_page(tmp_path, [claim("20260821"), claim("2026-08-22", "PARENT_ENTRY")])
+    card, details = lab_with_details(
+        tmp_path, [claim("20260821"), claim("2026-08-22", "PARENT_ENTRY")]
+    )
 
     assert isinstance(differing, Disagreement)
     assert [c.asserted_value for c in differing.conflicting_claims] == ["20260821", "2026-08-22"]
     assert isinstance(agreeing, Agreement)
     assert [c.asserted_value for c in agreeing.records] == [" 2026-08-21 ", "20260821"]
     assert "Sources disagree" in card
-    assert "school portal: 20260821" in card
+    assert "school portal: 20260821" in evidence_of(details)
 
 
 def test_a_space_around_a_date_is_not_a_disagreement(tmp_path: pathlib.Path) -> None:
@@ -344,39 +447,71 @@ def test_a_space_around_a_date_is_not_a_disagreement(tmp_path: pathlib.Path) -> 
 
 
 def test_a_weekday_beside_a_date_is_listed_apart_not_set_against_it(tmp_path: pathlib.Path) -> None:
-    card = lab_page(tmp_path, [claim("2026-08-21"), claim("Friday", "STUDENT_REPORT")])
+    card, details = lab_with_details(
+        tmp_path, [claim("2026-08-21"), claim("Friday", "STUDENT_REPORT")]
+    )
+    listed = words(evidence_of(details))
 
     assert '<span class="source">School portal</span>' in card
-    assert "Not read as a date: your report: Friday." in card
+    assert f"your report: Friday {NOT_A_DATE}" in listed
+    assert f"school portal: 2026-08-21 {NOT_A_DATE}" not in listed
     assert 'class="confidence disagree"' not in card
+    assert 'class="confidence disagree"' not in details
 
 
 def test_a_contradiction_names_only_the_channels_that_gave_a_date(tmp_path: pathlib.Path) -> None:
-    card = lab_page(tmp_path, [claim("2026-08-22"), claim("Friday", "STUDENT_REPORT")])
+    """The card's line names the one channel that gave a date; the details list both claims
+    and mark the weekday as not read as a date, never the date."""
+    card, details = lab_with_details(
+        tmp_path, [claim("2026-08-22"), claim("Friday", "STUDENT_REPORT")]
+    )
     line = " ".join(card.split())
-    listed = card.split("What the sources say", 1)[1]
+    listed = words(evidence_of(details).split("What the sources say", 1)[1])
 
     assert "Date from the family's record; the school portal has a different one." in line
-    assert "Not read as a date: your report: Friday." in card
+    assert f"your report: Friday {NOT_A_DATE}" in listed
     assert "school portal: 2026-08-22" in listed
-    assert "Friday" not in listed
+    assert f"school portal: 2026-08-22 {NOT_A_DATE}" not in listed
+    assert listed.count(NOT_A_DATE) == 1
 
 
 def test_only_the_schools_date_is_a_banner(tmp_path: pathlib.Path) -> None:
     """A parent's entry or her own report that differs from the record is said
-    quietly, with what they gave; a school channel's is the banner."""
-    parent = lab_page(tmp_path, [claim("2026-08-22", "PARENT_ENTRY")])
-    hers = lab_page(tmp_path, [claim("2026-08-22", "STUDENT_REPORT")])
-    school = lab_page(tmp_path, [claim("2026-08-22", "EMAIL")])
+    quietly on the card, with one link to the details, which list what they gave; a
+    school channel's is the banner, with its link to the details."""
+    parent, parent_details = lab_with_details(tmp_path, [claim("2026-08-22", "PARENT_ENTRY")])
+    hers, her_details = lab_with_details(tmp_path, [claim("2026-08-22", "STUDENT_REPORT")])
+    school, school_details = lab_with_details(tmp_path, [claim("2026-08-22", "EMAIL")])
 
     assert "what a parent entered has a different one." in " ".join(parent.split())
-    assert "What they gave: family entry: 2026-08-22." in parent
+    assert len(SOURCES_LINK.findall(parent)) == 1
+    assert "family entry: 2026-08-22" in evidence_of(parent_details)
     assert "The school says otherwise." not in parent
     assert 'class="confidence disagree"' not in parent
+    assert 'class="confidence disagree"' not in parent_details
     assert "what you reported has a different one." in " ".join(hers.split())
+    assert len(SOURCES_LINK.findall(hers)) == 1
+    assert "your report: 2026-08-22" in evidence_of(her_details)
     assert 'class="confidence disagree"' not in hers
     assert "The school says otherwise." in school
-    assert "school email: 2026-08-22" in school.split("What the sources say", 1)[1]
+    assert len(SOURCES_LINK.findall(school)) == 1
+    listed = evidence_of(school_details).split("What the sources say", 1)[1]
+    assert "school email: 2026-08-22" in listed
+
+
+def test_a_family_date_where_none_is_recorded_is_a_quiet_line_with_one_link(
+    tmp_path: pathlib.Path,
+) -> None:
+    """With no date on record, a parent's entry that gives one is said in the card's quiet
+    line, with one link to the details, which list it, and no banner."""
+    card, details = lab_with_details(tmp_path, [claim("2026-08-22", "PARENT_ENTRY")], due_date=None)
+    line = " ".join(card.split())
+
+    assert "Due date not recorded" in card
+    assert "No date on the family's record; what a parent entered has one." in line
+    assert len(SOURCES_LINK.findall(card)) == 1
+    assert 'class="confidence disagree"' not in card
+    assert "family entry: 2026-08-22" in evidence_of(details)
 
 
 @pytest.mark.parametrize(
@@ -405,7 +540,7 @@ def test_an_unreadable_value_is_said_in_words_that_fit_every_channel(
 def test_an_undated_record_with_unreadable_claims_is_not_said_to_have_a_date(
     tmp_path: pathlib.Path,
 ) -> None:
-    card = lab_page(tmp_path, [claim("Friday")], due_date=None)
+    card, details = lab_with_details(tmp_path, [claim("Friday")], due_date=None)
     line = " ".join(card.split())
 
     assert "Due date not recorded" in card
@@ -413,7 +548,12 @@ def test_an_undated_record_with_unreadable_claims_is_not_said_to_have_a_date(
         "No date on the family's record; a value from the school portal could not be read" in line
     )
     assert "Date from the family's record" not in line
-    assert "Not read as a date: school portal: Friday." in card
+    assert "Date from the family's record" not in " ".join(details.split())
+    assert len(SOURCES_LINK.findall(card)) == 1
+    assert "could not be read as a date. See what the sources say." in words(card)
+    assert 'class="confidence disagree"' not in card
+    assert not SOURCES_LINK.search(details)
+    assert f"school portal: Friday {NOT_A_DATE}" in words(evidence_of(details))
 
 
 def test_a_record_in_another_year_shows_its_year_when_a_source_puts_it_in_this_week(
@@ -429,23 +569,29 @@ def test_a_record_in_another_year_shows_its_year_when_a_source_puts_it_in_this_w
 def test_a_contested_date_is_named_as_recorded_and_the_card_says_to_check_it(
     tmp_path: pathlib.Path,
 ) -> None:
-    """The record's date stays on the card as the recorded date; the sources' dates
-    sit under the warning in readable channel names; nothing is chosen."""
-    contradicted = lab_page(tmp_path, [claim("2026-08-22")])
-    disagreeing = lab_page(tmp_path, [claim("2026-08-21"), claim("2026-08-22", "PARENT_ENTRY")])
+    """The record's date stays on the card as the recorded date, with the warning; the
+    warning's link leads to the sources' dates in readable channel names; nothing is
+    chosen."""
+    contradicted, contradicted_details = lab_with_details(tmp_path, [claim("2026-08-22")])
+    disagreeing, disagreeing_details = lab_with_details(
+        tmp_path, [claim("2026-08-21"), claim("2026-08-22", "PARENT_ENTRY")]
+    )
 
     assert "Recorded date Friday, August 21" in contradicted
     assert "<strong>Check this date.</strong> The school says otherwise" in contradicted
-    assert "school portal: 2026-08-22" in contradicted.split("What the sources say", 1)[1]
+    given = evidence_of(contradicted_details).split("What the sources say", 1)[1]
+    assert "school portal: 2026-08-22" in given
     assert "Recorded date Friday, August 21" in disagreeing
     assert "Due Friday, August 21" not in disagreeing
     assert "<strong>Check this date.</strong> Sources disagree about it" in disagreeing
-    listed = disagreeing.split("What the sources say", 1)[1]
+    listed = evidence_of(disagreeing_details).split("What the sources say", 1)[1]
     assert "school portal: 2026-08-21" in listed
     assert "family entry: 2026-08-22" in listed
-    assert "LMS" not in contradicted
-    assert "LMS" not in disagreeing
-    assert "PARENT_ENTRY" not in disagreeing
+    for shown in (contradicted, contradicted_details):
+        assert "LMS" not in shown
+    for shown in (disagreeing, disagreeing_details):
+        assert "LMS" not in shown
+        assert "PARENT_ENTRY" not in shown
 
 
 def due_line(card: str) -> str:

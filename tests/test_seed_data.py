@@ -22,7 +22,7 @@ from blossom.settings import REPOSITORY_ROOT
 from blossom.sources import FixtureSource
 from blossom.stores.project_state import AssignmentKind
 from blossom.stores.reflections import ReflectionSubject
-from tests.support import SAME_ORIGIN, fixture_settings
+from tests.support import SAME_ORIGIN, card_of, fixture_settings, section_of, sources_behind
 
 FIXTURES = REPOSITORY_ROOT / "data" / "synthetic"
 
@@ -150,6 +150,8 @@ def test_the_fixtures_span_two_school_weeks_with_every_state_named() -> None:
         this_week = client.get("/student/due-this-week").text
         next_week = client.get("/student/due-this-week", params={"week": "2026-08-24"}).text
         details = client.get("/student/assignments/assignment-science-fair-proposal").text
+        cover = card_of(this_week, "assignment-textbook-cover")
+        cover_sources = sources_behind(client, cover)
 
     both = this_week + next_week
     for title in json.loads((FIXTURES / "assignments.json").read_text(encoding="utf-8")):
@@ -159,15 +161,18 @@ def test_the_fixtures_span_two_school_weeks_with_every_state_named() -> None:
     assert "the school portal\n          has a different one." in this_week, "the quiz"
     assert "Sources disagree" in this_week
     assert "Entered by the family" in this_week
-    assert "school portal (day header): 2026-08-21" in this_week
-    assert "school portal (title): 2026-08-22" in this_week
+    assert "<strong>Check this date.</strong> Sources disagree about it" in cover
+    assert "school portal (day header): 2026-08-21" in cover_sources
+    assert "school portal (title): 2026-08-22" in cover_sources
     assert "Due date not recorded" in this_week
     assert "Reported status:" not in this_week
     assert "Reported status: not started" in details
     assert "Recorded date Wednesday, August 26" in this_week
     assert "The school says otherwise." in this_week
-    assert "Assigned this week, due later" in this_week
-    assert "<strong>Quadratic modeling problem set</strong> &middot; Algebra II" in this_week
+    later = section_of(this_week, "Assigned this week, due later")
+    algebra = card_of(later, "assignment-algebra-set")
+    assert '<p class="course">Algebra II</p>' in algebra
+    assert ">Quadratic modeling problem set</h3>" in algebra
 
 
 def test_the_page_says_what_the_planner_looks_at() -> None:
@@ -188,6 +193,9 @@ def test_the_page_says_what_the_planner_looks_at() -> None:
 
     with TestClient(create_app(settings), headers=SAME_ORIGIN) as client:
         page = client.get("/student/due-this-week").text
+        quiz = card_of(page, "assignment-vocabulary-quiz")
+        quiz_sources = sources_behind(client, quiz)
     assert "whichever week that falls in" not in page
-    assert "Vocabulary quiz, unit one" in page
-    assert "school portal (day header): 2026-08-21" in page
+    assert "Vocabulary quiz, unit one" in quiz
+    assert "<strong>Check this date.</strong> The school says otherwise." in quiz
+    assert "school portal (day header): 2026-08-21" in quiz_sources

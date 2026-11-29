@@ -50,12 +50,14 @@ from blossom.stores.drafts import StoreBusy, WriterBusy
 from blossom.stores.project_state import Assignment, AssignmentKind, UnreadableClaim
 from tests.support import (
     SAME_ORIGIN,
+    SCHOOL_REPORTS_MISSING,
     HangWatch,
     HeldByAnother,
     LockHeldByAnother,
     every_row,
     fixture_settings,
     given_the_focus,
+    in_the_open,
     main_of,
     outside_earlier_work,
     refusing,
@@ -121,6 +123,22 @@ def article_for(page: str, title: str) -> str:
     return page.split(title, 1)[1].split("</article>", 1)[0]
 
 
+def linked_from(client: TestClient, week: str, label: str, title: str) -> str:
+    """The page her week's card for the assignment with this title leads to by its link with
+    these words, Details or Read instructions, as the same reader gets it."""
+    found = re.search(rf'href="([^"]+)" aria-label="{re.escape(label)}: {re.escape(title)}', week)
+    assert found is not None, (label, title)
+    answer = client.get(html.unescape(found.group(1)), headers=PAGE)
+    assert answer.status_code == 200
+    return answer.text
+
+
+def said_by_the_school(page: str, text: str) -> bool:
+    """Whether a page says these words as the school's own, in its line of that form."""
+    said = rf'From the school[^:<]*: <q class="authored-text">{re.escape(text)}</q>'
+    return re.search(said, page) is not None
+
+
 def by_due(rows: list[Assignment]) -> list[Assignment]:
     return sorted(rows, key=lambda row: row.due_date or date.min)
 
@@ -174,6 +192,7 @@ def test_a_paste_is_reviewed_week_by_week_and_saved_only_when_asked(
         kept = client.post("/parent/inbox/keep", data={"text": SUMMARY})
         family = client.get(kept.headers["location"], headers=PAGE).text
         hers = client.get("/student/due-this-week", headers=PAGE).text
+        instructions = linked_from(client, hers, "Read instructions", "Book Covers")
         again = client.post("/parent/inbox/read", data={"text": SUMMARY}).text
 
     assert shown.status_code == 200
@@ -211,9 +230,10 @@ def test_a_paste_is_reviewed_week_by_week_and_saved_only_when_asked(
     assert kept.headers["location"] == "/parent?added=3&updated=0&unchanged=0"
     assert "3 added, 0 updated, 0 unchanged." in family
     assert "Book Covers" in hers
-    assert 'From the school: <q class="authored-text">Cover both books with paper.</q>' in hers
+    assert said_by_the_school(instructions, "Cover both books with paper.")
     assert "Reported status:" not in article_for(hers, "Book Covers")
     assert "Entered by a parent." not in hers
+    assert "Entered by a parent." not in instructions
     assert "Binder, labeled dividers and lined paper check" in hers
     assert "Summer Reading - Log" not in outside_earlier_work(hers)
     assert again.count('<span class="pill">Already saved</span>') == 3
@@ -236,6 +256,7 @@ def test_an_entry_by_hand_is_reviewed_then_saved_as_the_familys_own(
         kept = client.post("/parent/inbox/keep", data=ENTRY)
         family = client.get(kept.headers["location"], headers=PAGE).text
         hers = client.get("/student/due-this-week", headers=PAGE).text
+        details = linked_from(client, hers, "Details", "Vocabulary list, unit two")
         twice = client.post("/parent/inbox/keep", data=ENTRY)
         nothing_new = client.get(twice.headers["location"], headers=PAGE).text
         no_date = client.post("/parent/inbox/enter", data=undated)
@@ -253,8 +274,8 @@ def test_an_entry_by_hand_is_reviewed_then_saved_as_the_familys_own(
     assert kept.headers["location"] == "/parent?added=1&updated=0&unchanged=0"
     assert "1 added, 0 updated, 0 unchanged." in family
     assert "Vocabulary list, unit two" in hers
-    assert "A parent wrote: <q>Ten words, both ways.</q>" in hers
-    assert '<p class="source">Entered by a parent.</p>' in hers
+    assert "A parent wrote: <q>Ten words, both ways.</q>" in details
+    assert '<p class="source">Entered by a parent.</p>' in details
     assert twice.headers["location"] == "/parent?added=0&updated=0&unchanged=1"
     assert "Nothing to save: everything read was saved already (1 unchanged)." in nothing_new
     assert "<h2>No due date yet</h2>" in no_date.text
@@ -1190,8 +1211,9 @@ def test_what_the_school_reports_is_shown_on_both_pages_with_its_source_and_day(
     assert "Worth checking together" not in family
     assert SCHOOL_SAYS_MISSING.search(family)
     assert "From the school email, pasted Monday, September 7, 2026." in family
-    assert "<strong>The school reports this missing.</strong>" in hers
-    assert "From the school email, pasted Monday, September 7, 2026." in hers
+    card = in_the_open(article_for(hers, "Book Covers"))
+    assert SCHOOL_REPORTS_MISSING in card
+    assert "From the school email, pasted Monday, September 7, 2026." in card
     assert "Reported status: missing" not in hers
     assert "<strong>The school reports this missing.</strong>" in details
     assert "Reported status: missing" in details
@@ -1202,8 +1224,8 @@ def test_a_text_with_the_email_and_the_page_keeps_the_teachers_words_as_the_teac
     tmp_path: pathlib.Path,
 ) -> None:
     """The email names the assignment first; the portal's card dates it and carries the
-    instruction. Her page shows it as the school's words and never says that a parent
-    wrote it or entered the assignment."""
+    instruction. Her card leads to it on the details, said as the school's words, and
+    neither page says that a parent wrote it or entered the assignment."""
     mixed = (
         "Assignments:\n09/09 Math - A: Homework: Practice Grade: Missing\n\n"
         "Tuesday 9/8/2026\nMath\nAssigned: Practice: (Due:09/10/2026)\nBring the packet.\n"
@@ -1213,14 +1235,16 @@ def test_a_text_with_the_email_and_the_page_keeps_the_teachers_words_as_the_teac
     ) as client:
         kept = client.post("/parent/inbox/keep", data={"text": mixed})
         hers = client.get("/student/due-this-week", headers=PAGE).text
+        details = linked_from(client, hers, "Read instructions", "Practice")
 
     assert kept.headers["location"] == "/parent?added=1&updated=0&unchanged=0"
-    card = article_for(hers, 'tabindex="-1">Practice</h2>')
-    assert 'From the school: <q class="authored-text">Bring the packet.</q>' in card
-    assert "<strong>The school reports this missing.</strong>" in card
+    card = article_for(hers, 'tabindex="-1">Practice</h3>')
+    assert said_by_the_school(details, "Bring the packet.")
+    assert SCHOOL_REPORTS_MISSING in in_the_open(card)
     assert "Due Thursday, September 10" in card
-    assert "A parent wrote" not in card
-    assert "Entered by a parent." not in card
+    for shown in (card, details):
+        assert "A parent wrote" not in shown
+        assert "Entered by a parent." not in shown
 
 
 def test_a_saving_waits_while_a_decision_is_being_recorded(tmp_path: pathlib.Path) -> None:

@@ -78,10 +78,13 @@ from tests.support import (
     as_stored,
     browser,
     card_for,
+    card_of,
+    finished_of,
     first_button_of,
     fixture_week_plan,
     form_fields,
     human_text,
+    is_open,
     lands_on,
     main_of,
     plan_form,
@@ -89,10 +92,12 @@ from tests.support import (
     report,
     school_missing,
     scripted_graphs,
+    section_of,
     signed_in_household,
     spoil,
     state_of,
     store_free_page,
+    update_fold,
     whole_form,
     with_clock,
     words,
@@ -1239,7 +1244,8 @@ SAID = {
 def test_a_row_that_is_due_later_shows_what_she_said_about_turning_it_in(
     kind: str, work: str
 ) -> None:
-    """Saved on the details, then her real way back: the line is in the row she returns to."""
+    """Saved on the details, then her real way back: the line is in the card she returns
+    to, and a card with a Done update is in the open fold of finished work due later."""
     state, expected = SAID[kind]
     with browser() as client:
         report(client, ALGEBRA_ID, work)
@@ -1283,8 +1289,9 @@ def test_a_row_that_is_due_later_shows_what_she_said_about_turning_it_in(
         ) in row
     assert f"{ALGEBRA_ACTIONS}/hand-in" not in row
     if work == "done":
-        fold = returned[: returned.index(f'id="assignment-{ALGEBRA_ID}"')]
-        assert fold.rindex('<details class="steps reported-done" open>') > fold.rindex("due later")
+        ((fold_open, _, held),) = finished_of(section_of(returned, "Assigned this week, due later"))
+        assert fold_open
+        assert ALGEBRA_ID in held
 
 
 def test_an_earlier_week_shows_what_stands_now_on_its_due_later_row() -> None:
@@ -1292,8 +1299,7 @@ def test_an_earlier_week_shows_what_stands_now_on_its_due_later_row() -> None:
         landed(client, save(client, opened(client), NEEDS_HAND_IN, action="Put it in my folder"))
         earlier = client.get(HER_PAGE, params={"week": "2026-08-10"}).text
 
-    assert "Assigned this week, due later" in earlier
-    row = card_for(earlier, ESSAY_ID)
+    row = card_of(section_of(earlier, "Assigned that week, due later"), ESSAY_ID)
     assert "You reported Still to turn in on August 19. Next:" in row
     assert "Put it in my folder" in row
     assert "week=2026-08-10#turning-it-in" in row
@@ -1438,7 +1444,8 @@ def test_a_press_from_a_card_that_fell_behind_is_refused_with_what_stands() -> N
 def test_words_in_a_folded_note_come_back_unsaved_after_i_turned_it_in(outcome: str) -> None:
     """She types a note in the folded one-press form and presses I turned it in. The words
     are sent, saved nowhere, and come back in the same form, opened, under the heading that
-    says they are not saved, with the update the page had shown."""
+    says they are not saved, with the update the page had shown. The card's Update fold is
+    open, so the words and the heading are in view."""
     with browser() as client:
         _, card = week_card(client)
         token = re.search(r'name="expected_report_id" value="([^"]*)"', card)
@@ -1456,7 +1463,8 @@ def test_words_in_a_folded_note_come_back_unsaved_after_i_turned_it_in(outcome: 
     assert [event.note for event in events] == [None]
     assert f">\n{escape(WORDS)}</textarea>" in shown
     assert '<details class="steps note-fold" open>' in shown
-    assert '<h4 class="update-heading">Your unsaved update</h4>' in shown
+    assert '<h5 class="update-heading">Your unsaved update</h5>' in shown
+    assert is_open(update_fold(card_of(answer.text, ESSAY_ID), "sign-in off"))
     assert f'name="expected_report_id" value="{token.group(1)}"' in shown
     if outcome == "saved":
         assert "You reported this turned in." in shown
@@ -2278,7 +2286,8 @@ def test_a_turn_in_the_file_refuses_keeps_her_work_words_and_says_nothing_was_ch
     assert answer.status_code == 500
     assert escape("That could not be saved, and nothing was changed. Try again.") in shown
     assert f">\n{escape(WORDS)}</textarea>" in shown
-    assert '<h4 class="update-heading">Your unsaved update</h4>' in shown
+    assert '<h5 class="update-heading">Your unsaved update</h5>' in shown
+    assert is_open(update_fold(card_of(answer.text, ESSAY_ID), "sign-in off"))
     assert events == []
 
 

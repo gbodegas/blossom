@@ -21,6 +21,7 @@ from markupsafe import escape
 from blossom.clock import spoken_time
 from blossom.plan_reading import anchor_for
 from blossom.plan_snapshot import read_snapshot
+from blossom.routes.navigation import details_href
 from blossom.routes.parent import ASSIGNMENTS_CHANGED as THEIR_ASSIGNMENTS_CHANGED
 from blossom.routes.student import ASSIGNMENTS_CHANGED, NO_PLAN_NOW
 from blossom.settings import REPOSITORY_ROOT
@@ -30,6 +31,7 @@ from tests.support import (
     ESSAY,
     ESSAY_ID,
     FIXTURE_TIMEZONE,
+    FIXTURE_WEEK,
     HER_PAGE,
     PAGE_HEADERS,
     PLAN_DATE,
@@ -37,11 +39,13 @@ from tests.support import (
     SetClock,
     browser,
     card_for,
+    card_of,
     changed_by_hand,
     composed_plan,
     plan_on,
     planned,
     report,
+    sources_address,
     state_of,
     walkthrough,
     with_clock,
@@ -256,8 +260,9 @@ def test_a_page_with_a_waiting_plan_reads_her_reports_once(path: str) -> None:
 
 def test_the_details_list_every_claim_about_the_date_and_a_card_stays_short() -> None:
     """Two channels that agree, one channel alone, and channels that disagree: the details
-    list each claim as it was given, once. A card lists claims only when the date is in
-    doubt, as it always has."""
+    list each claim as it was given, once. A card on her week lists no claim: one whose
+    date is in doubt carries one link to the evidence on its details, and a card whose
+    date is settled carries none."""
     with browser() as client:
         store = state_of(client).project_state
         claims = {
@@ -278,8 +283,13 @@ def test_the_details_list_every_claim_about_the_date_and_a_card_stays_short() ->
             assert evidence.count(f"<li>{escape(claim)}</li>") == 1, claim
         assert pages[name].count("What the sources say</h3>") == 1
     for settled in (ALGEBRA_ID, READING_LOG_ID):
-        assert "What the sources say" not in card_for(week, settled)
-    assert card_for(week, ESSAY_ID).count("What the sources say</h3>") == 1
+        assert "sources say" not in card_of(week, settled)
+    doubted = card_of(week, ESSAY_ID)
+    assert "What the sources say" not in doubted
+    assert doubted.count("See what the sources say</a>") == 1
+    assert sources_address(doubted) == details_href(
+        ESSAY_ID, fragment="evidence", return_to="week", week=FIXTURE_WEEK
+    )
 
 
 # ------------------------------------------------------------- a reason ends once

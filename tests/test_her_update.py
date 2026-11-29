@@ -91,6 +91,8 @@ from tests.support import (
     PAGE_HEADERS,
     PLAN_DATE,
     SAME_ORIGIN,
+    SCHOOL_PILL,
+    SCHOOL_SAYS,
     THEIRS,
     UNDONE_DONE_AGAIN,
     UNDONE_STILL_DONE,
@@ -109,6 +111,7 @@ from tests.support import (
     due,
     family_plan,
     family_plan_body,
+    finished_of,
     fixture_clock,
     fixture_settings,
     fixture_week_plan,
@@ -118,6 +121,7 @@ from tests.support import (
     her_plan_body,
     hidden,
     human_text,
+    in_the_open,
     landing_in,
     lands_on,
     main_of,
@@ -131,10 +135,12 @@ from tests.support import (
     save,
     school_said,
     scripted_graphs,
+    section_of,
     signed_in_household,
     state_of,
     store_of,
     style_rules,
+    unfinished_of,
     week_card,
     whole_form,
     words,
@@ -155,23 +161,29 @@ assignment's details, and the course; never the id."""
 
 
 FOLD: Final = '<details class="steps reported-done"'
+
 UNDO_ESSAY: Final = f"/student/actions/assignments/{ESSAY}/undo-report"
 CHANGE_ESSAY: Final = f"/student/due-this-week#update-choice-{ESSAY}"
 
 
-def placed(page: str) -> tuple[list[str], list[str]]:
-    """Her week's cards in page order, the active ones and the ones in the fold of finished
-    homework: each card's id as the card writes it, split where the week's fold starts."""
+CARD: Final = re.compile(r'<article class="assignment[^"]*" id="assignment-([^"]+)"')
+LATER_HEADING: Final = '<h2 class="list-heading">Assigned this week, due later</h2>'
+"""The heading of the work given out in the week shown and due after it, on this week."""
+
+
+def due_in_the_week(page: str) -> str:
+    """The section of the work due in the week shown, from its heading to the next section."""
     main = main_of(page)
-    later = main.find('<section class="panel assigned">')
-    cards = main if later < 0 else main[:later]
-    fold = cards.find(FOLD)
-    found = [
-        (card.start(), card.group(1))
-        for card in re.finditer(r'<article class="assignment[^"]*" id="assignment-([^"]+)"', cards)
-    ]
-    active = [name for at, name in found if fold < 0 or at < fold]
-    return active, [name for at, name in found if fold >= 0 and at > fold]
+    this_week = f"{HOMEWORK_HEADING}Due this week</h2>" in main
+    return section_of(main, "Due this week" if this_week else "Due that week")
+
+
+def placed(page: str) -> tuple[list[str], list[str]]:
+    """The cards of the work due in the week shown, in page order: the ones in the open and
+    the ones in the section's fold of finished homework, each by the id its card writes."""
+    section = due_in_the_week(page)
+    folded = [name for _, _, cards in finished_of(section) for name in cards]
+    return CARD.findall(unfinished_of(section)), folded
 
 
 def left_for_the_page(answer: Answer) -> str:
@@ -292,7 +304,7 @@ def test_a_card_offers_her_update_and_a_done_stays_in_place_until_her_next_visit
     assert ESSAY not in active
     assert done == [ESSAY]
     assert '<details class="steps reported-done" open>' in refreshed
-    assert "<summary>Finished homework (1) " in refreshed
+    assert finished(1) in refreshed
     assert UPDATE_SAVED in card_for(refreshed, ESSAY)
     assert placed(returned)[1] == [ESSAY]
     assert '<details class="steps reported-done">' in returned
@@ -933,8 +945,11 @@ update puts it in."""
 CHANGE_STAYS_HERE: Final = "Your change is saved. This stays here so you don't lose your place."
 """The same line while a card held away from its group has no update standing, as an Undo
 can leave it."""
-HELD: Final = "<summary>Finished homework and recent updates "
-"""The summary of a fold while a card of its list is held away from its group: no number."""
+HELD: Final = "<summary>Finished, due this week, and recent updates "
+"""The summary of this week's fold while a card of its list is held away from its group: no
+number."""
+HELD_LATER: Final = "<summary>Finished, due later, and recent updates "
+"""The same for the fold of the work given out for later."""
 DONE_UPDATES: Final = "Done updates, not what the school has received"
 RECENT_CHANGES: Final = "Done updates and recent changes, not what the school has received"
 """The line under a fold's name, after "Your" or "Her": in a list grouped by its updates, and
@@ -948,9 +963,10 @@ FAIR: Final = "assignment-science-fair-proposal"
 ALGEBRA: Final = "assignment-algebra-set"
 
 
-def finished(count: int) -> str:
-    """The summary of a fold of finished homework in a list grouped by its updates."""
-    return f"<summary>Finished homework ({count}) "
+def finished(count: int, section: str = "due this week") -> str:
+    """The summary of a section's fold of finished homework in a list grouped by its updates,
+    named for its section: due this week, due that week or due later."""
+    return f"<summary>Finished, {section} ({count}) "
 
 
 def refresh_list(page: str) -> str:
@@ -1081,7 +1097,7 @@ def test_undo_last_update_says_what_it_restored_and_the_fold_says_what_it_holds(
         assert heading < page.index(line) < page.index('<article class="assignment', heading)
         assert refresh_list(undone) == f"{PAGE}#homework"
         assert HELD in page
-        assert "<summary>Finished homework (" not in page
+        assert "<summary>Finished, due this week (" not in page
         assert folds_say(undone)[0][1] == f"Your {RECENT_CHANGES}"
     else:
         assert finished(done) in page
@@ -1092,7 +1108,7 @@ def test_undo_last_update_says_what_it_restored_and_the_fold_says_what_it_holds(
     assert (ESSAY in placed(refreshed)[1]) == (left == "done")
     assert finished(done) in refreshed
     assert HELD not in refreshed
-    assert folds_say(refreshed) == [(f"Finished homework ({done})", f"Your {DONE_UPDATES}")]
+    assert folds_say(refreshed) == [(f"Finished, due this week ({done})", f"Your {DONE_UPDATES}")]
 
 
 def made_meanwhile(store: ProjectStateStore, meanwhile: str) -> None:
@@ -1189,7 +1205,7 @@ def test_refresh_list_on_another_week_asks_for_that_week_grouped_again() -> None
     assert address == f"{PAGE}?week={LATER_WEEK}#homework"
     assert STAYS_HERE not in regrouped
     assert placed(regrouped)[1] == [ALGEBRA]
-    assert finished(1) in regrouped
+    assert finished(1, "due that week") in regrouped
     assert f"{HOMEWORK_HEADING}Due that week</h2>" in regrouped
 
 
@@ -1198,7 +1214,6 @@ def test_the_fold_of_work_due_later_counts_and_labels_its_own_rows() -> None:
     it takes its number away while this week's fold keeps its count, and the line above the
     homework says why, once, as a change saved, since the Undo left no update. A refresh
     groups both lists again."""
-    later = '<section class="panel assigned">'
     with browser() as client:
         reported(store_of(client), "done", ESSAY)
         reported(store_of(client), "done", LOG)
@@ -1208,11 +1223,12 @@ def test_the_fold_of_work_due_later_counts_and_labels_its_own_rows() -> None:
         refreshed = client.get(answer.headers["location"], headers=PAGE_HEADERS).text
 
     for page, given_later, line in (
-        (before, finished(1), 0),
-        (undone, HELD, 1),
+        (before, finished(1, "due later"), 0),
+        (undone, HELD_LATER, 1),
         (refreshed, None, 0),
     ):
-        week, _, rest = main_of(page).partition(later)
+        week, heading, rest = main_of(page).partition(LATER_HEADING)
+        assert heading
         assert finished(1) in week
         assert HELD not in week
         assert (FOLD in rest) == (given_later is not None)
@@ -1221,7 +1237,7 @@ def test_the_fold_of_work_due_later_counts_and_labels_its_own_rows() -> None:
         assert main_of(page).count(CHANGE_STAYS_HERE) == line
         assert STAYS_HERE not in main_of(page)
     assert UNDONE_TO_NOTHING in card_for(undone, LOG)
-    assert f"{FOLD} open>" in undone.partition(later)[2]
+    assert f"{FOLD} open>" in undone.partition(LATER_HEADING)[2]
 
 
 def test_a_stale_write_while_cards_are_held_keeps_them_and_says_nothing_was_undone() -> None:
@@ -1304,12 +1320,18 @@ def test_a_fold_holding_a_not_yet_says_it_holds_recent_changes(
             reported(store_of(client), "not_yet", name)
             held = held_by_address(client, InPlace().keeping(name, True))
 
-    holding = ("Finished homework and recent updates", f"{whose} {RECENT_CHANGES}")
-    grouped_by_updates = ("Finished homework (1)", f"{whose} {DONE_UPDATES}")
-    week, later = main_of(held).split('<section class="panel assigned">')
+    week, later = main_of(held).split(LATER_HEADING)
     shown_in = week if name == ESSAY else later
     assert folds_say(held) == (
-        [holding, grouped_by_updates] if name == ESSAY else [grouped_by_updates, holding]
+        [
+            ("Finished, due this week, and recent updates", f"{whose} {RECENT_CHANGES}"),
+            ("Finished, due later (1)", f"{whose} {DONE_UPDATES}"),
+        ]
+        if name == ESSAY
+        else [
+            ("Finished, due this week (1)", f"{whose} {DONE_UPDATES}"),
+            ("Finished, due later, and recent updates", f"{whose} {RECENT_CHANGES}"),
+        ]
     )
     assert shown_in.index(FOLD) < shown_in.index(f'id="assignment-{name}"')
     assert "update: Not yet</span>" in card_for(held, name)
@@ -1959,7 +1981,7 @@ def test_her_done_beside_the_schools_missing_is_something_to_check_on_both_pages
     assert "<strong>1 finished assignment\n      has a school report to check:</strong>" in hers
     assert f"show={ESSAY}#title-{ESSAY}" in link.group(1)
     assert '<details class="steps reported-done" open>' in followed
-    assert "<strong>The school reports this missing.</strong>" in card_for(followed, ESSAY)
+    assert SCHOOL_SAYS.format("missing") in in_the_open(card_for(followed, ESSAY))
     checking, _, rest = family.partition('<h4 class="update-heading">School reports</h4>')
     assert "<h2>Worth checking together</h2>" in checking
     assert "She reported it done on August 19. She wrote: <q>Handed in Tuesday.</q>" in checking
@@ -1982,7 +2004,7 @@ def test_the_assigned_later_list_takes_her_update_the_same_way() -> None:
     _, _, later_before = before.partition("Assigned this week, due later")
     assert OFFERED in card_for(later_before, LOG)
     _, _, later_after = after.partition("Assigned this week, due later")
-    assert "<summary>Finished homework (1) " in later_after
+    assert finished(1, "due later") in later_after
     assert '<span class="pill">Your update: Done</span>' in card_for(later_after, LOG)
 
 
@@ -2192,9 +2214,10 @@ def test_the_missing_a_check_rests_on_is_shown_whatever_the_latest_report_says()
     assert status.check_the_school_record
     assert [item.channel for item in status.missing_reports] == [SourceChannel.EMAIL]
     assert "has a school report to check" in hers
-    assert "<strong>The school reports this submitted.</strong>" in card
+    card = in_the_open(card)
+    assert SCHOOL_SAYS.format("submitted") in card
     assert "From the school portal, pasted" in card
-    assert "<strong>The school reports this missing.</strong>" in card
+    assert SCHOOL_SAYS.format("missing") in card
     assert "From the school email, pasted" in card
     assert "<h2>Worth checking together</h2>" in checking
     assert "The school reports it missing. From the school email, pasted" in checking
@@ -2732,16 +2755,13 @@ def test_both_pages_show_what_each_school_channel_says_now_with_its_day(
         hers = client.get(PAGE, params={"week": WEEK, "show": ESSAY}, headers=PAGE_HEADERS).text
         family = client.get("/parent", headers=PAGE_HEADERS).text
 
-    card = card_for(hers, ESSAY)
-    banners = card[: card.index('<div class="update">')]
+    banners = in_the_open(card_for(hers, ESSAY))
     section = family[family.index('id="add-or-do"') :]
     for fact in shown:
-        assert (
-            f"The school reports this {fact}".replace(". From", ".</strong>\n          From")
-            in banners
-        )
+        status, _, source = fact.partition(". ")
+        assert f"{SCHOOL_SAYS.format(status)} {source}" in banners
         assert f"school reports it {fact}" in words(section)
-    assert banners.count("<strong>The school reports this") == len(shown)
+    assert banners.count(SCHOOL_PILL) == len(shown)
     assert ("has a school report to check" in hers) is checks
     assert ("<h2>Worth checking together</h2>" in section) is checks
 
@@ -3138,8 +3158,9 @@ def test_two_assignments_with_one_title_are_told_apart_in_the_notice_by_their_id
 
 
 UNSAVED_HEADING = '<h3 class="update-heading">Your unsaved update</h3>'
-UNSAVED_ON_A_CARD = '<h4 class="update-heading">Your unsaved update</h4>'
-"""On a card the heading sits under the card's "Your work", a level below it."""
+UNSAVED_ON_A_CARD = '<h5 class="update-heading">Your unsaved update</h5>'
+"""On a card the heading sits under the card's "Your work", a level below it: the title is
+the third level on her page, "Your work" the fourth."""
 
 
 def unsaved_heading(where: str) -> str:
