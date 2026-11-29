@@ -13,7 +13,10 @@
   fold closed. The claims each source made, the school's instructions and the
   notes are read on the assignment's details, which the banner, Details and
   Read instructions link to with the way back to this week. Instructions that
-  cannot be read offer no Read instructions, so the card says so itself.
+  cannot be read are said on the card itself. Alone they offer no Read
+  instructions. Beside an older school note that can be read, the card says
+  the list is what failed and that the note has not been reviewed, and Read
+  instructions leads to that note on the details.
 
   The line under the facts says her update with its day, or that there is none
   yet, in the reader's words, and then each recorded hand-in status with its
@@ -58,7 +61,7 @@
       {% for statement in assignment.school_statements %}
       <p class="school-says"><span class="pill">The school reports this {{ statement.status|replace("_", " ") }}</span> {{ statement.sentence }}</p>
       {% endfor %}{% if assignment.words.unreadable %}
-      <p class="source">The school's instructions for this assignment cannot be read right now, so they are not shown.</p>{% endif %}{% with scores = school_scores.get(key) %}{% if scores and scores|length == 1 %}{% with score = scores[0] %}
+      <p class="source">{% if assignment.words.left_in_the_note_field %}Blossom can't read the instruction list right now. The older school note has not been reviewed.{% else %}The school's instructions for this assignment cannot be read right now, so they are not shown.{% endif %}</p>{% endif %}{% with scores = school_scores.get(key) %}{% if scores and scores|length == 1 %}{% with score = scores[0] %}
       <p class="effect">{{ score.line }}</p>
       <p class="details-link"><a class="assignment-link" href="{{ score.details }}" aria-label="Grade details: {{ assignment.title }}, {{ assignment.course }}">Grade details</a></p>{% endwith %}{% elif scores %}{% with about = assignment %}{% include "student_school_results.html" %}{% endwith %}{% endif %}{% endwith %}{% with checks = gradebook.get(key, ())|selectattr("check")|list %}{% if checks %}{% with about = assignment %}{% include "student_to_check.html" %}{% endwith %}{% endif %}{% endwith %}
       {% set hi = assignment.hand_in %}

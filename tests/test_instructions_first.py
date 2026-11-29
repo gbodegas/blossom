@@ -112,6 +112,12 @@ UNREADABLE_BESIDE_A_NOTE = (
 )
 """What the details say when the kept instructions cannot be read and a school note left in
 the old note field can: the list is what failed, and the note below is still unreviewed."""
+CARD_UNREADABLE_BESIDE_A_NOTE = (
+    '<p class="source">Blossom can\'t read the instruction list right now. The older school '
+    "note has not been reviewed.</p>"
+)
+"""What her week's card says in that state: the same words without "below", since the note
+is on the details, where the card's Read instructions leads."""
 ONE_WAITS = (
     '<p class="source">1 instruction from the school is waiting for a parent\'s review. It '
     'does not apply until then. <a href="#waiting-instructions">Read the waiting instruction'
@@ -776,8 +782,18 @@ def test_the_instructions_are_said_whole_with_where_each_came_from(
         for said in (A, B, C, D):
             assert str(quoted(said)) not in card
     if set_unread:
-        assert UNAVAILABLE in card
+        # The card's message agrees with what Read instructions opens. Beside an older
+        # school note that can be read, the card says the list is what failed and links
+        # once to the details, which list that note as not yet reviewed. With no such
+        # note the card says the instructions are not shown and offers no link.
+        beside_a_note = case.endswith("cannot be read")
+        assert (CARD_UNREADABLE_BESIDE_A_NOTE in card) == beside_a_note
+        assert (UNAVAILABLE in card) == (not beside_a_note)
         assert UNREADABLE_BESIDE_A_NOTE not in card
+        assert card.count(read_instructions(FIXTURE_WEEK)) == int(beside_a_note)
+        assert card.count(">Read instructions</a>") == int(beside_a_note)
+        assert (UNREADABLE_BESIDE_A_NOTE in page) == beside_a_note
+        assert ("Found in the old note field" in page) == beside_a_note
 
 
 def test_each_line_keeps_the_channel_of_its_own_row() -> None:

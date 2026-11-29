@@ -34,12 +34,16 @@
     opening on the screen however long the rest is. A plan press that ended without a plan links on
     to her homework, and to the dates of any assignment it names; the plan
     button below offers to try again. Its See homework goes where the one under
-    where today stands goes: the title of the first card or row still to do in the
+    where today stands goes: the title of the first card still to do in the
     week shown, or the week's homework heading when none is, so the two never
-    disagree.
+    disagree. The first card is the first the page shows this reader: the first
+    by date for her, and for a parent the first card of the first deadline
+    group shown.
   #}
   {% set work_left = (view.assignments + view.assigned_this_week)|rejectattr("update_status", "equalto", "done")|list %}
-  {% set see_homework_href = "#" ~ title_anchor(work_left[0].assignment_id) if work_left else "#homework" %}
+  {% set shown_groups = (sections.week.groups + sections.later.groups) if sections is defined else [] %}
+  {% set first_left = shown_groups[0].cards[0] if shown_groups else (work_left[0] if work_left else none) %}
+  {% set see_homework_href = "#" ~ title_anchor(first_left.assignment_id) if first_left else "#homework" %}
   {#
     What the plan button offers follows the evening as it stands: a plan
     for the smaller evening while her signal is up and no saved plan is a

@@ -18,11 +18,13 @@ model is asked.
 import pathlib
 import re
 from collections.abc import Callable
+from datetime import date
 from typing import Final
 
 import pytest
 from fastapi.testclient import TestClient
 
+from blossom.reconciliation import SourceChannel
 from blossom.routes.navigation import assignment_anchor, title_anchor
 from tests.support import (
     ASSIGNED,
@@ -77,11 +79,14 @@ from tests.support import (
     page_of,
     reading,
     reads_as_parent,
+    record,
     save,
     section_of,
+    store_of,
     unfinished_of,
     update_fold,
     week_card,
+    week_homework,
     words,
 )
 
@@ -373,6 +378,53 @@ def test_a_parent_reads_each_sections_cards_grouped_by_deadline(
         grouped = [name for _, cards in groups_of(section) for name in cards]
         folded = [name for _, _, cards in finished_of(section) for name in cards]
         assert len(set(grouped + folded)) == len(grouped + folded)
+
+
+SEE_HOMEWORK: Final = re.compile(r'<a class="to-help" href="#([^"]*)">See homework</a>')
+DOUBTED_YESTERDAY: Final = "see-homework-glossary"
+"""A card recorded for yesterday whose sources give different dates."""
+SETTLED_TODAY: Final = "see-homework-fraction-quiz"
+"""A card due today that no source disputes."""
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_see_homework_goes_to_the_first_card_the_reader_is_shown(
+    reader: str, tmp_path: pathlib.Path
+) -> None:
+    """See homework goes to the title of the first card still to do as the page shows them
+    to this reader. Her page lists the week by date, so the card recorded for yesterday,
+    whose date is in doubt, is first and the link goes to it. A parent's page shows the
+    card due today first, under Due today and tomorrow, with the doubted card under Date
+    to check after it, and the link goes to the card due today."""
+    with reading(reader, tmp_path) as client:
+        empty_week(client)
+        store_of(client).put_on_record(
+            [
+                week_homework(DOUBTED_YESTERDAY, "Glossary", "Science", date(2026, 8, 18)),
+                week_homework(SETTLED_TODAY, "Fraction quiz", "Math", date(2026, 8, 19)),
+            ],
+            {
+                DOUBTED_YESTERDAY: [
+                    record(SourceChannel.LMS, "2026-08-18"),
+                    record(SourceChannel.EMAIL, "2026-08-21"),
+                ]
+            },
+        )
+        page = main_of(page_of(client))
+
+    section = section_of(page, "Due this week")
+    shown = CARD_ID.findall(unfinished_of(section))
+    if reads_as_parent(reader):
+        assert groups_of(section) == [
+            ("", []),
+            ("Due today and tomorrow (1)", [SETTLED_TODAY]),
+            ("Date to check (1)", [DOUBTED_YESTERDAY]),
+        ]
+    else:
+        assert shown == [DOUBTED_YESTERDAY, SETTLED_TODAY]
+    targets = SEE_HOMEWORK.findall(page)
+    assert targets
+    assert set(targets) == {title_anchor(shown[0])}
 
 
 def test_a_card_under_date_to_check_carries_no_today_or_tomorrow(tmp_path: pathlib.Path) -> None:
