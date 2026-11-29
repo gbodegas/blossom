@@ -105,6 +105,16 @@ def says(reader: str, *, turn_in_too: bool = True) -> str:
     return said
 
 
+COUNT_LINE: Final = re.compile(r'<p class="note section-count">(.*?)</p>', re.S)
+
+
+def count_said(section: str) -> str:
+    """The whole count a section says under its heading, in words: its one count line,
+    with the number of assignments and the number marked Done."""
+    (line,) = COUNT_LINE.findall(section)
+    return words(line)
+
+
 # ------------------------------------------------------------------ sections and counts
 
 # the week shown: (its address, the first section, the second, the two finished folds)
@@ -169,7 +179,7 @@ def test_each_section_has_its_name_its_count_and_one_closed_fold_of_finished_wor
         section = section_of(page, heading)
         first_card = CARD_ID.search(section)
         assert first_card is not None
-        assert count in words(section[: first_card.start()])
+        assert count_said(section[: first_card.start()]) == count
         assert finished_of(section) == [(False, f"{fold} (1) {FOLD_STATE}{says(reader)}", cards)]
 
 
@@ -177,14 +187,13 @@ def test_each_section_has_its_name_its_count_and_one_closed_fold_of_finished_wor
 def test_a_section_with_one_assignment_counts_it_in_the_singular(
     reader: str, tmp_path: pathlib.Path
 ) -> None:
-    """One assignment is counted as 1 assignment."""
+    """One assignment is counted as 1 assignment, and the count line says nothing else."""
     with reading(reader, tmp_path) as client:
         a_sunday(client)
         page = main_of(page_of(client))
 
-    assert "1 assignment · 0 marked Done" in words(
-        section_of(page, "Assigned this week, due later")
-    )
+    section = section_of(page, "Assigned this week, due later")
+    assert count_said(section) == "1 assignment · 0 marked Done"
 
 
 @pytest.mark.parametrize("reader", READERS)
@@ -209,7 +218,7 @@ def test_a_section_whose_assignments_are_all_done_says_so_and_today_stays_as_it_
         open_part = unfinished_of(section)
         assert CARD_ID.findall(open_part) == []
         said = words(open_part)
-        assert f"{count} assignments · {count} marked Done" in said
+        assert count_said(open_part) == f"{count} assignments · {count} marked Done"
         assert said.count("Each assignment here has a Done update.") == 1
         ((opened, summary, held),) = finished_of(section)
         assert not opened

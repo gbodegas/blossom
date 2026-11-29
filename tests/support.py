@@ -5139,6 +5139,13 @@ WEEK_NEXT_STEP: Final = "Print it"
 """Her next step for turning the lab notes in."""
 WEEK_UNREAD_CLAIM: Final = "end of next week"
 """What a family entry gives as the poster's date, which reads as no date."""
+WEEK_DATE_IN_DOUBT_CLAIMS: Final = (
+    (SourceChannel.LMS, "2026-08-20"),
+    (SourceChannel.EMAIL, "2026-08-22"),
+    (SourceChannel.PARENT_ENTRY, WEEK_UNREAD_CLAIM),
+)
+"""Every claim a source makes about the poster's date, by its channel, as it was given:
+the school portal's, which is tomorrow, the school email's, and the family entry's."""
 
 
 def week_homework(
@@ -5220,9 +5227,7 @@ def ordinary_week(client: TestClient) -> None:
         list(ORDINARY_WEEK_ASSIGNMENTS),
         {
             WEEK_DATE_IN_DOUBT: [
-                record(SourceChannel.LMS, "2026-08-20"),
-                record(SourceChannel.EMAIL, "2026-08-22"),
-                record(SourceChannel.PARENT_ENTRY, WEEK_UNREAD_CLAIM),
+                record(channel, claim) for channel, claim in WEEK_DATE_IN_DOUBT_CLAIMS
             ],
             WEEK_PARENT_SAYS_ANOTHER_DATE: [record(SourceChannel.PARENT_ENTRY, "2026-08-25")],
         },

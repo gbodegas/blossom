@@ -33,6 +33,7 @@ from tests.support import (
     READERS,
     WEEK_ASSIGNMENTS_BY_ID,
     WEEK_DATE_IN_DOUBT,
+    WEEK_DATE_IN_DOUBT_CLAIMS,
     WEEK_DONE,
     WEEK_DUE_BEFORE_TODAY,
     WEEK_DUE_LATER,
@@ -56,6 +57,7 @@ from tests.support import (
     reads_as_parent,
     reported,
     section_of,
+    sources_behind,
     spoil,
     status_of,
     store_of,
@@ -339,15 +341,24 @@ def test_a_card_leaves_the_claims_the_instructions_and_the_notes_to_the_details(
     reader: str, tmp_path: pathlib.Path
 ) -> None:
     """A card on the week lists no source's claim, quotes no instruction or note, and
-    does not say who entered it, inside its fold or outside it."""
+    does not say who entered it, inside its fold or outside it. The card whose sources
+    disagree keeps its recorded date and Check this date at a glance, and every claim a
+    source made is read where the card's own link leads, on the details."""
     with reading(reader, tmp_path) as client:
         ordinary_week(client)
         page = main_of(page_of(client))
+        doubted = card_of(page, WEEK_DATE_IN_DOUBT)
+        evidence = words(sources_behind(client, doubted))
 
-    doubted = card_of(page, WEEK_DATE_IN_DOUBT)
     assert "What the sources say" not in doubted
     assert "Not read as a date" not in doubted
-    assert "2026-08-20" not in words(doubted)
+    on_the_card = words(doubted)
+    for _channel, claim in WEEK_DATE_IN_DOUBT_CLAIMS:
+        assert claim not in on_the_card, claim
+        assert claim in evidence, claim
+    in_order(
+        words(at_a_glance(doubted, reader)), "Recorded date Friday, August 21", "Check this date."
+    )
     assert "What they gave" not in card_of(page, WEEK_PARENT_SAYS_ANOTHER_DATE)
     assert WEEK_INSTRUCTION not in card_of(page, WEEK_DUE_TOMORROW)
     entered = card_of(page, WEEK_DUE_LATER)
