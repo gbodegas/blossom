@@ -447,7 +447,8 @@
     again at this heading, which names no card, so the week it shows is grouped by
     the updates and the line is gone. The line says her update is saved while
     every card held has one standing, and her change once an Undo leaves a card
-    held with none.
+    held with none. A card whose updates can't be read is not held: it is drawn in
+    the open part of its section with its warning, and the line says nothing of it.
   #}
   {% if held is defined and (held.week or held.later) %}
     <p class="note stays-here">{% if parent %}Her{% else %}Your{% endif %} {% if held.updated %}update{% else %}change{% endif %} is saved. This stays here so you don't lose your place. <a href="{{ refresh_list }}" aria-describedby="refresh-list-means">Refresh list</a> <span id="refresh-list-means">Group homework by its latest update.</span></p>

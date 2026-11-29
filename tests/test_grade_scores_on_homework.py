@@ -125,6 +125,7 @@ from tests.support import (
     FIXTURES,
     HER_PAGE,
     PAGE_HEADERS,
+    UPDATE_FOLD,
     ZONE,
     Statements,
     accepting,
@@ -322,7 +323,7 @@ def above_details(row: str, title: str) -> list[str]:
 def above_a_cards_actions(card: str, title: str) -> list[str]:
     """The name of each score link in a card that sits in a paragraph of its own above the
     card's Update fold, which the card's Details link follows."""
-    update = card.index('<details class="card-update"')
+    update = card.index(UPDATE_FOLD)
     details = card.index(f'aria-label="Details: {title}, {BIOLOGY}">Details</a>')
     assert update < details
     return [html.unescape(found.group(3)) for found in SCORE.finditer(card[:update])]

@@ -50,12 +50,14 @@ from blossom.stores.drafts import StoreBusy, WriterBusy
 from blossom.stores.project_state import Assignment, AssignmentKind, UnreadableClaim
 from tests.support import (
     SAME_ORIGIN,
+    SCHOOL_REPORTS_MISSING,
     HangWatch,
     HeldByAnother,
     LockHeldByAnother,
     every_row,
     fixture_settings,
     given_the_focus,
+    in_the_open,
     main_of,
     outside_earlier_work,
     refusing,
@@ -119,15 +121,6 @@ def state_of(client: TestClient) -> ApplicationState:
 def article_for(page: str, title: str) -> str:
     """The card on a page that names ``title``, from the title to the card's end."""
     return page.split(title, 1)[1].split("</article>", 1)[0]
-
-
-SCHOOL_REPORTS_MISSING = '<span class="pill">The school reports this missing</span>'
-"""A school channel's report that the work is missing, as a card of her week says it."""
-
-
-def in_the_open(card: str) -> str:
-    """A card of her week up to its Update fold: what it shows with every fold closed."""
-    return card[: card.index('<details class="card-update"')]
 
 
 def linked_from(client: TestClient, week: str, label: str, title: str) -> str:

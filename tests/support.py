@@ -1087,6 +1087,24 @@ def card_for(page: str, assignment_id: str) -> str:
     return page[start:] if following < 0 else page[start:following]
 
 
+UPDATE_FOLD: Final = '<details class="card-update"'
+"""How a card's Update fold starts, as her week's page writes it."""
+
+
+def in_the_open(card: str) -> str:
+    """A card of her week up to its Update fold: what it shows with every fold closed."""
+    return card[: card.index(UPDATE_FOLD)]
+
+
+SCHOOL_PILL: Final = '<span class="pill">The school reports this'
+"""How a card's pill for a school channel's report starts, whatever it reports."""
+SCHOOL_SAYS: Final = SCHOOL_PILL + " {}</span>"
+"""What a school channel reports, as a card of her week says it, with a place for the
+status."""
+SCHOOL_REPORTS_MISSING: Final = SCHOOL_SAYS.format("missing")
+"""A school channel's report that the work is missing, as a card of her week says it."""
+
+
 def hidden(html: str, name: str) -> str:
     """The value of the hidden field ``name`` in a piece of a page."""
     match = re.search(rf'name="{name}" value="([^"]*)"', html)
@@ -5493,6 +5511,17 @@ with no warning, beside the quiet line about a family date that differs or is th
 one, or about a value that could not be read as a date."""
 
 
+DETAILS_LINK: Final = re.compile(
+    r'<a class="assignment-link" href="([^"]+)" aria-label="Details: [^"]*">Details</a>'
+)
+"""A card's link to its assignment's details."""
+
+
+def evidence_of(details: str) -> str:
+    """The details' section of what is on record, where each source's claim is listed."""
+    return element_from(details, details.index('<section class="evidence" id="evidence"'))
+
+
 def sources_address(card: str) -> str:
     """Where the card's one link to what the sources say goes, as a browser reads it."""
     found: list[str] = SOURCES_LINK.findall(card)
@@ -5505,8 +5534,7 @@ def evidence_on_details(client: TestClient, address: str) -> str:
     this client is signed in as."""
     answer = client.get(address, headers=PAGE_HEADERS)
     assert answer.status_code == 200, answer.text[:300]
-    details = main_of(answer.text)
-    return element_from(details, details.index('<section class="evidence" id="evidence"'))
+    return evidence_of(main_of(answer.text))
 
 
 def sources_behind(client: TestClient, card: str) -> str:

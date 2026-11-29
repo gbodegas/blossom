@@ -2447,8 +2447,10 @@ class InPlace:
 
     Each is a card's key (``place_key``) and whether it is shown with the work reported done. A
     card saved Done stays among the active cards, and one changed or undone from Done stays
-    in Reported done, until her next visit groups the week by its updates again. Only the
-    page uses it; what is saved and what a plan reads never do.
+    in Reported done, until her next visit groups the week by its updates again. A card
+    whose updates can't be read is the exception: wherever it is kept here, the page draws
+    it in the open part of its section (``shown_with_finished``). Only the page uses it;
+    what is saved and what a plan reads never do.
     """
 
     cards: tuple[tuple[str, bool], ...] = ()
@@ -3010,11 +3012,7 @@ def student_page(
     }
     listed = [*view.assignments, *view.assigned_this_week, *([view.apart] if view.apart else [])]
     kept = InPlace() if in_place is None else in_place
-    shown_done = {
-        item.assignment_id
-        for item in listed
-        if kept.shown_done(item.assignment_id, item.update_status == "done")
-    }
+    shown_done = shown_with_finished(listed, kept)
     for item in listed:
         card = said_after_undo(card, item)
     held_week = held_from_its_group(view.assignments, shown_done)
@@ -3427,13 +3425,34 @@ def said_after_undo(card: CardState | None, assignment: StudentAssignmentView) -
     return replace(card, said=what_undo_restored(assignment, card.undo_event))
 
 
+def shown_with_finished(cards: Iterable[StudentAssignmentView], kept: InPlace) -> set[str]:
+    """The cards drawn with the finished work: each where the visit keeps it, or by its
+    update when the visit keeps it nowhere. A card whose updates can't be read, whichever
+    part of the record fails and whatever status it carries, is never among them, however
+    the visit keeps it: it is drawn once, in the open part of its own section, where its
+    warning shows with every fold closed, as a visit that keeps nothing draws it. Every
+    section, a parent's deadline groups, each fold's cards and the count of cards kept in
+    place are worked out from this one set."""
+    return {
+        card.assignment_id
+        for card in cards
+        if not card.updates_unavailable
+        and kept.shown_done(card.assignment_id, card.update_status == DONE)
+    }
+
+
 def held_from_its_group(
     cards: Sequence[StudentAssignmentView], shown_done: set[str]
 ) -> list[StudentAssignmentView]:
     """The cards shown away from the group their saved update puts them in: Done among the
-    active cards, or anything else in the fold of finished homework."""
+    active cards, or anything else in the fold of finished homework. A card whose updates
+    can't be read has no saved update to be shown away from, so it is never one of them,
+    whatever status it carries."""
     return [
-        card for card in cards if (card.assignment_id in shown_done) != (card.update_status == DONE)
+        card
+        for card in cards
+        if not card.updates_unavailable
+        and (card.assignment_id in shown_done) != (card.update_status == DONE)
     ]
 
 
@@ -3462,7 +3481,8 @@ class WeekSection:
     drawn. An assignment whose updates can't be read is never counted as Done, whatever
     its stored status says. ``active`` is the cards drawn in the open and ``finished`` the
     cards drawn in the section's fold of finished work, each in the order the week holds
-    them. ``groups`` is the active cards by deadline for a parent, and empty for every
+    them; a card whose updates can't be read is among the active cards, however the visit
+    keeps it. ``groups`` is the active cards by deadline for a parent, and empty for every
     other reader. ``finished_open`` says the fold holds a card the response is about, so
     it is drawn open.
     """

@@ -91,6 +91,8 @@ from tests.support import (
     PAGE_HEADERS,
     PLAN_DATE,
     SAME_ORIGIN,
+    SCHOOL_PILL,
+    SCHOOL_SAYS,
     THEIRS,
     UNDONE_DONE_AGAIN,
     UNDONE_STILL_DONE,
@@ -119,6 +121,7 @@ from tests.support import (
     her_plan_body,
     hidden,
     human_text,
+    in_the_open,
     landing_in,
     lands_on,
     main_of,
@@ -158,16 +161,6 @@ assignment's details, and the course; never the id."""
 
 
 FOLD: Final = '<details class="steps reported-done"'
-SCHOOL_SAYS: Final = '<span class="pill">The school reports this {}</span>'
-"""What a school channel reports now, as a card of her week says it, ahead of the channel
-and the day."""
-UPDATE_FOLD: Final = '<details class="card-update"'
-
-
-def in_the_open(card: str) -> str:
-    """A card of her week up to its Update fold: what it shows with every fold closed."""
-    return card[: card.index(UPDATE_FOLD)]
-
 
 UNDO_ESSAY: Final = f"/student/actions/assignments/{ESSAY}/undo-report"
 CHANGE_ESSAY: Final = f"/student/due-this-week#update-choice-{ESSAY}"
@@ -2768,7 +2761,7 @@ def test_both_pages_show_what_each_school_channel_says_now_with_its_day(
         status, _, source = fact.partition(". ")
         assert f"{SCHOOL_SAYS.format(status)} {source}" in banners
         assert f"school reports it {fact}" in words(section)
-    assert banners.count('<span class="pill">The school reports this') == len(shown)
+    assert banners.count(SCHOOL_PILL) == len(shown)
     assert ("has a school report to check" in hers) is checks
     assert ("<h2>Worth checking together</h2>" in section) is checks
 

@@ -37,9 +37,10 @@ from blossom.reconciliation import (
 )
 from blossom.stores.project_state import DUE_THIS_WEEK_SPAN
 from tests.support import (
+    DETAILS_LINK,
     SAME_ORIGIN,
     SOURCES_LINK,
-    element_from,
+    evidence_of,
     fixture_settings,
     main_of,
     record,
@@ -50,10 +51,6 @@ from tests.support import (
 
 PINNED_TODAY = "2026-08-19"
 HER_WEEK = "/student/due-this-week"
-DETAILS_LINK = re.compile(
-    r'<a class="assignment-link" href="([^"]+)" aria-label="Details: [^"]*">Details</a>'
-)
-"""A card's link to its assignment's details."""
 CHECK_THIS_DATE = "<strong>Check this date.</strong>"
 ANOTHER_DATE = re.compile(r"\b(?:has|have) (?:a different one|one)\.")
 """How a card's quiet line ends when a source gives a date the record does not."""
@@ -110,11 +107,6 @@ def details_behind(client: TestClient, card: str) -> str:
     answer = client.get(address)
     assert answer.status_code == 200
     return main_of(answer.text)
-
-
-def evidence_of(details: str) -> str:
-    """The details' section of what is on record, where each source's claim is listed."""
-    return element_from(details, details.index('<section class="evidence" id="evidence"'))
 
 
 LAB = {

@@ -40,6 +40,7 @@ from blossom.views import school_words
 from tests.support import (
     ARRIVAL_CUE,
     DETAILS,
+    DETAILS_LINK,
     ESSAY,
     ESSAY_ID,
     ESSAY_TITLE,
@@ -802,10 +803,6 @@ def test_the_instructions_are_said_whole_with_where_each_came_from(
         assert str(escape(said)) not in card, said
 
 
-DETAILS_LINK = re.compile(
-    r'<a class="assignment-link" href="([^"]+)" aria-label="Details: [^"]*">Details</a>'
-)
-"""A card's link to its assignment's details."""
 EARLIER_FOLD = re.compile(
     r'<details class="earlier-instructions">\s*'
     r"<summary>Earlier instructions from the school</summary>"

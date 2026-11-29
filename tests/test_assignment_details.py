@@ -64,7 +64,7 @@ from tests.support import (
     Answer,
     browser,
     card_of,
-    element_from,
+    evidence_of,
     form_fields,
     hidden,
     landing_in,
@@ -838,11 +838,6 @@ def details_of(client: TestClient, assignment_id: str) -> str:
     answer = client.get(f"/student/assignments/{assignment_id}", headers=PAGE_HEADERS)
     assert answer.status_code == 200, answer.text[:300]
     return main_of(answer.text)
-
-
-def evidence_of(details: str) -> str:
-    start = details.index('<section class="evidence" id="evidence"')
-    return element_from(details, start)
 
 
 @pytest.mark.parametrize("reader", ["her", "a parent"])

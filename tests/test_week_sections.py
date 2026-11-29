@@ -27,7 +27,12 @@ from fastapi.testclient import TestClient
 
 from blossom.reconciliation import SourceChannel, SourceConfidence
 from blossom.routes.navigation import assignment_anchor, details_href, title_anchor
-from blossom.routes.student import week_section
+from blossom.routes.student import (
+    InPlace,
+    held_from_its_group,
+    shown_with_finished,
+    week_section,
+)
 from blossom.views import StudentAssignmentView
 from tests.support import (
     ASSIGNED,
@@ -41,12 +46,14 @@ from tests.support import (
     FUTURE_WEEK_LATER,
     FUTURE_WEEK_LATER_DONE,
     HEADING,
+    HER_PAGE,
     LATER_WEEK,
     LIST_HEADING,
     MADE_UP_WEEKS,
     NOTHING_TO_PLAN,
     NOW,
     ORDINARY_WEEK_ASSIGNMENTS,
+    PAGE_HEADERS,
     PAST_WEEK,
     PAST_WEEK_DONE,
     PAST_WEEK_DUE,
@@ -73,15 +80,19 @@ from tests.support import (
     WEEK_PLAIN,
     WEEK_TURNED_IN_NO_UPDATE,
     WEEK_UNREAD_CLAIM,
+    Answer,
     a_sunday,
     after,
     all_finished_week,
+    card_for,
     card_of,
     element_from,
     empty_week,
     evidence_on_details,
     finished_of,
+    form_fields,
     is_open,
+    lands_on,
     main_of,
     ordinary_week,
     other_weeks,
@@ -692,6 +703,42 @@ def test_a_card_that_says_its_updates_are_unavailable_is_never_counted_as_done()
     assert readable.all_done
 
 
+def test_a_card_that_says_its_updates_are_unavailable_is_never_shown_finished_or_held() -> None:
+    """A card that says its updates can't be read is left out of the cards shown with the
+    finished work whether it carries a Done status or none and whether the visit keeps it
+    there or nowhere, and is not counted as a card kept in place: a section draws it in
+    the open and, for a parent, in a deadline group. Readable cards keep their places: one
+    changed from Done stays with the finished work, and one saved Done stays in the open."""
+    cards = [
+        a_card("kept-status", "done", unavailable=True),
+        a_card("no-status", None, unavailable=True),
+        a_card("changed", "not_yet"),
+        a_card("done", "done"),
+        a_card("saved", "done"),
+    ]
+    kept = (
+        InPlace()
+        .keeping("kept-status", True)
+        .keeping("no-status", True)
+        .keeping("changed", True)
+        .keeping("saved", False)
+    )
+
+    assert shown_with_finished(cards, InPlace()) == {"done", "saved"}
+    shown = shown_with_finished(cards, kept)
+    assert shown == {"changed", "done"}
+    assert [card.assignment_id for card in held_from_its_group(cards, shown)] == [
+        "changed",
+        "saved",
+    ]
+    section = week_section(cards, shown, set(), date(2026, 8, 19), rest="Later this week")
+    in_the_open = ["kept-status", "no-status", "saved"]
+    assert [card.assignment_id for card in section.active] == in_the_open
+    assert [card.assignment_id for card in section.finished] == ["changed", "done"]
+    (group,) = section.groups
+    assert [card.assignment_id for card in group.cards] == in_the_open
+
+
 def counts_as_written(page: str) -> tuple[str, str]:
     """The count lines of the current week's two sections, each as the page wrote it."""
     (week,) = COUNT_LINE.findall(section_of(page, "Due this week"))
@@ -822,6 +869,199 @@ def test_a_finished_group_whose_section_holds_a_card_in_place_names_recent_updat
     assert re.search(r"\(\d+\)", summary) is None, summary
     ((_, other, _),) = finished_of(section_of(page, other_heading))
     assert other.startswith(f"{other_fold} {FOLD_STATE}"), other
+
+
+# ------------------------------------------- a held card whose updates can't be read
+
+STAYS_HERE: Final = re.compile(r'<p class="note stays-here">(.*?)</p>', re.S)
+UPDATE_STAYS: Final = "Your update is saved. This stays here so you don't lose your place."
+RECENT_UPDATES: Final = ", and recent updates"
+
+# the finished card a visit holds in its section's fold: (the card, its section)
+HELD_FINISHED: Final[dict[str, tuple[str, str]]] = {
+    "held due this week": (WEEK_DONE, "Due this week"),
+    "held due later": (WEEK_DUE_LATER_DONE, "Assigned this week, due later"),
+}
+# the card saved Done after it: (the card, its section)
+SAVED_NEXT: Final[dict[str, tuple[str, str]]] = {
+    "then a save due this week": (WEEK_PLAIN, "Due this week"),
+    "then a save due later": (WEEK_DUE_LATER, "Assigned this week, due later"),
+}
+
+
+def pressed(client: TestClient, page: str, name: str, status: str) -> Answer:
+    """Her update saved from a card as this page offers it, so the save carries what the
+    page keeps in place: the card's own form when it shows one, and otherwise Change first,
+    then the form Change opens."""
+    report = f"/student/actions/assignments/{name}/report"
+    card = card_for(page, name)
+    if f'action="{report}"' not in card:
+        change = client.get(
+            HER_PAGE,
+            params=form_fields(card, f"{HER_PAGE}#update-choice-{name}"),
+            headers=PAGE_HEADERS,
+        )
+        card = card_for(after(client, change).text, name)
+    return save(client, card, status, assignment_id=name)
+
+
+def folds_around(page: str, name: str) -> int:
+    """How many folds a card sits inside, counted from the fold tags opened and closed on
+    the page before the card starts."""
+    found = re.search(rf'<\w+\b[^>]*\sid="{re.escape(assignment_anchor(name))}"', page)
+    assert found is not None, name
+    before = page[: found.start()]
+    return len(re.findall(r"<details\b", before)) - before.count("</details>")
+
+
+def drawn_in_the_open(page: str, name: str, heading: str, whose: str) -> str:
+    """A card whose updates can't be read, drawn as a fresh visit draws it: once on the
+    page, in the open part of its own section and in no fold at all, saying in the
+    reader's words that its updates can't be read with every fold closed. Its section's
+    count line counts it among the unavailable. Hands back the section."""
+    assert CARD_ID.findall(page).count(name) == 1
+    section = section_of(page, heading)
+    assert name in CARD_ID.findall(unfinished_of(section))
+    assert all(name not in cards for _, _, cards in finished_of(section))
+    assert folds_around(page, name) == 0
+    assert f"{whose} {CANT_BE_READ}" in status_said(card_of(section, name))
+    unread, done = cards_read(section)
+    assert name in unread
+    count = count_or_none(page, heading)
+    assert count == line_for(len(CARD_ID.findall(section)), len(unread), len(done))
+    assert "Updates unavailable" in count
+    return section
+
+
+@pytest.mark.parametrize("reader", ["her", "sign-in off"])
+@pytest.mark.parametrize("way", list(UNREADABLE_WAYS))
+@pytest.mark.parametrize("second", list(SAVED_NEXT))
+@pytest.mark.parametrize("held", list(HELD_FINISHED))
+def test_a_held_card_whose_updates_become_unreadable_is_in_the_open_after_the_next_save(
+    held: str, second: str, way: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """She changes a finished card to Not yet, so the visit holds it in its fold, and its
+    update record then can't be read. A save on another card, in the same section or the
+    other one, succeeds and lands on that card's own result, which can take the focus. The
+    page that answers draws the unreadable card once, in the open part of its section and
+    in no fold, with its warning; the count line says its updates are unavailable; a fold
+    of finished work gives the number of cards inside it unless its section holds the card
+    just saved; and the line above the homework speaks of the saved card alone."""
+    first, heading = HELD_FINISHED[held]
+    other, other_heading = SAVED_NEXT[second]
+    column, value = UNREADABLE_WAYS[way]
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        landed = after(client, pressed(client, page_of(client), first, "not_yet"))
+        assert first in [
+            name
+            for _, _, cards in finished_of(section_of(main_of(landed.text), heading))
+            for name in cards
+        ]
+        spoil(store_of(client), "student_reports", column, value, first)
+        answer = pressed(client, landed.text, other, "done")
+        assert answer.status_code == 303, answer.text[:300]
+        location = answer.headers["location"]
+        shown = client.get(location, headers=PAGE_HEADERS)
+
+    assert shown.status_code == 200, shown.text[:300]
+    page = main_of(shown.text)
+    drawn_in_the_open(page, first, heading, "Your")
+
+    for name in (heading, other_heading):
+        for opened, summary, cards in finished_of(section_of(page, name)):
+            assert not opened
+            assert cards
+            number = NUMBER_SHOWN.search(summary)
+            if name == other_heading:
+                assert RECENT_UPDATES in summary
+                assert number is None, summary
+            else:
+                assert number is not None, summary
+                assert int(number.group(1)) == len(cards)
+
+    target = lands_on(shown.text, location)
+    saved = card_of(page, other)
+    assert f'id="update-result-{other}"' in target, target
+    assert "tabindex=" in target
+    assert target in saved
+    assert "Your update is saved." in words(element_from(saved, saved.index(target)))
+    assert "Your update: Done" in status_said(saved)
+    assert other in CARD_ID.findall(unfinished_of(section_of(page, other_heading)))
+    assert folds_around(page, other) == 0
+    (line,) = STAYS_HERE.findall(page)
+    assert words(line).startswith(UPDATE_STAYS), words(line)
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("way", list(UNREADABLE_WAYS))
+@pytest.mark.parametrize("held", list(HELD_FINISHED))
+def test_an_address_that_holds_a_card_whose_updates_cannot_be_read_draws_it_in_the_open(
+    held: str, way: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """An address that keeps a card with the finished work, opened by any reader while the
+    card's updates can't be read, draws the card once, in the open part of its section,
+    with its warning. A parent finds it under one deadline group whose number counts it.
+    With no other card held, no line says a card stays where it was."""
+    first, heading = HELD_FINISHED[held]
+    column, value = UNREADABLE_WAYS[way]
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        spoil(store_of(client), "student_reports", column, value, first)
+        kept = InPlace().keeping(first, True)
+        moved = client.get(HER_PAGE, params={"in_place": kept.said()}, headers=PAGE_HEADERS)
+        shown = after(client, moved)
+
+    assert shown.status_code == 200, shown.text[:300]
+    page = main_of(shown.text)
+    whose = "Her" if reads_as_parent(reader) else "Your"
+    section = drawn_in_the_open(page, first, heading, whose)
+    for _, summary, cards in finished_of(section):
+        number = NUMBER_SHOWN.search(summary)
+        assert number is not None, summary
+        assert int(number.group(1)) == len(cards)
+    if reads_as_parent(reader):
+        under = [(group, cards) for group, cards in groups_of(section) if first in cards]
+        ((group, cards),) = under
+        assert group.startswith(GROUP_NAMES), group
+        number = NUMBER_SHOWN.search(group)
+        assert number is not None, group
+        assert int(number.group(1)) == len(cards)
+    assert STAYS_HERE.findall(page) == []
+    assert "This stays here" not in words(page)
+
+
+@pytest.mark.parametrize("reader", ["her", "sign-in off"])
+@pytest.mark.parametrize("second", list(SAVED_NEXT))
+@pytest.mark.parametrize("held", list(HELD_FINISHED))
+def test_a_readable_card_changed_from_done_stays_in_its_fold_through_the_next_save(
+    held: str, second: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """A finished card she changes to Not yet, with its updates readable, stays in its
+    section's fold of finished work through a save on another card, in the same section or
+    the other one: once on the page, inside that fold, which names recent updates and
+    gives no number, while the line above the homework says her update is saved."""
+    first, heading = HELD_FINISHED[held]
+    other, other_heading = SAVED_NEXT[second]
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        landed = after(client, pressed(client, page_of(client), first, "not_yet"))
+        shown = after(client, pressed(client, landed.text, other, "done"))
+
+    assert shown.status_code == 200, shown.text[:300]
+    page = main_of(shown.text)
+    assert CARD_ID.findall(page).count(first) == 1
+    section = section_of(page, heading)
+    assert first not in CARD_ID.findall(unfinished_of(section))
+    ((_, summary, cards),) = finished_of(section)
+    assert first in cards
+    assert RECENT_UPDATES in summary
+    assert NUMBER_SHOWN.search(summary) is None, summary
+    assert folds_around(page, first) == 1
+    assert "Your update: Not yet" in status_said(card_of(section, first))
+    assert other in CARD_ID.findall(unfinished_of(section_of(page, other_heading)))
+    (line,) = STAYS_HERE.findall(page)
+    assert words(line).startswith(UPDATE_STAYS), words(line)
 
 
 # ------------------------------------------------------------------ a parent's deadline groups
