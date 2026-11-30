@@ -2856,12 +2856,19 @@ def test_a_class_card_sizes_the_percentage_over_the_letter_over_the_subject(
 ) -> None:
     """By the stylesheet's cascade, for each reader's cards at each width: the subject is larger
     than a group heading with no rule of its own, the letter larger than the subject and the
-    percentage larger than the letter; the label and the report line are smaller than 1rem,
-    the size of body text; the percentage and the letter are bold. Each size is a number of
-    rem set on the element itself."""
+    percentage larger than the letter; the label and the words before a report's day are
+    smaller than 1rem, the size of body text, and the day is that size and semi-bold, so the
+    day stands out from its label; the percentage and the letter are bold. Each size is a
+    number of rem set on the element itself."""
     css = STYLESHEET.read_text(encoding="utf-8")
     sizes, weights = declared(css, "font-size"), declared(css, "font-weight")
-    sized = ("grade-value", "grade-letter", "grade-label", "report-added")
+    sized = (
+        "grade-value",
+        "grade-letter",
+        "grade-label",
+        "report-added-label",
+        "report-added-date",
+    )
 
     assert any(f"font-size: {GROUP_HEADING_REM}rem" in inside for inside in rules_named("h3"))
     for reader, read in grades_read.items():
@@ -2877,7 +2884,9 @@ def test_a_class_card_sizes_the_percentage_over_the_letter_over_the_subject(
                 size = {name: in_rem(settled(sizes, parts[name][0], view)) for name in sized}
                 assert size["grade-value"] > size["grade-letter"] > heading, where
                 assert size["grade-label"] < 1, where
-                assert size["report-added"] < 1, where
+                assert size["report-added-label"] < 1, where
+                assert size["report-added-date"] == 1, where
+                assert settled(weights, parts["report-added-date"][0], view) == "600", where
                 for name in ("grade-value", "grade-letter"):
                     assert settled(weights, parts[name][0], view) in ("700", "bold"), where
 

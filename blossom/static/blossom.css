@@ -2185,14 +2185,16 @@ pre.example {
    subject is one step larger than a group heading. The grade line is a row that wraps: the
    percent and the letter are drawn first, large and bold in the display font, with a small
    quiet dot between them, and the label, first in the page's text, is drawn under them across
-   the whole width. The words for a part the school did not report stay ordinary text. The
-   report line is small: the words before each day are quiet, the day is in the text color,
-   and each of its parts moves to the next line whole. A value, a phrase or a part breaks
-   inside itself only where a whole line can't hold it. The lines sit closer together than
-   paragraphs do. */
+   the whole width. The words for a part the school did not report stay ordinary text. On the
+   report line the words before each day are small, quiet capitals and the day is the size
+   of body text, semi-bold, in the strong text color, so the day stands out; each of its parts
+   moves to the next line whole. A value, a phrase or a part breaks inside itself only where
+   a whole line can't hold it. The subject's lines and the card's lines sit closer together
+   than headings and paragraphs do. */
 .grade-subject {
   margin: 0 0 0.35rem;
   font-size: 1.3rem;
+  line-height: 1.25;
 }
 
 .grade-line {
@@ -2242,18 +2244,24 @@ pre.example {
 .report-added {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
   gap: 0 0.35rem;
   margin: 0.25rem 0;
-  font-size: 0.9rem;
   overflow-wrap: anywhere;
 }
 
 .report-added-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
   color: var(--text-soft);
 }
 
 .report-added-date {
-  color: var(--text);
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-strong);
 }
 
 /* The screenshot review's screenshots, a list without markers, as the app's other lists. */
