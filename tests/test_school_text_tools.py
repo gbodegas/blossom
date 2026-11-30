@@ -217,6 +217,8 @@ SENTENCES = (
     '"There is no text to copy."',
     '"The browser did not allow copying, so nothing was copied. The text is selected: press "',
     '"and hold it and choose Copy, or on a keyboard press Ctrl and C, or Command and C."',
+    '"The browser did not allow copying. To copy by hand, return to the School text box, "',
+    '"select the text you want, and choose Copy."',
     '"Pasted "',
     '"The clipboard holds no text, so nothing was pasted."',
     '"That text is too long for the box, which holds "',
@@ -280,6 +282,24 @@ turn and the box's text; the question an answer asks before it acts, both still 
 press starting a turn and clearing the line before it does anything; and a change to the
 text, a leaving of the page and a page brought back from the browser's cache each starting a
 turn, ending the offer and clearing the line."""
+OFFER_ENDS = (
+    '        box.setRangeText(given, start, end, "end");\n        forget();\n',
+    "      box.setSelectionRange(kept.start, kept.end, kept.direction);\n      forget();\n",
+)
+"""The two calls that end the offer outside the one function for a change to the text and a
+leaving, each where it belongs: right after a paste went in, and in Put it back once the text
+and its selection are returned."""
+MOVED = (
+    "    function movedFrom(had) {\n"
+    "      var has = document.activeElement;\n"
+    "      return Boolean(has) && has !== had && has !== box && has !== document.body;\n"
+    "    }\n"
+)
+"""The one place that says whether the reader moved the focus to something else on the page
+since a press: something has the focus, it is not what had it at the press, and it is neither
+the box nor the page itself."""
+MOVED_ASKED = "        var moved = movedFrom(had);\n"
+"""An answer asks it as it arrives, before it touches the focus."""
 DIRECTION = (
     "direction: box.selectionDirection",
     "      box.setSelectionRange(kept.start, kept.end, kept.direction);\n",
@@ -467,9 +487,11 @@ def test_the_script_keeps_one_turn_for_the_line_and_for_what_a_press_waits_for()
     ask whether it is still theirs: a copy done, a copy sent on to the copy command, a paste
     handed over and a paste refused. The offer ends in three places only (that one function,
     a paste that went in and Put it back), so a press of Select all, Copy or Erase leaves it
-    standing: the function that ends it is called three times, and the two lines that end it,
-    the kept text dropped and the offer hidden, are in the script nowhere else. A selection
-    is put back with its direction."""
+    standing: the function that ends it is called three times, each call held where it
+    belongs (in that one function, right after a paste went in, and in Put it back), so a
+    call moved into another tool fails here; and the two lines that end it, the kept text
+    dropped and the offer hidden, are in the script nowhere else. A selection is put back
+    with its direction."""
     script = SCRIPT.read_text(encoding="utf-8")
 
     for lines in TURN:
@@ -478,6 +500,8 @@ def test_the_script_keeps_one_turn_for_the_line_and_for_what_a_press_waits_for()
     assert script.count("var mine = taken();") == 2
     assert script.count("current(mine)") == 5
     assert script.count("forget();") == 3
+    for lines in OFFER_ENDS:
+        assert script.count(lines) == 1, lines
     assert script.count("      erased = null;\n      offer.hidden = true;\n") == 1
     assert script.count("erased = null;") == 2
     assert script.count("    var erased = null;\n") == 1
@@ -485,3 +509,21 @@ def test_the_script_keeps_one_turn_for_the_line_and_for_what_a_press_waits_for()
     for line in DIRECTION:
         assert script.count(line) == 1, line
     assert script.count('box.setRangeText(given, start, end, "end");') == 1
+
+
+def test_the_script_asks_in_one_place_whether_the_reader_moved_the_focus() -> None:
+    """One function says whether the reader moved the focus to something else on the page
+    since a press, and two answers ask it as they arrive: a paste handed over, which takes
+    the focus to the box only when the reader did not move, and a copy sent on to the copy
+    command, which gives the focus back, and says how to copy by hand from where the reader
+    is, when the command refuses and the reader moved. For that command the box takes the
+    focus without the page scrolling to it when the reader moved."""
+    script = SCRIPT.read_text(encoding="utf-8")
+
+    assert script.count(MOVED) == 1
+    assert script.count("        box.focus({preventScroll: moved});\n") == 1
+    assert script.count("movedFrom(") == 3
+    assert script.count(MOVED_ASKED) == 2
+    assert script.count("        if (!moved) {\n          box.focus();\n        }\n") == 1
+    assert script.count("        if (done || moved) {\n") == 1
+    assert script.count("        if (moved) {\n          say(\n") == 1

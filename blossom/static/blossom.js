@@ -584,7 +584,8 @@
      all of the text when no part is selected, and leaves the text, the selection and the
      focus as they were: it asks the browser's clipboard first, then the browser's own copy
      command, and when neither copies it says so and leaves the text selected for a copy by
-     hand. Paste puts the clipboard's text at the caret of the press or in place of what was
+     hand, or, when the reader moved the focus elsewhere meanwhile, leaves the focus and the
+     selection where the reader is and says how to copy by hand from there. Paste puts the clipboard's text at the caret of the press or in place of what was
      selected at the press, a Windows line end as one line break, and nothing when the result
      would pass the box's limit. Erase keeps the text and its selection until the reader
      changes the text or leaves the page, and Put it back returns both. */
@@ -634,6 +635,13 @@
       return mine.turn === turn && mine.text === box.value;
     }
 
+    /* Whether the reader moved the focus to something else on the page since a press that
+       found it on `had`. A focus on nothing, or in the box, counts as not moved. */
+    function movedFrom(had) {
+      var has = document.activeElement;
+      return Boolean(has) && has !== had && has !== box && has !== document.body;
+    }
+
     function selectAll() {
       if (!box.value) {
         say("There is no text to select.");
@@ -651,6 +659,7 @@
       /* A part is a selection that is neither empty nor all of the text. */
       var part = start !== end && end - start < mine.text.length;
       var text = part ? mine.text.slice(start, end) : mine.text;
+      var had = document.activeElement;
       if (!text) {
         say("There is no text to copy.");
         return;
@@ -666,32 +675,47 @@
          so it selects what the press meant to copy. After a copy the selection with its
          direction, the box's scroll and the focus go back to where they were just before:
          the focus stays in the box when the box had it, goes back to what had it otherwise,
-         and is left nowhere when nothing had it. */
+         and is left nowhere when nothing had it. When the command refuses, the text stays
+         selected in the box for a copy by hand, unless the reader moved the focus to
+         something else on the page while the browser was asked: then everything goes back
+         as after a copy, so the focus and the selection stay where the reader is, and the
+         line says how to copy by hand from there. For a reader who moved, the box takes the
+         focus for the command without the page scrolling to it. */
       function byCommand() {
         var done = false;
-        var had = document.activeElement;
+        var now = document.activeElement;
+        var moved = movedFrom(had);
         var was = [box.selectionStart, box.selectionEnd, box.selectionDirection];
         var top = box.scrollTop;
         if (!current(mine)) {
           return;
         }
-        box.focus();
+        box.focus({preventScroll: moved});
         box.setSelectionRange(part ? start : 0, part ? end : text.length);
         try {
           done = document.execCommand("copy");
         } catch (error) {
           done = false;
         }
-        if (done) {
+        if (done || moved) {
           box.setSelectionRange(was[0], was[1], was[2]);
           box.scrollTop = top;
-          if (had !== box) {
+          if (now !== box) {
             box.blur();
-            if (had) {
-              had.focus({preventScroll: true});
+            if (now) {
+              now.focus({preventScroll: true});
             }
           }
+        }
+        if (done) {
           copied();
+          return;
+        }
+        if (moved) {
+          say(
+            "The browser did not allow copying. To copy by hand, return to the School text box, " +
+              "select the text you want, and choose Copy."
+          );
           return;
         }
         say(
@@ -710,7 +734,7 @@
     /* The text goes in where the selection or the caret was at the press, and the box's limit
        is counted against that range. The focus goes to the box, the caret after what went in,
        unless the reader moved the focus to something else on the page while the browser was
-       asked: then it stays there. A focus that is on nothing counts as not moved. */
+       asked: then it stays there. */
     function pasteIn() {
       var mine = taken();
       var start = box.selectionStart;
@@ -718,7 +742,7 @@
       var had = document.activeElement;
       board.readText().then(function (text) {
         var given = text.replace(/\r\n?/g, "\n");
-        var has = document.activeElement;
+        var moved = movedFrom(had);
         if (!current(mine)) {
           return;
         }
@@ -733,7 +757,7 @@
           );
           return;
         }
-        if (has === had || !has || has === document.body) {
+        if (!moved) {
           box.focus();
         }
         box.setRangeText(given, start, end, "end");
