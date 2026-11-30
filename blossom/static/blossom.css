@@ -2181,6 +2181,104 @@ pre.example {
   }
 }
 
+/* A class card on Grades draws its facts apart, and the same way whatever the grade is. The
+   subject is one step larger than a group heading. The grade line is a row that wraps: the
+   percent and the letter are drawn first, large and bold in the display font, with a small
+   quiet dot between them, and the label, first in the page's text, is drawn under them across
+   the whole width. The dot is in one piece with the part before it and does not wrap away from
+   that part's last word, so it never starts a line; the words of a long part wrap before it.
+   The words for a part the school did not report stay ordinary text. On the
+   report line the words before each day are small, quiet capitals and the day is the size
+   of body text, semi-bold, in the strong text color, so the day stands out; each of its parts
+   moves to the next line whole. A day and the quiet dot after it are one block: where a label
+   has to wrap, the day moves to the next line with its dot, so the dot is never by itself. A
+   value, a phrase or a part breaks inside itself only where a whole line can't hold it. The
+   subject's lines and the card's lines sit closer together than headings and paragraphs do. */
+.grade-subject {
+  margin: 0 0 0.35rem;
+  font-size: 1.3rem;
+  line-height: 1.25;
+}
+
+.grade-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.5rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.grade-label {
+  order: 1;
+  flex-basis: 100%;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  color: var(--text-soft);
+}
+
+.grade-value {
+  font-family: var(--font-display);
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text-strong);
+}
+
+.grade-letter {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--blue-action);
+}
+
+.grade-first {
+  max-width: 100%;
+  line-height: 1.1;
+}
+
+.grade-dot {
+  font-size: 0.9rem;
+  line-height: 1.1;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.grade-absent {
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+.report-added {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.35rem;
+  margin: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.report-added-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-soft);
+}
+
+.report-added-day {
+  display: inline-block;
+  color: var(--text-soft);
+}
+
+.report-added-date {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
 /* The screenshot review's screenshots, a list without markers, as the app's other lists. */
 .screenshot-list {
   list-style: none;
