@@ -302,6 +302,18 @@ since a press: something has the focus, it is not what had it at the press, and 
 the box nor the page itself."""
 MOVED_ASKED = "        var moved = movedFrom(had);\n"
 """An answer asks it as it arrives, before it touches the focus."""
+FOCUS_TAKEN = (
+    "        box.focus({preventScroll: moved});\n"
+    '        took = document.activeElement === box && !box.closest("details:not([open])");\n'
+    "        if (took) {\n"
+    "          box.setSelectionRange(part ? start : 0, part ? end : text.length);\n"
+    "          try {\n"
+    '            done = document.execCommand("copy");\n'
+)
+"""The copy command's own lines, whole: the box is asked to take the focus, the script looks
+at once whether it did and whether it sits in a fold that is closed (a browser goes on
+reporting a box hidden that way as focused for a moment), and only then selects what the
+press meant and runs the command."""
 DIRECTION = (
     "direction: box.selectionDirection",
     "      box.setSelectionRange(kept.start, kept.end, kept.direction);\n",
@@ -521,13 +533,17 @@ def test_the_script_asks_in_one_place_whether_the_reader_moved_the_focus() -> No
     the focus to the box only when the reader did not move, and a copy sent on to the copy
     command, which gives the focus back, and says how to copy by hand from where the reader
     is, when the command refuses and the reader moved. For that command the box takes the
-    focus without the page scrolling to it when the reader moved."""
+    focus without the page scrolling to it when the reader moved. The script looks whether
+    the box did take the focus before it selects anything or runs the command: a box that
+    could not, inside a fold closed meanwhile, has nothing selected and nothing copied from
+    whatever else has the focus, and the reader is told how to copy by hand."""
     script = SCRIPT.read_text(encoding="utf-8")
 
     assert script.count(MOVED) == 1
-    assert script.count("        box.focus({preventScroll: moved});\n") == 1
+    assert script.count(FOCUS_TAKEN) == 1
+    assert script.count("document.activeElement === box") == 1
     assert script.count("movedFrom(") == 3
     assert script.count(MOVED_ASKED) == 2
     assert script.count("        if (!moved) {\n          box.focus();\n        }\n") == 1
-    assert script.count("        if (done || moved) {\n") == 1
-    assert script.count("        if (moved) {\n          say(\n") == 1
+    assert script.count("        if (done || (took && moved)) {\n") == 1
+    assert script.count("        if (moved || !took) {\n          say(\n") == 1

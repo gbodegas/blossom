@@ -680,9 +680,14 @@
          something else on the page while the browser was asked: then everything goes back
          as after a copy, so the focus and the selection stay where the reader is, and the
          line says how to copy by hand from there. For a reader who moved, the box takes the
-         focus for the command without the page scrolling to it. */
+         focus for the command without the page scrolling to it. A box that cannot take the
+         focus, inside a fold closed meanwhile, has nothing selected and no command run, since
+         the command would copy from whatever else has the focus; the same line is said. A
+         browser goes on reporting a box hidden that way as focused for a moment, so the fold
+         is looked at too. */
       function byCommand() {
         var done = false;
+        var took = false;
         var now = document.activeElement;
         var moved = movedFrom(had);
         var was = [box.selectionStart, box.selectionEnd, box.selectionDirection];
@@ -691,13 +696,16 @@
           return;
         }
         box.focus({preventScroll: moved});
-        box.setSelectionRange(part ? start : 0, part ? end : text.length);
-        try {
-          done = document.execCommand("copy");
-        } catch (error) {
-          done = false;
+        took = document.activeElement === box && !box.closest("details:not([open])");
+        if (took) {
+          box.setSelectionRange(part ? start : 0, part ? end : text.length);
+          try {
+            done = document.execCommand("copy");
+          } catch (error) {
+            done = false;
+          }
         }
-        if (done || moved) {
+        if (done || (took && moved)) {
           box.setSelectionRange(was[0], was[1], was[2]);
           box.scrollTop = top;
           if (now !== box) {
@@ -711,7 +719,7 @@
           copied();
           return;
         }
-        if (moved) {
+        if (moved || !took) {
           say(
             "The browser did not allow copying. To copy by hand, return to the School text box, " +
               "select the text you want, and choose Copy."
