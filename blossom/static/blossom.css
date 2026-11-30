@@ -2188,9 +2188,10 @@ pre.example {
    the whole width. The words for a part the school did not report stay ordinary text. On the
    report line the words before each day are small, quiet capitals and the day is the size
    of body text, semi-bold, in the strong text color, so the day stands out; each of its parts
-   moves to the next line whole. A value, a phrase or a part breaks inside itself only where
-   a whole line can't hold it. The subject's lines and the card's lines sit closer together
-   than headings and paragraphs do. */
+   moves to the next line whole. A day and the quiet dot after it are one block: where a label
+   has to wrap, the day moves to the next line with its dot, so the dot is never by itself. A
+   value, a phrase or a part breaks inside itself only where a whole line can't hold it. The
+   subject's lines and the card's lines sit closer together than headings and paragraphs do. */
 .grade-subject {
   margin: 0 0 0.35rem;
   font-size: 1.3rem;
@@ -2255,6 +2256,11 @@ pre.example {
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
+  color: var(--text-soft);
+}
+
+.report-added-day {
+  display: inline-block;
   color: var(--text-soft);
 }
 

@@ -2453,11 +2453,13 @@ GRADE_PARTS = (
     "grade-absent",
     "report-added",
     "report-added-label",
+    "report-added-day",
     "report-added-date",
 )
 """The classes a class card on Grades gives its parts: the subject, the line holding the
 percentage and the letter, the percentage, the letter, their label, the dot between the two, the
-words for a part the school did not report, the report line, its label and its date."""
+words for a part the school did not report, the report line, its label, the element holding a
+date with the dot that follows it, and the date."""
 TERM_GRADE_ROW = "| **81.9** | **B-** |"
 LONG_SUBJECT = "Advanced Placement Environmental Science and Lab"
 MARKED_SUBJECT = 'Shop <b>& "Safety"</b>'
@@ -2602,12 +2604,15 @@ def read_once(
 ) -> dict[str, GradesRead]:
     """``kept``, filled the first time with the term ``seed`` saves as each reader gets it.
     Each reader's household is in a folder named for ``term`` and the reader, so two terms
-    read in one test never share a folder."""
+    read in one test never share a folder. The term is kept only once every reader has
+    loaded: when one fails, ``kept`` stays empty and the next read loads them all."""
     if not kept:
+        found: dict[str, GradesRead] = {}
         for reader in GRADE_READERS:
             folder = tmp_path / f"{term}-{reader.replace(' ', '-')}"
             folder.mkdir()
-            kept[reader] = grades_read_by(reader, folder, seed, told)
+            found[reader] = grades_read_by(reader, folder, seed, told)
+        kept.update(found)
     return kept
 
 
@@ -2626,6 +2631,43 @@ def grades_read(tmp_path: pathlib.Path) -> dict[str, GradesRead]:
 def states_read(tmp_path: pathlib.Path) -> dict[str, GradesRead]:
     """The term of ``GRADE_STATES`` on Grades for the same three readers, kept once rendered."""
     return read_once(STATES_READ, tmp_path, "states", seed_grade_states, tuple(GRADE_STATES))
+
+
+def test_a_made_up_term_is_kept_only_once_every_reader_has_loaded(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a reader's pages fail to load, nothing of the term is kept, whichever readers
+    loaded before it; a later read loads every reader. So a test that follows a failed one
+    reads all three readers or fails the same way, never a term with a reader missing."""
+    asked: list[str] = []
+
+    def fails_for_a_parent(
+        reader: str, folder: pathlib.Path, seed: object, told: tuple[str, ...]
+    ) -> GradesRead:
+        asked.append(reader)
+        if reader == "a parent":
+            msg = "a parent's pages did not load"
+            raise RuntimeError(msg)
+        return GradesRead(reader, (), {}, {})
+
+    def loads(reader: str, folder: pathlib.Path, seed: object, told: tuple[str, ...]) -> GradesRead:
+        return GradesRead(reader, (), {}, {})
+
+    kept: dict[str, GradesRead] = {}
+    first, retry = tmp_path / "first", tmp_path / "retry"
+    first.mkdir()
+    retry.mkdir()
+
+    monkeypatch.setattr(f"{__name__}.grades_read_by", fails_for_a_parent)
+    with pytest.raises(RuntimeError, match="did not load"):
+        read_once(kept, first, "term", seed_card_grades, ())
+    assert asked == ["her", "a parent"]
+    assert kept == {}
+
+    monkeypatch.setattr(f"{__name__}.grades_read_by", loads)
+    again = read_once(kept, retry, "term", seed_card_grades, ())
+    assert again is kept
+    assert [read.page for read in kept.values()] == list(GRADE_READERS)
 
 
 def said_in(part: Element, elements: list[Element]) -> str:
@@ -3090,8 +3132,11 @@ def test_a_report_line_is_a_label_and_a_date_for_each_day_it_names(
     """The report line is one paragraph holding, for each day it names, a label element and
     then a date element: "Report added" and its day; "Second report added" and its day for the
     second report of a day; "Report added" and its day, then "Made current" and its day, for a
-    report a parent made current. The pairs, each label before its date and a dot between two
-    pairs, read the line class details write."""
+    report a parent made current. Each date is inside one element that also holds the dot
+    after it when another part follows, so the dot stays with the date before it; the
+    paragraph has no words of its own, so no dot is a piece of the line by itself. The pairs,
+    each label before its date and a dot between two pairs, read the line class details
+    write."""
     read = states_read[reader]
     elements, cards = class_cards(read.page)
     for name in GRADE_STATES:
@@ -3104,13 +3149,24 @@ def test_a_report_line_is_a_label_and_a_date_for_each_day_it_names(
             if one.within(line) and one is not line and one.classes
         ]
         dates = [said for classes, said in held if classes == ["report-added-date"]]
+        last = len(labels) - 1
         assert line.tag == "p", (reader, name)
+        assert own_words(line) == "", (reader, name)
         assert len(dates) == len(labels), (reader, name)
         assert held == [
-            pair
-            for label, day in zip(labels, dates, strict=True)
-            for pair in ((["report-added-label"], label), (["report-added-date"], day))
+            part
+            for place, (label, day) in enumerate(zip(labels, dates, strict=True))
+            for part in (
+                (["report-added-label"], label),
+                (["report-added-day"], "" if place == last else "·"),
+                (["report-added-date"], day),
+            )
         ], (reader, name)
+        days = [one for one in inside if "report-added-day" in one.classes]
+        found = [one for one in inside if "report-added-date" in one.classes]
+        assert [date.within(day) for day, date in zip(days, found, strict=True)] == [True] * len(
+            labels
+        ), (reader, name)
         said = " · ".join(f"{label} {day}" for label, day in zip(labels, dates, strict=True))
         assert said == details_lines(read.details[name])[1], (reader, name)
 

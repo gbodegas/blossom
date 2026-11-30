@@ -10,7 +10,8 @@
   class details write, each fact in an element of its own for the stylesheet to draw apart:
   the subject; on one line the label, the percent, a dot and the letter, where the words for a
   part the school did not report are ordinary text; and on the next line each day the report
-  names after the words that say what happened that day. When Check together can't be worked
+  names after the words that say what happened that day, the dot that separates two days
+  written with the day before it. When Check together can't be worked
   out, one line says so before the first class and no class shows a count or a list, whatever
   lists were worked out beside it. A reader
   who chose another term is told which term is current, with a press that follows it again. A
@@ -69,7 +70,7 @@
             {% else %}
             <p>{{ row.summary.grade }}</p>
             {% endif %}{% endwith %}
-            <p class="report-added">{% for label, day in row.summary.report %}{% if not loop.first %} · {% endif %}<span><span class="report-added-label">{{ label }}</span>{% if day %} <span class="report-added-date">{{ day }}</span>{% endif %}</span>{% endfor %}</p>
+            <p class="report-added">{% for label, day in row.summary.report %}<span><span class="report-added-label">{{ label }}</span>{% if day %} <span class="report-added-day"><span class="report-added-date">{{ day }}</span>{% if not loop.last %} ·{% endif %}</span>{% elif not loop.last %} ·{% endif %}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
           {% elif not row.reported %}
             <p class="note">{{ no_report_added }}</p>
           {% endif %}{% with listed = () if to_check.unknown else to_check.lists.get(row.class_id, ()) %}{% if listed %}
