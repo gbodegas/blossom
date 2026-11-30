@@ -4427,8 +4427,11 @@ def set_apart_pages(tmp_path: pathlib.Path) -> dict[str, str]:
 
 def giving_way(page: str) -> list[Element]:
     """The buttons of each decision form, of her ask form in Help or about one note, and under
-    her update on a card, and each problem line in Help."""
+    her update on a card, and each problem line in Help. The small presses beside the School
+    text box are left out: they are no button of the form's size, and their own padding, far
+    under the room a narrow screen leaves, is held as written by the tests of those tools."""
     found = elements_of(page)
+    tools = [one for one in found if "text-tools" in one.classes]
     panels = [one for one in found if "help-panel" in one.classes]
     holders = panels + [one for one in found if "homework-note" in one.classes]
     forms = [
@@ -4445,7 +4448,11 @@ def giving_way(page: str) -> list[Element]:
     return [
         one
         for one in found
-        if (one.tag == "button" and any(one.within(form) for form in forms))
+        if (
+            one.tag == "button"
+            and any(one.within(form) for form in forms)
+            and not any(one.within(group) for group in tools)
+        )
         or ("problem" in one.classes and any(one.within(panel) for panel in panels))
     ]
 

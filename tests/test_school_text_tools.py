@@ -38,21 +38,25 @@ LABEL = '<label for="paste-text">School text</label>'
 TOOLS = (
     '<p class="text-tools" role="group" aria-label="School text tools" '
     'data-text-tools="paste-text" hidden>'
-    '<button type="button" class="secondary" data-text-tool="select-all">Select all</button>'
-    '<button type="button" class="secondary" data-text-tool="copy">Copy</button>'
-    '<button type="button" class="secondary" data-text-tool="erase">Erase</button>'
+    '<button type="button" data-text-tool="select-all">Select all</button>'
+    '<button type="button" data-text-tool="copy">Copy</button>'
+    '<button type="button" data-text-tool="erase">Erase</button>'
     "</p>"
 )
 """The tools as the page writes them: three presses, no Paste, hidden until the script shows
 them."""
+LINE = '<div class="text-tools-line">' + LABEL + TOOLS + "</div>"
+"""The label and the tools share one line, the tools at its end, so they take no line of their
+own above the box where the screen has room."""
 BOX = re.compile(
     r'<textarea id="paste-text" name="text" rows="10" maxlength="\d+" placeholder="Paste here"'
-    r"[^>]*>[^<]*</textarea>"
+    r'(?: aria-invalid="true" aria-describedby="problem" autofocus)?>[^<]*</textarea>'
 )
+"""The box as on main: no attribute but its own, and the three a refusal adds."""
 SAID = '<p class="helper" role="status" data-text-tools-said></p>'
 OFFER = (
     '<p class="text-tools" data-text-tools-offer hidden>'
-    '<button type="button" class="secondary" data-text-tool="put-back">Put it back</button>'
+    '<button type="button" data-text-tool="put-back">Put it back</button>'
     "</p>"
 )
 BY_HAND = (
@@ -66,11 +70,47 @@ SUBMIT = (
 TOOLS_RULE = """.text-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.75rem 0.5rem;
   margin: 0;
 }
 """
-"""The tools and the put-back offer are a row of whole buttons that wraps."""
+"""The tools and the put-back offer are a row of whole buttons that wraps, its lines 0.75rem
+apart: twice the reach of a press past its own edge."""
+LINE_RULE = """.text-tools-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 1rem;
+}
+"""
+"""The label at the start of its line and the tools at its end; where both do not fit, the
+tools take the next line."""
+PRESS_RULE = """.text-tools button {
+  position: relative;
+  min-height: 2rem;
+  padding: 0.2rem 0.5rem;
+  background: transparent;
+  color: var(--text-soft);
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+"""
+"""A press beside the box is small and quiet: 2rem high, the soft color of a helper line, body
+text a step smaller, no edge and no fill."""
+HOVER_RULE = """.text-tools button:hover {
+  background: var(--slate-bg);
+}
+"""
+REACH_RULE = """.text-tools button::after {
+  content: "";
+  position: absolute;
+  inset: calc(-0.375rem - 1.5px) -1.5px;
+}
+"""
+"""The place a finger can press reaches 0.375rem past a press's edge above and below, which
+with its 2rem makes the 2.75rem every control of the app is high."""
 HIDDEN_RULE = """.text-tools[hidden] {
   display: none;
 }
@@ -114,12 +154,17 @@ READING_FOUND = '    if (board && typeof board.readText === "function") {\n'
 PASTE_MADE = (
     '      var paste = document.createElement("button");\n',
     '      paste.type = "button";\n',
-    '      paste.className = "secondary";\n',
     '      paste.setAttribute("data-text-tool", "paste");\n',
     '      paste.textContent = "Paste";\n',
     "      byHand.hidden = true;\n",
+    "      tools.insertBefore(paste, tools.querySelector(\"[data-text-tool='erase']\"));\n",
 )
-"""What that branch does: makes the Paste button and hides the paste-by-hand line."""
+"""What that branch does: makes the Paste button, hides the paste-by-hand line and puts the
+button among the tools, before Erase."""
+PASTE_READS = "    function pasteIn() {\n      board.readText().then(function (text) {\n"
+"""The clipboard is read by the first line of what the Paste press does."""
+TOOLS_SHOWN = "    tools.hidden = false;\n  });\n})();\n"
+"""The script's last act for a box is to show its tools."""
 
 
 def settings_in(tmp_path: pathlib.Path, **environ: str) -> Settings:
@@ -173,13 +218,16 @@ def shown(tmp_path: pathlib.Path) -> dict[str, str]:
 def test_the_school_text_form_holds_its_tools_around_the_box_in_order(
     shown: dict[str, str],
 ) -> None:
-    """On each page: the label, the tools, the box, what a press said, the put-back offer, the
-    paste-by-hand line, then the form's one submit, and nothing else."""
+    """On each page: the line that holds the label and the tools, the box, what a press said,
+    the put-back offer, the paste-by-hand line, then the form's one submit, and nothing else.
+    The line for what a press said is empty as written, with no space inside it, so the
+    stylesheet's rule for it while empty applies."""
     for name, page in shown.items():
         form = school_text_form(page)
         box = BOX.findall(form)
         assert len(box) == 1, name
-        assert form == LABEL + TOOLS + box[0] + SAID + OFFER + BY_HAND + SUBMIT, name
+        assert form == LINE + box[0] + SAID + OFFER + BY_HAND + SUBMIT, name
+        assert page.count(SAID) == 1, name
 
 
 def test_the_page_writes_no_paste_button(shown: dict[str, str]) -> None:
@@ -214,7 +262,8 @@ def test_no_tool_carries_a_name_or_submits(shown: dict[str, str]) -> None:
             "Preview assignments",
         ], name
         for attributes, words in buttons[:-1]:
-            assert attributes.startswith('type="button" class="secondary" data-text-tool="'), words
+            assert attributes.startswith('type="button" data-text-tool="'), words
+            assert "class=" not in attributes, words
             assert "name=" not in attributes, words
             assert "value=" not in attributes, words
         assert buttons[-1][0] == 'type="submit" class="primary"', name
@@ -223,16 +272,21 @@ def test_no_tool_carries_a_name_or_submits(shown: dict[str, str]) -> None:
 
 def test_the_stylesheet_draws_the_tools_as_a_wrapping_row_and_a_hidden_group_not() -> None:
     """One rule makes the tools a row of whole buttons that wraps, one keeps a group that
-    carries ``hidden`` undrawn, and one lets the empty line for what a press did take no gap
+    carries ``hidden`` undrawn, three draw a press small and quiet with a reach that keeps the
+    place to press 2.75rem high, and one lets the empty line for what a press did take no gap
     of its own in the form. Each is held as written and once, and no other rule names the
-    tools; what a browser draws is measured apart."""
+    tools; what a browser draws, and where a press answers, is measured apart."""
     css = STYLESHEET.read_text(encoding="utf-8")
 
     assert css.count(TOOLS_RULE) == 1
     assert css.count(HIDDEN_RULE) == 1
+    assert css.count(PRESS_RULE) == 1
+    assert css.count(LINE_RULE) == 1
+    assert css.count(HOVER_RULE) == 1
+    assert css.count(REACH_RULE) == 1
     assert css.count(SAID_RULE) == 1
     assert css.count(FORM_GAP) == 1
-    assert css.count("text-tools") == 3
+    assert css.count("text-tools") == 7
     assert css.index(TOOLS_RULE) < css.index(HIDDEN_RULE)
 
 
@@ -245,19 +299,22 @@ def test_the_script_holds_each_sentence_a_press_can_say_once() -> None:
 
 
 def test_the_script_makes_the_paste_button_only_where_clipboard_reading_was_found() -> None:
-    """The lines that make the Paste button and hide the paste-by-hand line are each in the
-    script once, inside the one branch that found clipboard reading, before that branch ends.
-    The script reads the clipboard in one place and writes it in one place."""
+    """The lines that make the Paste button, put it among the tools and hide the paste-by-hand
+    line are each in the script once, inside the one branch that found clipboard reading, up
+    to that branch's last line. The script reads the clipboard in one place, the first line
+    of what the Paste press does, and writes it in one place; and it shows the tools once."""
     script = SCRIPT.read_text(encoding="utf-8")
 
     assert script.count(READING_FOUND) == 1
     start = script.index(READING_FOUND)
-    end = script.index("\n    }\n", start)
+    end = script.index("\n    }\n", start) + 1
     branch = script[start:end]
     for line in PASTE_MADE:
         assert script.count(line) == 1, line
         assert line in branch, line
     assert script.count('"Paste"') == 1
     assert script.count(".readText(") == 1
+    assert script.count(PASTE_READS) == 1
     assert script.count(".writeText(") == 1
     assert script.count('document.execCommand("copy")') == 1
+    assert script.count(TOOLS_SHOWN) == 1

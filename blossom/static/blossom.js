@@ -620,7 +620,8 @@
     function copy(press) {
       var start = box.selectionStart;
       var end = box.selectionEnd;
-      var part = start !== end;
+      /* A part is a selection that is neither empty nor all of the text. */
+      var part = start !== end && end - start < box.value.length;
       var text = part ? box.value.slice(start, end) : box.value;
       if (!text) {
         say("There is no text to copy.");
@@ -738,7 +739,6 @@
     if (board && typeof board.readText === "function") {
       var paste = document.createElement("button");
       paste.type = "button";
-      paste.className = "secondary";
       paste.setAttribute("data-text-tool", "paste");
       paste.textContent = "Paste";
       byHand.hidden = true;

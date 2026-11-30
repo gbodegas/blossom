@@ -2018,12 +2018,50 @@ select[aria-invalid="true"] {
 .text-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.75rem 0.5rem;
   margin: 0;
 }
 
 .text-tools[hidden] {
   display: none;
+}
+
+/* The label and the tools share one line, the label at its start and the tools at its end, so
+   the tools take no line of their own above the box; where both do not fit, the tools take
+   the next line. */
+.text-tools-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 1rem;
+}
+
+/* A press beside the box is there for convenience and stays out of the way: quiet words in
+   the soft color of a helper line, a step smaller than body text, with no edge and no fill
+   until hover, so the form's own button is the one that stands out. It is 32 pixels high at
+   ordinary text, and the last rule reaches 6 pixels past its edge above and below, so the
+   place a finger can press is still 44 pixels high; the row's gap keeps two lines of presses
+   from sharing that reach. */
+.text-tools button {
+  position: relative;
+  min-height: 2rem;
+  padding: 0.2rem 0.5rem;
+  background: transparent;
+  color: var(--text-soft);
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.text-tools button:hover {
+  background: var(--slate-bg);
+}
+
+.text-tools button::after {
+  content: "";
+  position: absolute;
+  inset: calc(-0.375rem - 1.5px) -1.5px;
 }
 
 /* The line that says what a press did is on the page before any press, so a screen reader
