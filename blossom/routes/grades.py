@@ -2193,16 +2193,54 @@ def cell_text(cell: Cell, what: str) -> str:
     return cell[1] if cell[0] is Presence.REPORTED else presence_words(what, cell)
 
 
-def term_grade(value: CurrentValue) -> str:
-    """The school-reported term grade: the percent and the letter, each as written or in the
-    review's words for its presence; one presence for the line when both share a blank or
-    uncaptured one."""
+def report_parts(line: str) -> tuple[tuple[str, str], ...]:
+    """A report's line as its parts, each the words before a day and the day, a month and its
+    number: ("Report added", "September 30"), then ("Made current", "October 8"). A part that
+    names no day is its words alone."""
+    parts = []
+    for piece in line.split(" · "):
+        words = piece.rsplit(" ", 2)
+        parts.append((words[0], " ".join(words[1:])) if len(words) == 3 else (piece, ""))
+    return tuple(parts)
+
+
+class GradePart(NamedTuple):
+    """One part of the term grade: its words, and whether the school reported it."""
+
+    said: str
+    reported: bool
+
+
+class GradeLine(NamedTuple):
+    """The school-reported term grade as its parts: the label, the percent and the letter."""
+
+    label: str
+    percent: GradePart
+    letter: GradePart
+
+
+def grade_line(value: CurrentValue) -> GradeLine | None:
+    """The term grade's parts: the percent and the letter, each as written or in the review's
+    words for its presence; None when both share a blank or uncaptured presence, which one
+    sentence says."""
     percent, letter = value.cells["percent"], value.cells["letter"]
-    alike = absent_alike(percent, letter)
-    if alike is not None:
-        return presence_words("Term grade", alike)
-    said = (as_said(percent, "percent"), described(*letter, "letter grade"))
-    return "School-reported grade " + " · ".join(said)
+    if absent_alike(percent, letter) is not None:
+        return None
+    return GradeLine(
+        "School-reported grade",
+        GradePart(as_said(percent, "percent"), percent[0] is Presence.REPORTED),
+        GradePart(described(*letter, "letter grade"), letter[0] is Presence.REPORTED),
+    )
+
+
+def term_grade(value: CurrentValue) -> str:
+    """The school-reported term grade as a sentence: the label, then the percent and the letter
+    of ``grade_line`` with a dot between them; one presence for the line when both share a
+    blank or uncaptured one."""
+    line = grade_line(value)
+    if line is None:
+        return presence_words("Term grade", value.cells["percent"])
+    return f"{line.label} {line.percent.said} · {line.letter.said}"
 
 
 def newest_current(reports: tuple[ClassReport, ...]) -> ClassReport | None:
@@ -2213,10 +2251,13 @@ def newest_current(reports: tuple[ClassReport, ...]) -> ClassReport | None:
 
 @dataclass(frozen=True)
 class TermSummary:
-    """A class and term's grade lines: the term grade and the report that supplied it."""
+    """A class and term's grade lines: the term grade and the report that supplied it, each as
+    the sentence class details write and as the parts a class card on Grades draws apart."""
 
     grade: str
     supplied_by: str
+    line: GradeLine | None
+    report: tuple[tuple[str, str], ...]
 
 
 def term_summary(values: CurrentValues, names: dict[str, str]) -> TermSummary | None:
@@ -2225,7 +2266,9 @@ def term_summary(values: CurrentValues, names: dict[str, str]) -> TermSummary | 
     if values.term is None:
         return None
     supplied = as_line(names.get(values.term.report_id, "report"))
-    return TermSummary(term_grade(values.term), supplied)
+    return TermSummary(
+        term_grade(values.term), supplied, grade_line(values.term), report_parts(supplied)
+    )
 
 
 @dataclass(frozen=True)

@@ -2181,6 +2181,81 @@ pre.example {
   }
 }
 
+/* A class card on Grades draws its facts apart, and the same way whatever the grade is. The
+   subject is one step larger than a group heading. The grade line is a row that wraps: the
+   percent and the letter are drawn first, large and bold in the display font, with a small
+   quiet dot between them, and the label, first in the page's text, is drawn under them across
+   the whole width. The words for a part the school did not report stay ordinary text. The
+   report line is small: the words before each day are quiet, the day is in the text color,
+   and each of its parts moves to the next line whole. A value, a phrase or a part breaks
+   inside itself only where a whole line can't hold it. The lines sit closer together than
+   paragraphs do. */
+.grade-subject {
+  margin: 0 0 0.35rem;
+  font-size: 1.3rem;
+}
+
+.grade-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.5rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.grade-label {
+  order: 1;
+  flex-basis: 100%;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  color: var(--text-soft);
+}
+
+.grade-value {
+  font-family: var(--font-display);
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text-strong);
+}
+
+.grade-letter {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--blue-action);
+}
+
+.grade-dot {
+  font-size: 0.9rem;
+  line-height: 1.1;
+  color: var(--text-soft);
+}
+
+.grade-absent {
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.report-added {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.35rem;
+  margin: 0.25rem 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.report-added-label {
+  color: var(--text-soft);
+}
+
+.report-added-date {
+  color: var(--text);
+}
+
 /* The screenshot review's screenshots, a list without markers, as the app's other lists. */
 .screenshot-list {
   list-style: none;

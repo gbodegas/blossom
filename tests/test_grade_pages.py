@@ -81,8 +81,12 @@ from tests.support import (
     PLAN_DATE,
     THEIRS,
     Chain,
+    Element,
     HangWatch,
     HeldByAnother,
+    Rule,
+    UnreadCss,
+    View,
     answers_in,
     as_a_browser_sends,
     as_stored,
@@ -100,13 +104,18 @@ from tests.support import (
     main_of,
     refusing,
     refusing_coded,
+    rules_named,
     rules_reaching,
     save_grade,
+    selector,
     signed_in,
     signed_in_household,
     state_of,
     store_of,
+    style_rules,
+    unshielded,
     whole_form,
+    winner,
     without_columns,
     words,
 )
@@ -2430,6 +2439,723 @@ def test_grades_name_each_class_s_term_grade_and_the_report_that_supplied_it(
         assert re.search(r"Report added [A-Z][a-z]+ \d{1,2}\b", said), said
         assert f'href="{details.format(class_id=class_id, n=1)}"' in page.text
         assert not [name for name in ("bramble", "wren") if name in page.text.casefold()]
+
+
+# ------------------------------------------------------------- a class card's parts on Grades
+
+GRADE_PARTS = (
+    "grade-subject",
+    "grade-line",
+    "grade-value",
+    "grade-letter",
+    "grade-label",
+    "grade-dot",
+    "grade-absent",
+    "report-added",
+    "report-added-label",
+    "report-added-date",
+)
+"""The classes a class card on Grades gives its parts: the subject, the line holding the
+percentage and the letter, the percentage, the letter, their label, the dot between the two, the
+words for a part the school did not report, the report line, its label and its date."""
+TERM_GRADE_ROW = "| **81.9** | **B-** |"
+LONG_SUBJECT = "Advanced Placement Environmental Science and Lab"
+MARKED_SUBJECT = 'Shop <b>& "Safety"</b>'
+UNREPORTED_SUBJECT = "Theater Arts"
+CARD_GRADES = {
+    "Biology": ("81.9%", "B-"),
+    LONG_SUBJECT: ("100.00%", "A+"),
+    MARKED_SUBJECT: ("54.25%", "F"),
+}
+"""Each made-up class with a report in the first term, and its term grade as the school wrote
+it. Theater Arts is a class of the same year with a report in the second term alone."""
+GRADE_READERS = ("her", "a parent", "sign-in off")
+GRADE_WIDTHS = (320, 390, 768, 1280, 3840)
+"""The widths, in CSS pixels, a class card is held to, from a narrow phone to a large desktop
+screen."""
+GROUP_HEADING_REM = 1.15
+"""The size the stylesheet gives a group heading that no rule of its own sizes."""
+
+
+def report_for(code: str, percent: str, letter: str, term: str = "T1") -> str:
+    """Wren's report as another class's, under ``code``, with its term grade and term as given."""
+    assert REPORT.count(TERM_GRADE_ROW) == 1
+    return (
+        REPORT.replace("**07 BIO - C**", f"**{code}**")
+        .replace(TERM_GRADE_ROW, f"| **{percent}** | **{letter}** |")
+        .replace("**T1**", f"**{term}**")
+    )
+
+
+def seeded_as(browser: TestClient, name: str, report: str | GradeReportDraft) -> None:
+    """One report, as text or as read, saved through the store, as ``seeded`` saves one, for a
+    new class a parent names ``name``."""
+    store = store_of(browser)
+    draft = draft_of(report) if isinstance(report, str) else report
+    review = store.review_grade_report(draft, capture_key(draft), key=SEED_KEY)
+    answers = replace(grade_answers(review), new_class=name)
+    outcome = save_grade(store, draft, key=SEED_KEY, review=review, answers=answers)
+    assert isinstance(outcome, GradeReportSaved), outcome
+
+
+@dataclass(frozen=True)
+class GradesRead:
+    """Grades as one reader gets it: the page, the classes of its term in the record's order,
+    the address of each class's details for that reader, and the details page of each class
+    that has a term grade."""
+
+    page: str
+    listed: tuple[str, ...]
+    addresses: dict[str, str]
+    details: dict[str, str]
+
+
+def seed_card_grades(browser: TestClient) -> None:
+    """The made-up first term: the classes of ``CARD_GRADES`` and Theater Arts."""
+    seeded(browser, FIRST_TERM)
+    seeded_as(browser, LONG_SUBJECT, report_for("07 APES - A", "100.00", "A+"))
+    seeded_as(browser, MARKED_SUBJECT, report_for("07 SHOP - B", "54.25", "F"))
+    seeded_as(browser, UNREPORTED_SUBJECT, report_for("07 THEA - A", "90.5", "A-", "T2"))
+
+
+@dataclass(frozen=True)
+class GradeState:
+    """A made-up class whose card is in one state: its class code and the two cells of its
+    report's term grade."""
+
+    code: str
+    percent: GradeNumber
+    letter: GradeValue
+
+
+SECOND_THE_SAME_DAY = "Second report the same day"
+MADE_CURRENT = "Made current by a parent"
+GRADE_STATES = {
+    "Both reported": GradeState("07 ALG - A", GradeNumber.read("92.4"), GradeValue.read("A-")),
+    "Letter left blank": GradeState("07 CHEM - A", GradeNumber.read("77.5"), GradeValue.read("")),
+    "Percent left blank": GradeState("07 DRAM - A", GradeNumber.read(""), GradeValue.read("C+")),
+    "Letter not in the copy": GradeState(
+        "07 GEOM - A", GradeNumber.read("88.0"), GradeValue.not_captured()
+    ),
+    "Both left blank": GradeState("07 HIST - A", GradeNumber.read(""), GradeValue.read("")),
+    SECOND_THE_SAME_DAY: GradeState("07 MUS - A", GradeNumber.read("70.0"), GradeValue.read("C-")),
+    MADE_CURRENT: GradeState("07 PHYS - A", GradeNumber.read("60.0"), GradeValue.read("D")),
+}
+"""Each made-up class of the states' term, named for the state its card is in. The last two
+classes get a second report the same day, and a parent then makes the first report of the last
+class current."""
+REPORT_LABELS = {
+    SECOND_THE_SAME_DAY: ("Second report added",),
+    MADE_CURRENT: ("Report added", "Made current"),
+}
+"""The words before each day a report line names, for the classes whose line is not the one
+label "Report added"."""
+
+
+def state_report(code: str, percent: GradeNumber, letter: GradeValue) -> GradeReportDraft:
+    """Wren's report as another class's, under ``code``, as read, with the two cells of its term
+    grade as given."""
+    draft = draft_of(report_for(code, "81.9", "B-"))
+    return draft.model_copy(update={"term": TermResult(percent=percent, letter=letter)})
+
+
+def seed_grade_states(browser: TestClient) -> None:
+    """The made-up term of ``GRADE_STATES``, each report saved through the store."""
+    for name, state in GRADE_STATES.items():
+        first = state_report(state.code, state.percent, state.letter)
+        seeded_as(browser, name, first)
+        if name in REPORT_LABELS:
+            seeded(browser, state_report(state.code, GradeNumber.read("99.5"), state.letter))
+        if name == MADE_CURRENT:
+            made = confirm_current(store_of(browser), first)
+            assert isinstance(made, MadeCurrent), made
+
+
+def grades_read_by(
+    reader: str, folder: pathlib.Path, seed: Callable[[TestClient], None], told: tuple[str, ...]
+) -> GradesRead:
+    """The made-up first term ``seed`` saves as ``reader`` gets it, with the details page of
+    each class of ``told``. She and a parent sign in to a household with the sign-in on, she
+    reading her address and a parent a parent's; with the sign-in off, the computer running
+    Blossom reads her address."""
+    signed = reader != "sign-in off"
+    settings = signed_in_household(folder) if signed else open_household(folder)
+    grades, details = (GRADES, CLASS_AT) if reader == "a parent" else (HER_GRADES, HER_CLASS_AT)
+    with at(settings, host="testserver" if signed else LOOPBACK) as browser:
+        seed(browser)
+        if signed:
+            signed_in(browser, THEIRS if reader == "a parent" else HERS)
+        page = browser.get(grades, headers=PAGE)
+        assert page.status_code == 200, reader
+        classes = store_of(browser).classes_in("2026-2027", "T1")
+        addresses = {one.name: details.format(class_id=one.class_id, n=1) for one in classes}
+        pages = {name: browser.get(addresses[name], headers=PAGE).text for name in told}
+    return GradesRead(page.text, tuple(one.name for one in classes), addresses, pages)
+
+
+def read_once(
+    kept: dict[str, GradesRead],
+    tmp_path: pathlib.Path,
+    seed: Callable[[TestClient], None],
+    told: tuple[str, ...],
+) -> dict[str, GradesRead]:
+    """``kept``, filled the first time with the term ``seed`` saves as each reader gets it."""
+    if not kept:
+        for reader in GRADE_READERS:
+            folder = tmp_path / reader.replace(" ", "-")
+            folder.mkdir()
+            kept[reader] = grades_read_by(reader, folder, seed, told)
+    return kept
+
+
+GRADES_READ: dict[str, GradesRead] = {}
+STATES_READ: dict[str, GradesRead] = {}
+
+
+@pytest.fixture
+def grades_read(tmp_path: pathlib.Path) -> dict[str, GradesRead]:
+    """The made-up first term's Grades for her, a parent and the household with the sign-in
+    off. Kept once rendered, since no test here changes a page."""
+    return read_once(GRADES_READ, tmp_path, seed_card_grades, tuple(CARD_GRADES))
+
+
+@pytest.fixture
+def states_read(tmp_path: pathlib.Path) -> dict[str, GradesRead]:
+    """The term of ``GRADE_STATES`` on Grades for the same three readers, kept once rendered."""
+    return read_once(STATES_READ, tmp_path, seed_grade_states, tuple(GRADE_STATES))
+
+
+def said_in(part: Element, elements: list[Element]) -> str:
+    """The words of ``part`` and of every element inside it, spaces folded."""
+    return " ".join("".join(one.text for one in elements if one.within(part)).split())
+
+
+def class_cards(page: str) -> tuple[list[Element], dict[str, Element]]:
+    """Every element of ``page`` and, among them, each class card by its subject, the words of
+    its one heading, in the page's order."""
+    elements = elements_of(page)
+    cards: dict[str, Element] = {}
+    for one in elements:
+        if one.tag == "section" and "grade-card" in one.classes:
+            cards[said_in(heading_of(one, elements), elements)] = one
+    return elements, cards
+
+
+def heading_of(card: Element, elements: list[Element]) -> Element:
+    (heading,) = [one for one in elements if one.tag == "h3" and one.within(card)]
+    return heading
+
+
+def parts_of(card: Element, elements: list[Element]) -> dict[str, list[Element]]:
+    """The elements inside ``card`` that carry each class of ``GRADE_PARTS``."""
+    return {
+        name: [one for one in elements if name in one.classes and one.within(card)]
+        for name in GRADE_PARTS
+    }
+
+
+@pytest.mark.parametrize("reader", GRADE_READERS)
+def test_a_class_card_holds_each_fact_in_an_element_of_its_own_for_every_reader(
+    reader: str, grades_read: dict[str, GradesRead]
+) -> None:
+    """A class card on Grades, the same for her, a parent and the household with the sign-in
+    off: a section labeled by its heading, the subject; one element holding the percentage and
+    one the letter, both in one grade line; one label saying "School-reported grade"; one report
+    line holding the label "Report added" and after it the day the class details page names;
+    and the link to the class at its address. The subject comes before the grade, the grade
+    before the report line and the report line before the link. The cards come in the order
+    the record lists the classes."""
+    read = grades_read[reader]
+    elements, cards = class_cards(read.page)
+
+    assert list(cards) == list(read.listed)
+    assert set(CARD_GRADES) < set(cards)
+    for place, (subject, card) in enumerate(cards.items(), 1):
+        heading = heading_of(card, elements)
+        assert {"panel", "grade-card"} <= card.classes, subject
+        assert heading.attributes["id"] == card.attributes["aria-labelledby"] == f"class-{place}"
+        if subject not in CARD_GRADES:
+            continue
+        parts = parts_of(card, elements)
+        assert {name: len(found) for name, found in parts.items()} == {
+            **dict.fromkeys(GRADE_PARTS, 1),
+            "grade-absent": 0,
+        }, subject
+        only = {name: found[0] for name, found in parts.items() if found}
+        assert said_in(only["grade-value"], elements) == CARD_GRADES[subject][0]
+        assert said_in(only["grade-letter"], elements) == CARD_GRADES[subject][1]
+        assert only["grade-value"].within(only["grade-line"]), subject
+        assert only["grade-letter"].within(only["grade-line"]), subject
+        assert said_in(only["grade-label"], elements) == "School-reported grade"
+        day = re.search(
+            r'<p class="note">Report added ([A-Z][a-z]+ \d{1,2})</p>', read.details[subject]
+        )
+        assert day, subject
+        assert said_in(only["report-added-label"], elements) == "Report added"
+        assert said_in(only["report-added-date"], elements) == day.group(1)
+        assert only["report-added-label"].within(only["report-added"]), subject
+        assert only["report-added-date"].within(only["report-added"]), subject
+        (see,) = [
+            one
+            for one in elements
+            if one.tag == "a" and one.within(card) and said_in(one, elements) == f"See {subject}"
+        ]
+        assert see.attributes["href"] == read.addresses[subject]
+        in_order = [
+            elements.index(one)
+            for one in (
+                heading,
+                only["grade-line"],
+                only["report-added"],
+                only["report-added-label"],
+                only["report-added-date"],
+                see,
+            )
+        ]
+        assert in_order == sorted(in_order), subject
+        assert in_order[0] < elements.index(only["grade-label"]) < in_order[2], subject
+
+
+def test_a_class_card_writes_each_value_as_the_school_wrote_it(
+    grades_read: dict[str, GradesRead],
+) -> None:
+    """A percentage keeps its decimals as the school wrote them (100.00%, 81.9%, 54.25%) and a
+    letter keeps its sign (A+, B-), each alone in its element; a long subject is written whole;
+    and a subject holding markup characters is written as text, escaped once, and makes no
+    element."""
+    for reader, read in grades_read.items():
+        elements, cards = class_cards(read.page)
+        written: dict[str, tuple[str, ...]] = {}
+        for subject, card in cards.items():
+            parts = parts_of(card, elements)
+            written[subject] = tuple(
+                said_in(one, elements)
+                for name in ("grade-value", "grade-letter")
+                for one in parts[name]
+            )
+
+        assert written == {**CARD_GRADES, UNREPORTED_SUBJECT: ()}, reader
+        assert str(escape(MARKED_SUBJECT)) in read.page, reader
+        assert MARKED_SUBJECT not in read.page, reader
+        assert "&amp;amp;" not in read.page, reader
+        assert "&amp;lt;" not in read.page, reader
+        assert not [one for one in elements if one.tag == "b"], reader
+
+
+def test_a_class_with_no_report_says_so_in_one_line_and_has_no_grade_or_report_part(
+    grades_read: dict[str, GradesRead],
+) -> None:
+    """A class of the year with no report in the open term says "No grade report added" in one
+    paragraph of its card, and of a class card's parts its card holds the subject alone: no
+    grade line, percentage, letter, label, dot or report line. No other card says it."""
+    assert grade_routes.NO_REPORT_ADDED == "No grade report added"
+    for reader, read in grades_read.items():
+        elements, cards = class_cards(read.page)
+        card = cards[UNREPORTED_SUBJECT]
+        lines = [said_in(one, elements) for one in elements if one.tag == "p" and one.within(card)]
+
+        assert lines.count(grade_routes.NO_REPORT_ADDED) == 1, reader
+        assert read.page.count(grade_routes.NO_REPORT_ADDED) == 1, reader
+        held = [name for name, found in parts_of(card, elements).items() if found]
+        assert held == ["grade-subject"], reader
+
+
+BLANKED_ATTRIBUTES = frozenset({"id", "aria-labelledby", "href"})
+BLANKED_PARTS = frozenset({"grade-value", "grade-letter", "report-added-date"})
+Shape = list[tuple[int, str, tuple[tuple[str, str], ...], str]]
+
+
+def card_shape(card: Element, elements: list[Element], subject: str) -> Shape:
+    """``card`` as its elements in the page's order, each by its depth, its tag, its attributes
+    and its own words, with what differs from class to class blanked: the subject wherever it
+    is written, each id and address, and the words of the percentage, the letter and the
+    report's day."""
+    shape: Shape = []
+    for one in elements:
+        if one.within(card):
+            attributes = tuple(
+                sorted(
+                    (name, "" if name in BLANKED_ATTRIBUTES else value.replace(subject, ""))
+                    for name, value in one.attributes.items()
+                )
+            )
+            own = "" if one.classes & BLANKED_PARTS else one.text.replace(subject, "")
+            shape.append((len(one.ancestors()), one.tag, attributes, " ".join(own.split())))
+    return shape
+
+
+def test_cards_whose_grades_differ_are_the_same_elements_classes_and_attributes(
+    grades_read: dict[str, GradesRead],
+) -> None:
+    """Nothing in a class card depends on what the grade is: the cards for 100.00% A+, 81.9% B-
+    and 54.25% F are the same elements with the same classes, attributes and words, apart from
+    the subject, the ids, the addresses, the percentage, the letter and the report's day."""
+    for reader, read in grades_read.items():
+        elements, cards = class_cards(read.page)
+        shapes = {
+            subject: card_shape(card, elements, subject)
+            for subject, card in cards.items()
+            if subject in CARD_GRADES
+        }
+
+        assert set(shapes) == set(CARD_GRADES), reader
+        assert shapes[LONG_SUBJECT] == shapes["Biology"], reader
+        assert shapes[MARKED_SUBJECT] == shapes["Biology"], reader
+
+
+def declared(css: str, name: str) -> list[Rule]:
+    """Each declaration of the property ``name`` in ``css`` as the cascade weighs it, one for
+    each selector of its rule, read by the suite's stylesheet reader. Within a rule the last
+    one counts, an important one over a normal one."""
+    found: list[Rule] = []
+    for style in style_rules(css):
+        kept: tuple[str, bool] | None = None
+        for held, value, important in style.declarations:
+            if held == name and (important or kept is None or not kept[1]):
+                kept = (value, important)
+        if kept is not None:
+            found.extend(
+                Rule(selector(unshielded(head)), kept[0], style.order, style.media, kept[1])
+                for head in style.selectors.split(",")
+            )
+    return found
+
+
+def settled(rules: list[Rule], part: Element, view: View) -> str | None:
+    """The value the cascade settles on for ``part`` among ``rules`` on ``view``, or None when
+    no rule that holds there reaches it."""
+    found = winner([rule for rule in rules if rule.chosen.matches(part)], view)
+    return None if found is None else found.value
+
+
+def in_rem(value: str | None) -> float:
+    """A size written as a plain number of rem and set on the element itself. Anything else is
+    refused, never worked out."""
+    found = re.fullmatch(r"(\d*\.?\d+)rem", value or "")
+    if found is None:
+        msg = f"no size of its own in rem: {value!r}"
+        raise UnreadCss(msg)
+    return float(found.group(1))
+
+
+def test_the_stylesheet_has_a_rule_for_each_part_of_a_class_card() -> None:
+    """Each class a class card gives a part is named by a compound of at least one selector
+    whose rule declares something."""
+    named: set[str] = set()
+    for style in style_rules(STYLESHEET.read_text(encoding="utf-8")):
+        for head in style.selectors.split(","):
+            if style.declarations and any(name in head for name in GRADE_PARTS):
+                for _, item in selector(unshielded(head)).parts:
+                    named.update(item.classes)
+
+    assert [name for name in GRADE_PARTS if name not in named] == []
+
+
+def test_a_class_card_sizes_the_percentage_over_the_letter_over_the_subject(
+    grades_read: dict[str, GradesRead],
+) -> None:
+    """By the stylesheet's cascade, for each reader's cards at each width: the subject is larger
+    than a group heading with no rule of its own, the letter larger than the subject and the
+    percentage larger than the letter; the label and the report line are smaller than 1rem,
+    the size of body text; the percentage and the letter are bold. Each size is a number of
+    rem set on the element itself."""
+    css = STYLESHEET.read_text(encoding="utf-8")
+    sizes, weights = declared(css, "font-size"), declared(css, "font-weight")
+    sized = ("grade-value", "grade-letter", "grade-label", "report-added")
+
+    assert any(f"font-size: {GROUP_HEADING_REM}rem" in inside for inside in rules_named("h3"))
+    for reader, read in grades_read.items():
+        elements, cards = class_cards(read.page)
+        for subject in CARD_GRADES:
+            card = cards[subject]
+            parts = parts_of(card, elements)
+            for width in GRADE_WIDTHS:
+                view, where = View(width), (reader, subject, width)
+                heading = in_rem(settled(sizes, heading_of(card, elements), view))
+                assert heading > GROUP_HEADING_REM, where
+                assert [name for name in sized if len(parts[name]) != 1] == [], where
+                size = {name: in_rem(settled(sizes, parts[name][0], view)) for name in sized}
+                assert size["grade-value"] > size["grade-letter"] > heading, where
+                assert size["grade-label"] < 1, where
+                assert size["report-added"] < 1, where
+                for name in ("grade-value", "grade-letter"):
+                    assert settled(weights, parts[name][0], view) in ("700", "bold"), where
+
+
+def test_the_percentage_and_the_letter_take_one_color_whatever_the_grade(
+    grades_read: dict[str, GradesRead],
+) -> None:
+    """The stylesheet colors the percentage in one declaration and the letter in one. For each,
+    one selector in the whole sheet names its class in a rule that sets a color; no compound
+    of that selector tests an attribute or negates anything, and the compound naming the class
+    names no other; and that declaration is the one the cascade gives every percentage or
+    letter of every reader's cards at each width."""
+    colors = declared(STYLESHEET.read_text(encoding="utf-8"), "color")
+    for name in ("grade-value", "grade-letter"):
+        naming = [
+            rule for rule in colors if any(name in item.classes for _, item in rule.chosen.parts)
+        ]
+        assert len(naming) == 1, name
+        for _, item in naming[0].chosen.parts:
+            assert not item.attributes, name
+            assert not item.negated, name
+            assert name not in item.classes or item.classes == (name,), name
+        for reader, read in grades_read.items():
+            colored = [one for one in elements_of(read.page) if name in one.classes]
+            assert len(colored) == len(CARD_GRADES), (name, reader)
+            for one in colored:
+                reaching = [rule for rule in colors if rule.chosen.matches(one)]
+                for width in GRADE_WIDTHS:
+                    assert winner(reaching, View(width)) is naming[0], (name, reader, width)
+
+
+def test_class_details_keep_their_two_grade_lines_and_none_of_a_class_card_s_classes(
+    grades_read: dict[str, GradesRead],
+) -> None:
+    """The class details page writes the term grade as one paragraph, such as "School-reported
+    grade 81.9% · B-", then the report that supplied it as one quiet line, for each reader, and
+    carries none of the classes of a class card's parts."""
+    for reader, read in grades_read.items():
+        for subject, (percent, letter) in CARD_GRADES.items():
+            told = read.details[subject]
+            grade = re.escape(f"<p>School-reported grade {percent} · {letter}</p>")
+            supplied = r'<p class="note">Report added [A-Z][a-z]+ \d{1,2}</p>'
+            assert re.search(rf"{grade}\s*{supplied}", told), (reader, subject)
+            carried = {name for one in elements_of(told) for name in one.classes}
+            assert not carried & set(GRADE_PARTS), (reader, subject)
+
+
+def test_only_grades_writes_the_classes_of_a_class_card_s_parts() -> None:
+    """Each class of a class card's parts is written by the template of Grades and by no other
+    template."""
+    writers = {
+        name: sorted(
+            path.name
+            for path in TEMPLATES.rglob("*.html")
+            if re.search(rf"(?<![\w-]){name}(?![\w-])", path.read_text(encoding="utf-8"))
+        )
+        for name in GRADE_PARTS
+    }
+
+    assert writers == {name: ["grades.html"] for name in GRADE_PARTS}
+
+
+CARD_HTML = re.compile(r'<section class="panel grade-card"[^>]*>(.*?)</section>', re.S)
+DETAILS_LINES = re.compile(r'<p>T1 · 2026-2027</p>\s*<p>([^<]*)</p>\s*<p class="note">([^<]*)</p>')
+"""Class details' term, then its two grade lines: the term grade and the report it came from."""
+
+
+def as_read(piece: str) -> str:
+    """A piece of a page as its text: tags dropped with nothing in their place, entities undone
+    and spaces folded, so two words run together where the page puts no space between them."""
+    return " ".join(unescape(re.sub(r"<[^>]+>", "", piece)).split())
+
+
+def card_lines(page: str) -> dict[str, list[str]]:
+    """Each class card's paragraphs as their text, in the card's order, by its subject."""
+    found: dict[str, list[str]] = {}
+    for inside in CARD_HTML.findall(page):
+        (heading,) = re.findall(r"<h3[^>]*>(.*?)</h3>", inside, re.S)
+        lines = re.findall(r"<p\b[^>]*>(.*?)</p>", inside, re.S)
+        found[as_read(heading)] = [as_read(line) for line in lines]
+    return found
+
+
+def details_lines(told: str) -> list[str]:
+    """The two grade lines of a class details page, as their text."""
+    (found,) = DETAILS_LINES.findall(told)
+    return [as_read(line) for line in found]
+
+
+def inside_of(card: Element, elements: list[Element]) -> list[Element]:
+    return [one for one in elements if one.within(card) and one is not card]
+
+
+def own_words(part: Element) -> str:
+    return " ".join(part.text.split())
+
+
+@pytest.mark.parametrize("reader", GRADE_READERS)
+def test_a_class_card_reads_the_two_lines_class_details_write_in_every_state(
+    reader: str, grades_read: dict[str, GradesRead], states_read: dict[str, GradesRead]
+) -> None:
+    """A class card's first two paragraphs read, word for word and space for space, the two
+    lines the class details page writes for that class and reader: the term grade, then the
+    report it came from. It holds whatever the school reported: both values, one of them left
+    blank or not in the copy, both left blank, a second report added the same day, and a report
+    a parent made current."""
+    for read in (grades_read[reader], states_read[reader]):
+        lines = card_lines(read.page)
+        assert set(read.details) <= set(lines), reader
+        for subject, told in read.details.items():
+            assert lines[subject][:2] == details_lines(told), (reader, subject)
+
+
+def drawn_as(state: GradeState) -> tuple[str, str] | None:
+    """The classes of a grade line's two parts for ``state``: a value's class for a cell the
+    school reported, the class of the words for a part not reported for any other; None when
+    both cells were left blank, which one sentence says."""
+    presences = (state.percent.presence, state.letter.presence)
+    if presences == (Presence.BLANK, Presence.BLANK):
+        return None
+    reported = zip(("grade-value", "grade-letter"), presences, strict=True)
+    first, second = (
+        name if presence is Presence.REPORTED else "grade-absent" for name, presence in reported
+    )
+    return first, second
+
+
+@pytest.mark.parametrize("reader", GRADE_READERS)
+def test_a_grade_line_is_its_label_then_two_parts_with_one_dot_between(
+    reader: str, states_read: dict[str, GradesRead]
+) -> None:
+    """The grade line is one paragraph holding four elements in this order: the label, exactly
+    "School-reported grade"; the first part; one dot, exactly "·"; the second part. A part the
+    school reported is a percentage or a letter element; the words for a part left blank or not
+    in the copy are one element of their own and never in a percentage or letter element. Each
+    part's words are the ones class details write on either side of the dot. When both parts
+    were left blank the card has no grade line: the sentence is one paragraph with no class and
+    no element inside it."""
+    read = states_read[reader]
+    elements, cards = class_cards(read.page)
+    for name, state in GRADE_STATES.items():
+        inside = inside_of(cards[name], elements)
+        grade = details_lines(read.details[name])[0]
+        lines = [one for one in inside if "grade-line" in one.classes]
+        parts = drawn_as(state)
+        if parts is None:
+            plain = next(one for one in inside if one.tag == "p")
+            assert lines == [], (reader, name)
+            assert plain.attributes == {}, (reader, name)
+            assert [one for one in inside if one.parent is plain] == [], (reader, name)
+            assert own_words(plain) == grade, (reader, name)
+            continue
+        (line,) = lines
+        said = grade.removeprefix("School-reported grade ").split(" · ")
+        assert len(said) == 2, (reader, name)
+        assert line.tag == "p", (reader, name)
+        assert [(sorted(one.classes), own_words(one)) for one in inside if one.within(line)] == [
+            (["grade-line"], ""),
+            (["grade-label"], "School-reported grade"),
+            ([parts[0]], said[0]),
+            (["grade-dot"], "·"),
+            ([parts[1]], said[1]),
+        ], (reader, name)
+
+
+@pytest.mark.parametrize("reader", GRADE_READERS)
+def test_a_report_line_is_a_label_and_a_date_for_each_day_it_names(
+    reader: str, states_read: dict[str, GradesRead]
+) -> None:
+    """The report line is one paragraph holding, for each day it names, a label element and
+    then a date element: "Report added" and its day; "Second report added" and its day for the
+    second report of a day; "Report added" and its day, then "Made current" and its day, for a
+    report a parent made current. The pairs, each label before its date and a dot between two
+    pairs, read the line class details write."""
+    read = states_read[reader]
+    elements, cards = class_cards(read.page)
+    for name in GRADE_STATES:
+        inside = inside_of(cards[name], elements)
+        (line,) = [one for one in inside if "report-added" in one.classes]
+        labels = REPORT_LABELS.get(name, ("Report added",))
+        held = [
+            (sorted(one.classes), own_words(one))
+            for one in inside
+            if one.within(line) and one is not line and one.classes
+        ]
+        dates = [said for classes, said in held if classes == ["report-added-date"]]
+        assert line.tag == "p", (reader, name)
+        assert len(dates) == len(labels), (reader, name)
+        assert held == [
+            pair
+            for label, day in zip(labels, dates, strict=True)
+            for pair in ((["report-added-label"], label), (["report-added-date"], day))
+        ], (reader, name)
+        said = " · ".join(f"{label} {day}" for label, day in zip(labels, dates, strict=True))
+        assert said == details_lines(read.details[name])[1], (reader, name)
+
+
+def test_a_class_card_s_heading_carries_the_subject_s_class_and_keeps_its_id(
+    grades_read: dict[str, GradesRead],
+) -> None:
+    """Every class card's heading, a card with no report among them, carries the subject's
+    class and its id, and nothing else; no other element of Grades and no element of a class
+    details page carries that class; and of the templates that draw a card of the same kind,
+    only Grades writes it."""
+    for reader, read in grades_read.items():
+        elements, cards = class_cards(read.page)
+        for place, card in enumerate(cards.values(), 1):
+            heading = heading_of(card, elements)
+            assert heading.attributes == {"class": "grade-subject", "id": f"class-{place}"}
+        assert sum("grade-subject" in one.classes for one in elements) == len(cards), reader
+        for told in read.details.values():
+            assert not [one for one in elements_of(told) if "grade-subject" in one.classes]
+    drawing = [
+        path.name
+        for path in sorted(TEMPLATES.glob("*.html"))
+        if "grade-card" in path.read_text(encoding="utf-8")
+    ]
+    assert len(drawing) > 1
+    assert [
+        name
+        for name in drawing
+        if "grade-subject" in (TEMPLATES / name).read_text(encoding="utf-8")
+    ] == ["grades.html"]
+
+
+@pytest.mark.parametrize("percent", list(Presence))
+@pytest.mark.parametrize("letter", list(Presence))
+def test_a_card_s_grade_parts_read_the_sentence_class_details_write(
+    percent: Presence, letter: Presence
+) -> None:
+    """For every presence of the percent and the letter, a cell that couldn't be read and both
+    not in the copy among them, which no save keeps: the label, the percent's words, a dot and
+    the letter's words read the term grade sentence; a part counts as reported only when the
+    school wrote it; and a sentence that one presence stands for has no parts."""
+    value = CurrentValue(
+        cells={
+            "percent": TERM_CELLS["percent"][percent][0],
+            "letter": TERM_CELLS["letter"][letter][0],
+        },
+        report_id="report",
+        order=1,
+    )
+    sentence = grade_routes.term_grade(value)
+    line = grade_routes.grade_line(value)
+
+    if {percent, letter} in ({Presence.BLANK}, {Presence.NOT_CAPTURED}):
+        assert line is None
+        assert sentence.startswith("Term grade ")
+    else:
+        assert line is not None
+        assert f"{line.label} {line.percent.said} · {line.letter.said}" == sentence
+        assert line.label == "School-reported grade"
+        assert line.percent.reported is (percent is Presence.REPORTED)
+        assert line.letter.reported is (letter is Presence.REPORTED)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "report added September 30",
+        "second report added September 30",
+        "report added September 30, made current October 8",
+        "eleventh report added October 9, made current October 10",
+        "report",
+    ],
+)
+def test_a_report_line_s_parts_join_into_the_line_class_details_write(name: str) -> None:
+    """A report's name, as the reports of a class and term are named, makes the line class
+    details write; its parts, each the words before a day and then the day, joined with a dot
+    between two parts, read that line. A name with no day is its words alone."""
+    line = grade_routes.as_line(name)
+    parts = grade_routes.report_parts(line)
+
+    assert " · ".join(f"{label} {day}".strip() for label, day in parts) == line
+    assert [day for _, day in parts if day] == re.findall(r"[A-Z][a-z]+ \d{1,2}", line)
+    assert [label for label, _ in parts if label.split()[-1] not in ("added", "current")] == (
+        ["Report"] if name == "report" else []
+    )
 
 
 def test_grades_parent_controls_follow_the_reader_never_the_address(

@@ -6,7 +6,11 @@
 {#
   Grades for whoever reads: the term the reader chose, else the current one, and each class of
   its year with the term grade the school reported and the report that supplied it, then its
-  homework to check together, each linking to its details; when that count can't be worked
+  homework to check together, each linking to its details. A class card writes the same words
+  class details write, each fact in an element of its own for the stylesheet to draw apart:
+  the subject; on one line the label, the percent, a dot and the letter, where the words for a
+  part the school did not report are ordinary text; and on the next line each day the report
+  names after the words that say what happened that day. When Check together can't be worked
   out, one line says so before the first class and no class shows a count or a list, whatever
   lists were worked out beside it. A reader
   who chose another term is told which term is current, with a press that follows it again. A
@@ -58,10 +62,14 @@
       <p class="problem">Check together can't be worked out right now.</p>{% endif %}
       {% for row in rows %}
         <section class="panel grade-card" aria-labelledby="class-{{ loop.index }}">
-          <h3 id="class-{{ loop.index }}"><span class="authored-text">{{ row.name }}</span></h3>
+          <h3 class="grade-subject" id="class-{{ loop.index }}"><span class="authored-text">{{ row.name }}</span></h3>
           {% if row.summary %}
+            {% with line = row.summary.line %}{% if line %}
+            <p class="grade-line"><span class="grade-label">{{ line.label }}</span> <span class="{{ 'grade-value' if line.percent.reported else 'grade-absent' }}">{{ line.percent.said }}</span> <span class="grade-dot">·</span> <span class="{{ 'grade-letter' if line.letter.reported else 'grade-absent' }}">{{ line.letter.said }}</span></p>
+            {% else %}
             <p>{{ row.summary.grade }}</p>
-            <p class="note">{{ row.summary.supplied_by }}</p>
+            {% endif %}{% endwith %}
+            <p class="report-added">{% for label, day in row.summary.report %}{% if not loop.first %} · {% endif %}<span><span class="report-added-label">{{ label }}</span>{% if day %} <span class="report-added-date">{{ day }}</span>{% endif %}</span>{% endfor %}</p>
           {% elif not row.reported %}
             <p class="note">{{ no_report_added }}</p>
           {% endif %}{% with listed = () if to_check.unknown else to_check.lists.get(row.class_id, ()) %}{% if listed %}
