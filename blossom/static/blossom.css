@@ -2185,7 +2185,9 @@ pre.example {
    subject is one step larger than a group heading. The grade line is a row that wraps: the
    percent and the letter are drawn first, large and bold in the display font, with a small
    quiet dot between them, and the label, first in the page's text, is drawn under them across
-   the whole width. The words for a part the school did not report stay ordinary text. On the
+   the whole width. The dot is in one piece with the part before it and does not wrap away from
+   that part's last word, so it never starts a line; the words of a long part wrap before it.
+   The words for a part the school did not report stay ordinary text. On the
    report line the words before each day are small, quiet capitals and the day is the size
    of body text, semi-bold, in the strong text color, so the day stands out; each of its parts
    moves to the next line whole. A day and the quiet dot after it are one block: where a label
@@ -2231,15 +2233,22 @@ pre.example {
   color: var(--blue-action);
 }
 
+.grade-first {
+  max-width: 100%;
+  line-height: 1.1;
+}
+
 .grade-dot {
   font-size: 0.9rem;
   line-height: 1.1;
   color: var(--text-soft);
+  white-space: nowrap;
 }
 
 .grade-absent {
   font-size: 1rem;
   font-weight: 400;
+  line-height: 1.6;
 }
 
 .report-added {

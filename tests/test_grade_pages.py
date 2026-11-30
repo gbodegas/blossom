@@ -2446,6 +2446,7 @@ def test_grades_name_each_class_s_term_grade_and_the_report_that_supplied_it(
 GRADE_PARTS = (
     "grade-subject",
     "grade-line",
+    "grade-first",
     "grade-value",
     "grade-letter",
     "grade-label",
@@ -2457,9 +2458,10 @@ GRADE_PARTS = (
     "report-added-date",
 )
 """The classes a class card on Grades gives its parts: the subject, the line holding the
-percentage and the letter, the percentage, the letter, their label, the dot between the two, the
-words for a part the school did not report, the report line, its label, the element holding a
-date with the dot that follows it, and the date."""
+percentage and the letter, the element holding the line's first part with the dot after it, the
+percentage, the letter, their label, the dot between the two, the words for a part the school
+did not report, the report line, its label, the element holding a date with the dot that follows
+it, and the date."""
 TERM_GRADE_ROW = "| **81.9** | **B-** |"
 LONG_SUBJECT = "Advanced Placement Environmental Science and Lab"
 MARKED_SUBJECT = 'Shop <b>& "Safety"</b>'
@@ -2964,6 +2966,100 @@ def test_the_words_for_a_part_not_reported_are_drawn_as_body_text(
                 assert settled(weights, part, view) in ("400", "normal"), where
 
 
+def test_the_stylesheet_draws_the_grade_s_label_under_its_values(
+    grades_read: dict[str, GradesRead], states_read: dict[str, GradesRead]
+) -> None:
+    """By the stylesheet's cascade, for every grade line of each reader's cards at each width:
+    the line is a flex row that wraps; the label takes a later place in the row's order than
+    the two parts, which are given no place of their own, and the whole of the row's width.
+    So the label, first in the page's text, is drawn on a line of its own under the percentage
+    and the letter. No rule that reaches the line or one of its three pieces sets ``flex`` or
+    ``flex-flow``, the shorthands that would set the basis or the wrapping again. This reads
+    the declarations; what a browser draws is measured apart."""
+    css = STYLESHEET.read_text(encoding="utf-8")
+    displays, wraps = declared(css, "display"), declared(css, "flex-wrap")
+    orders, bases = declared(css, "order"), declared(css, "flex-basis")
+    shorthands = [declared(css, name) for name in ("flex", "flex-flow")]
+    lines = 0
+    for read_of in (grades_read, states_read):
+        for reader, read in read_of.items():
+            elements, cards = class_cards(read.page)
+            for subject, card in cards.items():
+                for line in parts_of(card, elements)["grade-line"]:
+                    lines += 1
+                    label, first, second = (one for one in elements if one.parent is line)
+                    assert "grade-label" in label.classes, (reader, subject)
+                    for width in GRADE_WIDTHS:
+                        view, where = View(width), (reader, subject, width)
+                        assert settled(displays, line, view) == "flex", where
+                        assert settled(wraps, line, view) == "wrap", where
+                        assert int(settled(orders, label, view) or "0") > 0, where
+                        assert settled(bases, label, view) == "100%", where
+                        assert settled(orders, first, view) is None, where
+                        assert settled(orders, second, view) is None, where
+                        for piece in (line, label, first, second):
+                            assert [settled(rules, piece, view) for rules in shorthands] == [
+                                None,
+                                None,
+                            ], where
+    assert lines == len(GRADE_READERS) * (len(CARD_GRADES) + len(GRADE_STATES) - 1)
+
+
+def test_the_stylesheet_keeps_a_report_date_with_the_dot_after_it(
+    states_read: dict[str, GradesRead],
+) -> None:
+    """By the stylesheet's cascade, for each reader's cards at each width: the element that
+    holds a report date and the dot after it is an inline block, so the date and its dot move
+    to the next line as one piece. Each reader's term has a report line of two parts, whose
+    first date is followed by a dot. This reads the declaration; what a browser draws is
+    measured apart."""
+    displays = declared(STYLESHEET.read_text(encoding="utf-8"), "display")
+    for reader, read in states_read.items():
+        elements, cards = class_cards(read.page)
+        days = [
+            (subject, day)
+            for subject, card in cards.items()
+            for day in parts_of(card, elements)["report-added-day"]
+        ]
+        assert [own_words(day) for _, day in days].count("·") == 1, reader
+        for subject, day in days:
+            for width in GRADE_WIDTHS:
+                assert settled(displays, day, View(width)) == "inline-block", (
+                    reader,
+                    subject,
+                    width,
+                )
+
+
+def test_the_stylesheet_keeps_the_grade_line_s_dot_with_the_part_before_it(
+    states_read: dict[str, GradesRead],
+) -> None:
+    """By the stylesheet's cascade, for each reader's cards at each width: the grade line's dot
+    does not wrap, and its own text is the space before the dot and the dot, so no line can
+    break between the part before it and the dot. No rule that reaches the dot sets
+    ``text-wrap``, ``text-wrap-mode`` or ``white-space-collapse``, which would set its wrapping
+    again. This reads the declaration; what a browser draws is measured apart."""
+    css = STYLESHEET.read_text(encoding="utf-8")
+    spaces = declared(css, "white-space")
+    again = [
+        declared(css, name) for name in ("text-wrap", "text-wrap-mode", "white-space-collapse")
+    ]
+    for reader, read in states_read.items():
+        elements, cards = class_cards(read.page)
+        dots = [
+            (subject, dot)
+            for subject, card in cards.items()
+            for dot in parts_of(card, elements)["grade-dot"]
+        ]
+        assert len(dots) >= 5, reader
+        for subject, dot in dots:
+            assert dot.text == " ·", (reader, subject)
+            for width in GRADE_WIDTHS:
+                view, where = View(width), (reader, subject, width)
+                assert settled(spaces, dot, view) == "nowrap", where
+                assert [settled(rules, dot, view) for rules in again] == [None] * 3, where
+
+
 def test_the_percentage_and_the_letter_take_one_color_whatever_the_grade(
     grades_read: dict[str, GradesRead],
 ) -> None:
@@ -3091,13 +3187,14 @@ def drawn_as(state: GradeState) -> tuple[str, str] | None:
 def test_a_grade_line_is_its_label_then_two_parts_with_one_dot_between(
     reader: str, states_read: dict[str, GradesRead]
 ) -> None:
-    """The grade line is one paragraph holding four elements in this order: the label, exactly
-    "School-reported grade"; the first part; one dot, exactly "·"; the second part. A part the
-    school reported is a percentage or a letter element; the words for a part left blank or not
-    in the copy are one element of their own and never in a percentage or letter element. Each
-    part's words are the ones class details write on either side of the dot. When both parts
-    were left blank the card has no grade line: the sentence is one paragraph with no class and
-    no element inside it."""
+    """The grade line is one paragraph holding these elements in this order: the label, exactly
+    "School-reported grade"; the first part; one dot, exactly "·"; the second part. The first
+    part and the dot are the two children of one element, so the dot stays with the part before
+    it, and the second part follows that element. A part the school reported is a percentage or
+    a letter element; the words for a part left blank or not in the copy are one element of
+    their own and never in a percentage or letter element. Each part's words are the ones class
+    details write on either side of the dot. When both parts were left blank the card has no
+    grade line: the sentence is one paragraph with no class and no element inside it."""
     read = states_read[reader]
     elements, cards = class_cards(read.page)
     for name, state in GRADE_STATES.items():
@@ -3116,13 +3213,18 @@ def test_a_grade_line_is_its_label_then_two_parts_with_one_dot_between(
         said = grade.removeprefix("School-reported grade ").split(" · ")
         assert len(said) == 2, (reader, name)
         assert line.tag == "p", (reader, name)
-        assert [(sorted(one.classes), own_words(one)) for one in inside if one.within(line)] == [
+        held = [one for one in inside if one.within(line)]
+        assert [(sorted(one.classes), own_words(one)) for one in held] == [
             (["grade-line"], ""),
             (["grade-label"], "School-reported grade"),
+            (["grade-first"], ""),
             ([parts[0]], said[0]),
             (["grade-dot"], "·"),
             ([parts[1]], said[1]),
         ], (reader, name)
+        _, label, first, part, dot, second = held
+        assert [one.parent for one in (label, first, second)] == [line] * 3, (reader, name)
+        assert [one.parent for one in (part, dot)] == [first] * 2, (reader, name)
 
 
 @pytest.mark.parametrize("reader", GRADE_READERS)

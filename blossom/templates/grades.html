@@ -9,7 +9,8 @@
   homework to check together, each linking to its details. A class card writes the same words
   class details write, each fact in an element of its own for the stylesheet to draw apart:
   the subject; on one line the label, the percent, a dot and the letter, where the words for a
-  part the school did not report are ordinary text; and on the next line each day the report
+  part the school did not report are ordinary text and the dot is written with the part before
+  it, the space before the dot inside the dot's own element; and on the next line each day the report
   names after the words that say what happened that day, the dot that separates two days
   written with the day before it. When Check together can't be worked
   out, one line says so before the first class and no class shows a count or a list, whatever
@@ -66,7 +67,7 @@
           <h3 class="grade-subject" id="class-{{ loop.index }}"><span class="authored-text">{{ row.name }}</span></h3>
           {% if row.summary %}
             {% with line = row.summary.line %}{% if line %}
-            <p class="grade-line"><span class="grade-label">{{ line.label }}</span> <span class="{{ 'grade-value' if line.percent.reported else 'grade-absent' }}">{{ line.percent.said }}</span> <span class="grade-dot">·</span> <span class="{{ 'grade-letter' if line.letter.reported else 'grade-absent' }}">{{ line.letter.said }}</span></p>
+            <p class="grade-line"><span class="grade-label">{{ line.label }}</span> <span class="grade-first"><span class="{{ 'grade-value' if line.percent.reported else 'grade-absent' }}">{{ line.percent.said }}</span><span class="grade-dot"> ·</span></span> <span class="{{ 'grade-letter' if line.letter.reported else 'grade-absent' }}">{{ line.letter.said }}</span></p>
             {% else %}
             <p>{{ row.summary.grade }}</p>
             {% endif %}{% endwith %}
