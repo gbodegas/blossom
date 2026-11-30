@@ -2596,13 +2596,16 @@ def grades_read_by(
 def read_once(
     kept: dict[str, GradesRead],
     tmp_path: pathlib.Path,
+    term: str,
     seed: Callable[[TestClient], None],
     told: tuple[str, ...],
 ) -> dict[str, GradesRead]:
-    """``kept``, filled the first time with the term ``seed`` saves as each reader gets it."""
+    """``kept``, filled the first time with the term ``seed`` saves as each reader gets it.
+    Each reader's household is in a folder named for ``term`` and the reader, so two terms
+    read in one test never share a folder."""
     if not kept:
         for reader in GRADE_READERS:
-            folder = tmp_path / reader.replace(" ", "-")
+            folder = tmp_path / f"{term}-{reader.replace(' ', '-')}"
             folder.mkdir()
             kept[reader] = grades_read_by(reader, folder, seed, told)
     return kept
@@ -2616,13 +2619,13 @@ STATES_READ: dict[str, GradesRead] = {}
 def grades_read(tmp_path: pathlib.Path) -> dict[str, GradesRead]:
     """The made-up first term's Grades for her, a parent and the household with the sign-in
     off. Kept once rendered, since no test here changes a page."""
-    return read_once(GRADES_READ, tmp_path, seed_card_grades, tuple(CARD_GRADES))
+    return read_once(GRADES_READ, tmp_path, "first-term", seed_card_grades, tuple(CARD_GRADES))
 
 
 @pytest.fixture
 def states_read(tmp_path: pathlib.Path) -> dict[str, GradesRead]:
     """The term of ``GRADE_STATES`` on Grades for the same three readers, kept once rendered."""
-    return read_once(STATES_READ, tmp_path, seed_grade_states, tuple(GRADE_STATES))
+    return read_once(STATES_READ, tmp_path, "states", seed_grade_states, tuple(GRADE_STATES))
 
 
 def said_in(part: Element, elements: list[Element]) -> str:
@@ -2746,15 +2749,19 @@ def test_a_class_with_no_report_says_so_in_one_line_and_has_no_grade_or_report_p
     grades_read: dict[str, GradesRead],
 ) -> None:
     """A class of the year with no report in the open term says "No grade report added" in one
-    paragraph of its card, and of a class card's parts its card holds the subject alone: no
-    grade line, percentage, letter, label, dot or report line. No other card says it."""
+    paragraph of its card, a quiet note, and of a class card's parts its card holds the
+    subject alone: no grade line, percentage, letter, label, dot or report line. No other card
+    says it."""
     assert grade_routes.NO_REPORT_ADDED == "No grade report added"
     for reader, read in grades_read.items():
         elements, cards = class_cards(read.page)
         card = cards[UNREPORTED_SUBJECT]
-        lines = [said_in(one, elements) for one in elements if one.tag == "p" and one.within(card)]
+        paragraphs = [one for one in elements if one.tag == "p" and one.within(card)]
+        lines = [said_in(one, elements) for one in paragraphs]
 
         assert lines.count(grade_routes.NO_REPORT_ADDED) == 1, reader
+        said = paragraphs[lines.index(grade_routes.NO_REPORT_ADDED)]
+        assert tuple(said.classes) == ("note",), reader
         assert read.page.count(grade_routes.NO_REPORT_ADDED) == 1, reader
         held = [name for name, found in parts_of(card, elements).items() if found]
         assert held == ["grade-subject"], reader
@@ -2889,6 +2896,30 @@ def test_a_class_card_sizes_the_percentage_over_the_letter_over_the_subject(
                 assert settled(weights, parts["report-added-date"][0], view) == "600", where
                 for name in ("grade-value", "grade-letter"):
                     assert settled(weights, parts[name][0], view) in ("700", "bold"), where
+
+
+def test_the_words_for_a_part_not_reported_are_drawn_as_body_text(
+    states_read: dict[str, GradesRead],
+) -> None:
+    """By the stylesheet's cascade, for each reader's cards at each width: the words that stand
+    for a percentage or a letter the school did not report are the size of body text, 1rem,
+    at regular weight, never the size or weight of a value. The made-up term has such a part
+    in at least three cards."""
+    css = STYLESHEET.read_text(encoding="utf-8")
+    sizes, weights = declared(css, "font-size"), declared(css, "font-weight")
+    for reader, read in states_read.items():
+        elements, cards = class_cards(read.page)
+        absent = [
+            (subject, part)
+            for subject, card in cards.items()
+            for part in parts_of(card, elements)["grade-absent"]
+        ]
+        assert len(absent) >= 3, reader
+        for subject, part in absent:
+            for width in GRADE_WIDTHS:
+                view, where = View(width), (reader, subject, width)
+                assert in_rem(settled(sizes, part, view)) == 1, where
+                assert settled(weights, part, view) in ("400", "normal"), where
 
 
 def test_the_percentage_and_the_letter_take_one_color_whatever_the_grade(
