@@ -679,6 +679,10 @@ ONE_FILE_PICKER = """        swap = document.createElement("input");
         swap.hidden = true;"""
 """The Replace picker: a file field with no name, so no form ever sends it."""
 
+CLIPBOARD_LINE = "    var board = navigator.clipboard || null;\n"
+"""The one line of the script that names the browser: it takes the clipboard the School text
+tools copy to and paste from, which sends nothing anywhere."""
+
 
 def held_by(script: str) -> list[str]:
     """Every name and text of the closed lists above that the script holds."""
@@ -692,12 +696,14 @@ def held_by(script: str) -> list[str]:
 
 def test_the_page_script_holds_no_network_call_and_no_submit_call() -> None:
     """A closed list refused on any match, never an interpretation of the script: a name is
-    matched whole, so "fetched" in a comment is not "fetch", and the rest as written. Beside
+    matched whole, so "fetched" in a comment is not "fetch", and the rest as written. The
+    lists apply to all of the script but its one clipboard line, held whole and once. Beside
     it, the script's one src is an object URL made from a chosen file, and its one .click(
     opens the Replace picker, a file field with no name."""
     script = SCRIPT.read_text(encoding="utf-8")
 
-    assert held_by(script) == []
+    assert script.count(CLIPBOARD_LINE) == 1
+    assert held_by(script.replace(CLIPBOARD_LINE, "")) == []
     assert script.count("src") == 1
     assert script.count(OBJECT_URL) == 1
     assert script.count(".click(") == 1

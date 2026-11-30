@@ -35,6 +35,13 @@
 {% macro local(moment) %}{% set when = moment.astimezone(zone) %}{{ when.strftime("%B") }} {{ when.day }}, {{ when.year }}, {{ when|clock }} {{ when.strftime("%Z") }}{% endmacro %}
 {# The day a dated row says Blossom recorded it, with its year only when it is not this year. #}
 {% macro recorded_day(day) %}{{ day.strftime("%B") }} {{ day.day }}{% if day.year != today.year %}, {{ day.year }}{% endif %}{% endmacro %}
+{#
+  One tool beside a text box: a small picture drawn in lines on a 24 by 24 grid, hidden from a
+  screen reader, with the tool's name as a tooltip and as the label a screen reader says. With
+  its words shown, the name stands beside the picture and is the button's own. A tool that is a
+  tab stop takes the Tab key's focus also in a browser that passes over buttons.
+#}
+{% macro text_tool(kind, words, lines, words_shown=false, tab_stop=false) %}<button type="button" data-text-tool="{{ kind }}"{% if not words_shown %} title="{{ words }}" aria-label="{{ words }}"{% endif %}{% if tab_stop %} tabindex="0"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">{% for line in lines %}<path d="{{ line }}"/>{% endfor %}</svg>{% if words_shown %}<span>{{ words }}</span>{% endif %}</button>{% endmacro %}
 {% block content %}
   <h1>Family review</h1>
 
@@ -747,9 +754,45 @@
 08 Geometry - Due: Book Covers:
 Cover both books with paper.</pre>
       </details>
+      {#
+        The tools beside the box are small pictures that send nothing and carry no name: a
+        dashed frame with a check for Select all, two sheets for Copy, a key that erases for
+        Erase. They share the label's line, at its end, quiet and with no edge, there for
+        convenience and out of the way of the box. They are written hidden, and the page script
+        shows them, so a page without the script offers no press that does nothing. The page
+        writes no Paste button: the script adds one, a clipboard, only where the browser offers
+        clipboard reading, and hides the paste-by-hand line there. Under the box: what a press
+        did, the offer to put erased text back, an arrow turning back with its words shown,
+        and how to paste by hand.
+      #}
       <form method="post" action="/parent/inbox/read" class="decision">
-        <label for="paste-text">School text</label>
+        <div class="text-tools-line">
+          <label for="paste-text">School text</label>
+          <p class="text-tools" role="group" aria-label="School text tools" data-text-tools="paste-text" hidden>
+            {{ text_tool("select-all", "Select all", [
+              "M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8",
+              "M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8",
+              "M20 16v1.5a2.5 2.5 0 0 1-2.5 2.5H16",
+              "M8 20H6.5A2.5 2.5 0 0 1 4 17.5V16",
+              "M11 4h2M11 20h2M4 11v2M20 11v2",
+              "M8.5 12.3l2.4 2.4 4.6-5.2",
+            ]) }}
+            {{ text_tool("copy", "Copy", [
+              "M10.5 8h7a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 8 17.5v-7A2.5 2.5 0 0 1 10.5 8z",
+              "M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8",
+            ]) }}
+            {{ text_tool("erase", "Erase", [
+              "M9.2 5h9.3A2.5 2.5 0 0 1 21 7.5v9a2.5 2.5 0 0 1-2.5 2.5H9.2a2.5 2.5 0 0 1-2-1L3 12l4.2-6a2.5 2.5 0 0 1 2-1z",
+              "M12 9.5l5 5M17 9.5l-5 5",
+            ]) }}
+          </p>
+        </div>
         <textarea id="paste-text" name="text" rows="10" maxlength="{{ text_max_length }}" placeholder="Paste here"{% if problem_field == "text" %} aria-invalid="true" aria-describedby="problem" autofocus{% endif %}>{{ paste }}</textarea>
+        <p class="helper" role="status" data-text-tools-said></p>
+        <p class="text-tools" data-text-tools-offer hidden>
+          {{ text_tool("put-back", "Put it back", ["M8 5L3.5 9.5 8 14", "M3.5 9.5H14a6 6 0 0 1 0 12h-4"], words_shown=true, tab_stop=true) }}
+        </p>
+        <p class="helper" data-paste-by-hand>To paste, press and hold in the box and choose Paste. On a keyboard, press Ctrl and V, or Command and V.</p>
         <div class="actions">
           <button type="submit" class="primary">Preview assignments</button>
         </div>

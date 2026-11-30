@@ -897,8 +897,17 @@ def words_break_where_they_must(sheet: Sheet, page: str, view: View) -> list[str
     """The fold's summary and the labels and buttons of Add assignments whose words do not
     break when one is wider than its line. `anywhere` also lets the control be narrower
     than its longest word, which `break-word` does not, so a button inside the card never
-    pushes past it."""
-    found = [one for one in entry_surface_of(page) if one.tag in ("summary", "label", "button")]
+    pushes past it. The tools beside the School text box are left out: small pictures with
+    no words, and one picture with its words beside it, held as written by the tests of
+    those tools."""
+    surface = entry_surface_of(page)
+    tools = [one for one in surface if "text-tools" in one.classes]
+    found = [
+        one
+        for one in surface
+        if one.tag in ("summary", "label", "button")
+        and not any(one.within(group) for group in tools)
+    ]
     assert [(one.tag, " ".join(one.text.split())) for one in found] == ADDING_CONTROLS
     return [
         " ".join(one.text.split())
@@ -4421,8 +4430,11 @@ def set_apart_pages(tmp_path: pathlib.Path) -> dict[str, str]:
 
 def giving_way(page: str) -> list[Element]:
     """The buttons of each decision form, of her ask form in Help or about one note, and under
-    her update on a card, and each problem line in Help."""
+    her update on a card, and each problem line in Help. The small presses beside the School
+    text box are left out: they are no button of the form's size, and their own padding, far
+    under the room a narrow screen leaves, is held as written by the tests of those tools."""
     found = elements_of(page)
+    tools = [one for one in found if "text-tools" in one.classes]
     panels = [one for one in found if "help-panel" in one.classes]
     holders = panels + [one for one in found if "homework-note" in one.classes]
     forms = [
@@ -4439,7 +4451,11 @@ def giving_way(page: str) -> list[Element]:
     return [
         one
         for one in found
-        if (one.tag == "button" and any(one.within(form) for form in forms))
+        if (
+            one.tag == "button"
+            and any(one.within(form) for form in forms)
+            and not any(one.within(group) for group in tools)
+        )
         or ("problem" in one.classes and any(one.within(panel) for panel in panels))
     ]
 
