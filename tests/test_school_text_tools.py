@@ -111,12 +111,14 @@ BOX = re.compile(
 SAID = '<p class="helper" role="status" data-text-tools-said></p>'
 OFFER = (
     '<p class="text-tools" data-text-tools-offer hidden>'
-    '<button type="button" data-text-tool="put-back">'
+    '<button type="button" data-text-tool="put-back" tabindex="0">'
     + picture(PICTURES["put-back"])
     + "<span>Put it back</span></button></p>"
 )
 """The offer after Erase: its picture with its words shown, since it stands alone under the
-box."""
+box, and a tab stop of its own, so that the Tab key from the box reaches it in a browser that
+passes over buttons. It is the first thing after the box that can take the focus, which is
+what the line after Erase calls the next button."""
 BY_HAND = (
     '<p class="helper" data-paste-by-hand>To paste, press and hold in the box and choose '
     "Paste. On a keyboard, press Ctrl and V, or Command and V.</p>"
@@ -224,7 +226,7 @@ SENTENCES = (
     '"That text is too long for the box, which holds "',
     '" characters. Nothing was pasted."',
     '"The browser did not hand over the clipboard, so nothing was pasted."',
-    '"Erased."',
+    '"Erased. To restore the text before you type here, use the next button, Put it back."',
     '"There is no text to erase."',
     '"Put back "',
 )
@@ -406,8 +408,9 @@ def test_the_tools_and_the_offer_stay_hidden_without_the_script(shown: dict[str,
 def test_no_tool_carries_a_name_or_submits(shown: dict[str, str]) -> None:
     """Every button of the form but Preview assignments is a plain button with no name, no
     value and no class. A tool shows no words: it carries its kind, and its name as a tooltip
-    and as a label. The put-back offer carries its kind and shows its words. The form's one
-    named control is the text."""
+    and as a label. The put-back offer carries its kind and a tab stop and shows its words;
+    no other button of the form carries a tab stop. The form's one named control is the
+    text."""
     for name, page in shown.items():
         form = school_text_form(page)
         buttons = [
@@ -420,9 +423,10 @@ def test_no_tool_carries_a_name_or_submits(shown: dict[str, str]) -> None:
         ]
         assert buttons == [
             *pictured,
-            ('type="button" data-text-tool="put-back"', "Put it back"),
+            ('type="button" data-text-tool="put-back" tabindex="0"', "Put it back"),
             ('type="submit" class="primary"', "Preview assignments"),
         ], name
+        assert form.count("tabindex") == 1, name
         assert re.findall(r' name="([^"]*)"', form) == ["text"], name
 
 

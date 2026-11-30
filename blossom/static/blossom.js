@@ -785,7 +785,7 @@
       box.value = "";
       box.focus();
       offer.hidden = false;
-      say("Erased.");
+      say("Erased. To restore the text before you type here, use the next button, Put it back.");
     }
 
     function putBack() {

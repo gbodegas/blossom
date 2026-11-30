@@ -38,9 +38,10 @@
 {#
   One tool beside a text box: a small picture drawn in lines on a 24 by 24 grid, hidden from a
   screen reader, with the tool's name as a tooltip and as the label a screen reader says. With
-  its words shown, the name stands beside the picture and is the button's own.
+  its words shown, the name stands beside the picture and is the button's own. A tool that is a
+  tab stop takes the Tab key's focus also in a browser that passes over buttons.
 #}
-{% macro text_tool(kind, words, lines, words_shown=false) %}<button type="button" data-text-tool="{{ kind }}"{% if not words_shown %} title="{{ words }}" aria-label="{{ words }}"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">{% for line in lines %}<path d="{{ line }}"/>{% endfor %}</svg>{% if words_shown %}<span>{{ words }}</span>{% endif %}</button>{% endmacro %}
+{% macro text_tool(kind, words, lines, words_shown=false, tab_stop=false) %}<button type="button" data-text-tool="{{ kind }}"{% if not words_shown %} title="{{ words }}" aria-label="{{ words }}"{% endif %}{% if tab_stop %} tabindex="0"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">{% for line in lines %}<path d="{{ line }}"/>{% endfor %}</svg>{% if words_shown %}<span>{{ words }}</span>{% endif %}</button>{% endmacro %}
 {% block content %}
   <h1>Family review</h1>
 
@@ -789,7 +790,7 @@ Cover both books with paper.</pre>
         <textarea id="paste-text" name="text" rows="10" maxlength="{{ text_max_length }}" placeholder="Paste here"{% if problem_field == "text" %} aria-invalid="true" aria-describedby="problem" autofocus{% endif %}>{{ paste }}</textarea>
         <p class="helper" role="status" data-text-tools-said></p>
         <p class="text-tools" data-text-tools-offer hidden>
-          {{ text_tool("put-back", "Put it back", ["M8 5L3.5 9.5 8 14", "M3.5 9.5H14a6 6 0 0 1 0 12h-4"], words_shown=true) }}
+          {{ text_tool("put-back", "Put it back", ["M8 5L3.5 9.5 8 14", "M3.5 9.5H14a6 6 0 0 1 0 12h-4"], words_shown=true, tab_stop=true) }}
         </p>
         <p class="helper" data-paste-by-hand>To paste, press and hold in the box and choose Paste. On a keyboard, press Ctrl and V, or Command and V.</p>
         <div class="actions">
