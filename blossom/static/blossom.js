@@ -584,11 +584,14 @@
      all of the text when no part is selected, and leaves the text, the selection and the
      focus as they were: it asks the browser's clipboard first, then the browser's own copy
      command, and when neither copies it says so and leaves the text selected for a copy by
-     hand, or, when the reader moved the focus elsewhere meanwhile, leaves the focus and the
-     selection where the reader is and says how to copy by hand from there. Paste puts the clipboard's text at the caret of the press or in place of what was
-     selected at the press, a Windows line end as one line break, and nothing when the result
-     would pass the box's limit. Erase keeps the text and its selection until the reader
-     changes the text or leaves the page, and Put it back returns both. */
+     hand, or, when the reader moved the focus elsewhere meanwhile or the box cannot take
+     the focus, leaves the focus and the selection where the reader is and says how to copy
+     by hand from there. A copy or cut the reader makes anywhere on the page while a Copy
+     still waits is the newer thing on the clipboard: that Copy then does nothing more and
+     says nothing. Paste puts the clipboard's text at the caret of the press or in place of
+     what was selected at the press, a Windows line end as one line break, and nothing when
+     the result would pass the box's limit. Erase keeps the text and its selection until the
+     reader changes the text or leaves the page, and Put it back returns both. */
   Array.prototype.forEach.call(document.querySelectorAll("[data-text-tools]"), function (tools) {
     var box = document.getElementById(tools.getAttribute("data-text-tools"));
     var form = box ? box.form : null;
@@ -601,6 +604,8 @@
     var board = navigator.clipboard || null;
     var erased = null;
     var turn = 0;
+    var clips = 0;
+    var own = false;
     /* The lines of the Paste button's picture, a clipboard, on the grid the page's own
        pictures use. */
     var PASTE_PICTURE = [
@@ -624,15 +629,32 @@
       offer.hidden = true;
     }
 
-    /* What a press that asks the browser takes with it: its turn and the text the box holds. */
+    /* What a press that asks the browser takes with it: its turn, how many times the reader
+       had copied or cut on the page, and the text the box holds. */
     function taken() {
-      return {turn: turn, text: box.value};
+      return {turn: turn, clips: clips, text: box.value};
     }
 
     /* Whether an answer may still act for its press: no press, change to the text or leaving
        came after it, and the box holds the text the press took. */
     function current(mine) {
       return mine.turn === turn && mine.text === box.value;
+    }
+
+    /* Whether a waiting Copy may still act: it is current, and the reader has not copied or
+       cut anything on the page since its press. What the reader copied or cut is the newer
+       thing on the clipboard, and a Copy answered after it leaves it there. */
+    function standing(mine) {
+      return current(mine) && mine.clips === clips;
+    }
+
+    /* A copy or a cut anywhere on the page, counted unless it is the one the copy command
+       below makes for this page. It starts no turn: the line, the offer and a waiting paste
+       stay as they are. */
+    function clipped() {
+      if (!own) {
+        clips += 1;
+      }
     }
 
     /* Whether the reader moved the focus to something else on the page since a press that
@@ -666,7 +688,7 @@
       }
 
       function copied() {
-        if (current(mine)) {
+        if (standing(mine)) {
           say(part ? "Copied the selected text." : "Copied " + counted(text) + ".");
         }
       }
@@ -692,18 +714,20 @@
         var moved = movedFrom(had);
         var was = [box.selectionStart, box.selectionEnd, box.selectionDirection];
         var top = box.scrollTop;
-        if (!current(mine)) {
+        if (!standing(mine)) {
           return;
         }
         box.focus({preventScroll: moved});
         took = document.activeElement === box && !box.closest("details:not([open])");
         if (took) {
           box.setSelectionRange(part ? start : 0, part ? end : text.length);
+          own = true;
           try {
             done = document.execCommand("copy");
           } catch (error) {
             done = false;
           }
+          own = false;
         }
         if (done || (took && moved)) {
           box.setSelectionRange(was[0], was[1], was[2]);
@@ -839,6 +863,8 @@
     tools.addEventListener("click", pressed);
     offer.addEventListener("click", pressed);
     box.addEventListener("input", moveOn);
+    document.addEventListener("copy", clipped);
+    document.addEventListener("cut", clipped);
     window.addEventListener("pagehide", moveOn);
     window.addEventListener("pageshow", function (event) {
       if (event.persisted) {

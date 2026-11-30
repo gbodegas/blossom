@@ -265,7 +265,7 @@ TOOLS_SHOWN = "    tools.hidden = false;\n  });\n})();\n"
 """The script's last act for a box is to show its tools."""
 TURN = (
     "    var turn = 0;\n",
-    "    function taken() {\n      return {turn: turn, text: box.value};\n    }\n",
+    "    function taken() {\n      return {turn: turn, clips: clips, text: box.value};\n    }\n",
     "    function current(mine) {\n"
     "      return mine.turn === turn && mine.text === box.value;\n"
     "    }\n",
@@ -280,7 +280,8 @@ TURN = (
     "    });\n",
 )
 """The one turn, as the script holds it: counted from nothing; what a press takes with it, its
-turn and the box's text; the question an answer asks before it acts, both still the same; a
+turn, the box's text and how many times the reader had copied or cut on the page; the
+question an answer asks before it acts, the turn and the text both still the same; a
 press starting a turn and clearing the line before it does anything; and a change to the
 text, a leaving of the page and a page brought back from the browser's cache each starting a
 turn, ending the offer and clearing the line."""
@@ -307,13 +308,33 @@ FOCUS_TAKEN = (
     '        took = document.activeElement === box && !box.closest("details:not([open])");\n'
     "        if (took) {\n"
     "          box.setSelectionRange(part ? start : 0, part ? end : text.length);\n"
+    "          own = true;\n"
     "          try {\n"
     '            done = document.execCommand("copy");\n'
+    "          } catch (error) {\n"
+    "            done = false;\n"
+    "          }\n"
+    "          own = false;\n"
 )
 """The copy command's own lines, whole: the box is asked to take the focus, the script looks
 at once whether it did and whether it sits in a fold that is closed (a browser goes on
 reporting a box hidden that way as focused for a moment), and only then selects what the
-press meant and runs the command."""
+press meant and runs the command, marked as the page's own for as long as it runs."""
+CLIPS = (
+    "    var clips = 0;\n",
+    "    var own = false;\n",
+    "    function standing(mine) {\n      return current(mine) && mine.clips === clips;\n    }\n",
+    "    function clipped() {\n      if (!own) {\n        clips += 1;\n      }\n    }\n",
+    '    document.addEventListener("copy", clipped);\n',
+    '    document.addEventListener("cut", clipped);\n',
+    "        if (standing(mine)) {\n          say(part ?",
+    "        if (!standing(mine)) {\n          return;\n        }\n        box.focus(",
+)
+"""A copy or cut the reader makes anywhere on the page is the newer thing on the clipboard:
+the script counts them, leaving out the copy its own command makes; a waiting Copy goes on
+only while its turn is current, the text is the press's and that count has not moved; and
+both of a Copy's answers, the one that says it copied and the one that goes on to the copy
+command, ask exactly that."""
 DIRECTION = (
     "direction: box.selectionDirection",
     "      box.setSelectionRange(kept.start, kept.end, kept.direction);\n",
@@ -500,8 +521,11 @@ def test_the_script_keeps_one_turn_for_the_line_and_for_what_a_press_waits_for()
     """The lines that keep the turn are each in the script once, as written. Two places start
     a turn: a press, and the one function for a change to the text, a leaving and a page
     brought back from the cache. Copy and Paste each take their turn once, and four answers
-    ask whether it is still theirs: a copy done, a copy sent on to the copy command, a paste
-    handed over and a paste refused. The offer ends in three places only (that one function,
+    ask whether it is still theirs: a paste handed over and a paste refused ask the turn and
+    the text; a copy done and a copy sent on to the copy command ask, through one more
+    question, also whether the reader copied or cut anything on the page meanwhile. A copy
+    or cut by the reader starts no turn, so it leaves the line, the offer and a waiting
+    paste alone. The offer ends in three places only (that one function,
     a paste that went in and Put it back), so a press of Select all, Copy or Erase leaves it
     standing: the function that ends it is called three times, each call held where it
     belongs (in that one function, right after a paste went in, and in Put it back), so a
@@ -514,7 +538,12 @@ def test_the_script_keeps_one_turn_for_the_line_and_for_what_a_press_waits_for()
         assert script.count(lines) == 1, lines
     assert script.count("turn += 1;") == 2
     assert script.count("var mine = taken();") == 2
-    assert script.count("current(mine)") == 5
+    assert script.count("current(mine)") == 4
+    assert script.count("standing(mine)") == 3
+    for lines in CLIPS:
+        assert script.count(lines) == 1, lines
+    assert script.count("clips += 1;") == 1
+    assert script.count(" own = ") == 3
     assert script.count("forget();") == 3
     for lines in OFFER_ENDS:
         assert script.count(lines) == 1, lines
