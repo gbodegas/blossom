@@ -12,8 +12,12 @@ press did, the offer to put erased text back, hidden until Erase, and the paste-
 No tool carries a name or submits: the form sends its one field, the text, by its one submit.
 
 The script holds each sentence a press can say once, as written, and makes the Paste button
-only inside the branch that found clipboard reading. What a browser does with the script (the
-selection, the caret, the clipboard, the focus) is measured in a browser, apart from this suite.
+only inside the branch that found clipboard reading. It keeps one turn for the line and for
+whatever a press still waits for from the browser: a turn starts at every press, at every
+change the reader makes to the text, and when the page is left, and a later answer acts only
+while its press's turn is the current one and the box holds the text of the press. What a
+browser does with the script (the selection, the caret, the clipboard, the focus, an answer
+that comes late) is measured in a browser, apart from this suite.
 """
 
 import pathlib
@@ -243,10 +247,46 @@ PASTE_MADE = (
 """What that branch does: makes the Paste button as the page writes the other tools, a picture
 drawn in an empty copy of one of theirs, its name as a tooltip and as a label; hides the
 paste-by-hand line; and puts the button among the tools, before Erase."""
-PASTE_READS = "    function pasteIn() {\n      board.readText().then(function (text) {\n"
-"""The clipboard is read by the first line of what the Paste press does."""
+PASTE_READS = (
+    "    function pasteIn() {\n"
+    "      var mine = taken();\n"
+    "      var start = box.selectionStart;\n"
+    "      var end = box.selectionEnd;\n"
+    "      var had = document.activeElement;\n"
+    "      board.readText().then(function (text) {\n"
+)
+"""The Paste press takes its turn, the box's text, the range to replace and what has the
+focus, and only then reads the clipboard: the range and the limit are those of the press."""
 TOOLS_SHOWN = "    tools.hidden = false;\n  });\n})();\n"
 """The script's last act for a box is to show its tools."""
+TURN = (
+    "    var turn = 0;\n",
+    "    function taken() {\n      return {turn: turn, text: box.value};\n    }\n",
+    "    function current(mine) {\n"
+    "      return mine.turn === turn && mine.text === box.value;\n"
+    "    }\n",
+    '        turn += 1;\n        say("");\n        acts[name]();\n',
+    '    function moveOn() {\n      turn += 1;\n      forget();\n      say("");\n    }\n',
+    '    box.addEventListener("input", moveOn);\n',
+    '    window.addEventListener("pagehide", moveOn);\n',
+    '    window.addEventListener("pageshow", function (event) {\n'
+    "      if (event.persisted) {\n"
+    "        moveOn();\n"
+    "      }\n"
+    "    });\n",
+)
+"""The one turn, as the script holds it: counted from nothing; what a press takes with it, its
+turn and the box's text; the question an answer asks before it acts, both still the same; a
+press starting a turn and clearing the line before it does anything; and a change to the
+text, a leaving of the page and a page brought back from the browser's cache each starting a
+turn, ending the offer and clearing the line."""
+DIRECTION = (
+    "direction: box.selectionDirection",
+    "      box.setSelectionRange(kept.start, kept.end, kept.direction);\n",
+    "        box.setSelectionRange(was[0], was[1], was[2]);\n",
+)
+"""A selection goes back with the direction it had: the one Erase took, and the one the copy
+command found just before it selected what to copy."""
 
 
 def settings_in(tmp_path: pathlib.Path, **environ: str) -> Settings:
@@ -399,8 +439,9 @@ def test_the_script_holds_each_sentence_a_press_can_say_once() -> None:
 def test_the_script_makes_the_paste_button_only_where_clipboard_reading_was_found() -> None:
     """The lines that make the Paste button, put it among the tools and hide the paste-by-hand
     line are each in the script once, inside the one branch that found clipboard reading, up
-    to that branch's last line. The script reads the clipboard in one place, the first line
-    of what the Paste press does, and writes it in one place; and it shows the tools once."""
+    to that branch's last line. The script reads the clipboard in one place, once the Paste
+    press has taken its turn, its range and the focus, and writes it in one place; and it
+    shows the tools once."""
     script = SCRIPT.read_text(encoding="utf-8")
 
     assert script.count(READING_FOUND) == 1
@@ -417,3 +458,30 @@ def test_the_script_makes_the_paste_button_only_where_clipboard_reading_was_foun
     assert script.count('document.execCommand("copy")') == 1
     assert script.count(TOOLS_SHOWN) == 1
     assert script.count("tools.hidden = false;") == 1
+
+
+def test_the_script_keeps_one_turn_for_the_line_and_for_what_a_press_waits_for() -> None:
+    """The lines that keep the turn are each in the script once, as written. Two places start
+    a turn: a press, and the one function for a change to the text, a leaving and a page
+    brought back from the cache. Copy and Paste each take their turn once, and four answers
+    ask whether it is still theirs: a copy done, a copy sent on to the copy command, a paste
+    handed over and a paste refused. The offer ends in three places only (that one function,
+    a paste that went in and Put it back), so a press of Select all, Copy or Erase leaves it
+    standing: the function that ends it is called three times, and the two lines that end it,
+    the kept text dropped and the offer hidden, are in the script nowhere else. A selection
+    is put back with its direction."""
+    script = SCRIPT.read_text(encoding="utf-8")
+
+    for lines in TURN:
+        assert script.count(lines) == 1, lines
+    assert script.count("turn += 1;") == 2
+    assert script.count("var mine = taken();") == 2
+    assert script.count("current(mine)") == 5
+    assert script.count("forget();") == 3
+    assert script.count("      erased = null;\n      offer.hidden = true;\n") == 1
+    assert script.count("erased = null;") == 2
+    assert script.count("    var erased = null;\n") == 1
+    assert script.count("offer.hidden = true;") == 1
+    for line in DIRECTION:
+        assert script.count(line) == 1, line
+    assert script.count('box.setRangeText(given, start, end, "end");') == 1

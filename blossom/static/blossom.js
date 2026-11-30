@@ -56,10 +56,12 @@
   label. None sends anything or submits the form, and a line under
   the box says what the last press did. A Paste button exists only where the
   browser offers clipboard reading; elsewhere the page's line on pasting by
-  hand stays. A copy or a paste the browser refuses is said as refused, never
-  as done. Erase keeps what it took until the reader changes the text, so Put
-  it back returns it. Without this file the tools stay hidden and the line on
-  pasting by hand shows.
+  hand stays. A copy or a paste the browser refuses is never said as done; it
+  is said as refused unless the reader has pressed another tool, changed the
+  text or left the page since, and an answer that comes after any of those
+  changes nothing. Erase keeps what it took until the reader changes the text
+  or leaves the page, so Put it back returns it. Without this file the tools
+  stay hidden and the line on pasting by hand shows.
 */
 (function () {
   "use strict";
@@ -574,13 +576,18 @@
   });
 
   /* The tools beside a text box. The line under the box says what the last press did and
-     clears when the reader changes the text. Copy takes the selected part, or all of the text
-     when no part is selected, and leaves the text, the selection and the caret as they were:
-     it asks the browser's clipboard first, then the browser's own copy command, and when
-     neither copies it says so and leaves the text selected for a copy by hand. Paste puts the
-     clipboard's text at the caret or in place of the selection, a Windows line end as one
-     line break, and nothing when the result would pass the box's limit. Erase keeps the text
-     and its selection until the reader changes the text, and Put it back returns both. */
+     clears when the reader changes the text. One turn owns that line and whatever a press
+     still waits for from the browser: a turn starts at every press, at every change the
+     reader makes to the text, and when the page is left. An answer the browser gives later
+     acts only while its press's turn is the current one and the box holds the text of the
+     press; otherwise it changes nothing and says nothing. Copy takes the selected part, or
+     all of the text when no part is selected, and leaves the text, the selection and the
+     focus as they were: it asks the browser's clipboard first, then the browser's own copy
+     command, and when neither copies it says so and leaves the text selected for a copy by
+     hand. Paste puts the clipboard's text at the caret of the press or in place of what was
+     selected at the press, a Windows line end as one line break, and nothing when the result
+     would pass the box's limit. Erase keeps the text and its selection until the reader
+     changes the text or leaves the page, and Put it back returns both. */
   Array.prototype.forEach.call(document.querySelectorAll("[data-text-tools]"), function (tools) {
     var box = document.getElementById(tools.getAttribute("data-text-tools"));
     var form = box ? box.form : null;
@@ -592,6 +599,7 @@
     }
     var board = navigator.clipboard || null;
     var erased = null;
+    var turn = 0;
     /* The lines of the Paste button's picture, a clipboard, on the grid the page's own
        pictures use. */
     var PASTE_PICTURE = [
@@ -615,6 +623,17 @@
       offer.hidden = true;
     }
 
+    /* What a press that asks the browser takes with it: its turn and the text the box holds. */
+    function taken() {
+      return {turn: turn, text: box.value};
+    }
+
+    /* Whether an answer may still act for its press: no press, change to the text or leaving
+       came after it, and the box holds the text the press took. */
+    function current(mine) {
+      return mine.turn === turn && mine.text === box.value;
+    }
+
     function selectAll() {
       if (!box.value) {
         say("There is no text to select.");
@@ -625,35 +644,53 @@
       say("Selected " + counted(box.value) + ".");
     }
 
-    function copy(press) {
+    function copy() {
+      var mine = taken();
       var start = box.selectionStart;
       var end = box.selectionEnd;
       /* A part is a selection that is neither empty nor all of the text. */
-      var part = start !== end && end - start < box.value.length;
-      var text = part ? box.value.slice(start, end) : box.value;
+      var part = start !== end && end - start < mine.text.length;
+      var text = part ? mine.text.slice(start, end) : mine.text;
       if (!text) {
         say("There is no text to copy.");
         return;
       }
 
       function copied() {
-        say(part ? "Copied the selected text." : "Copied " + counted(text) + ".");
+        if (current(mine)) {
+          say(part ? "Copied the selected text." : "Copied " + counted(text) + ".");
+        }
       }
 
-      /* The browser's own copy command copies what is selected in the box that has the focus.
-         After a copy the selection and the focus go back to where they were. */
+      /* The browser's own copy command copies what is selected in the box that has the focus,
+         so it selects what the press meant to copy. After a copy the selection with its
+         direction, the box's scroll and the focus go back to where they were just before:
+         the focus stays in the box when the box had it, goes back to what had it otherwise,
+         and is left nowhere when nothing had it. */
       function byCommand() {
         var done = false;
+        var had = document.activeElement;
+        var was = [box.selectionStart, box.selectionEnd, box.selectionDirection];
+        var top = box.scrollTop;
+        if (!current(mine)) {
+          return;
+        }
         box.focus();
-        box.setSelectionRange(part ? start : 0, part ? end : box.value.length);
+        box.setSelectionRange(part ? start : 0, part ? end : text.length);
         try {
           done = document.execCommand("copy");
         } catch (error) {
           done = false;
         }
         if (done) {
-          box.setSelectionRange(start, end);
-          press.focus();
+          box.setSelectionRange(was[0], was[1], was[2]);
+          box.scrollTop = top;
+          if (had !== box) {
+            box.blur();
+            if (had) {
+              had.focus({preventScroll: true});
+            }
+          }
           copied();
           return;
         }
@@ -670,29 +707,43 @@
       }
     }
 
+    /* The text goes in where the selection or the caret was at the press, and the box's limit
+       is counted against that range. The focus goes to the box, the caret after what went in,
+       unless the reader moved the focus to something else on the page while the browser was
+       asked: then it stays there. A focus that is on nothing counts as not moved. */
     function pasteIn() {
+      var mine = taken();
+      var start = box.selectionStart;
+      var end = box.selectionEnd;
+      var had = document.activeElement;
       board.readText().then(function (text) {
         var given = text.replace(/\r\n?/g, "\n");
-        var start = box.selectionStart;
-        var end = box.selectionEnd;
+        var has = document.activeElement;
+        if (!current(mine)) {
+          return;
+        }
         if (!given) {
           say("The clipboard holds no text, so nothing was pasted.");
           return;
         }
-        if (box.maxLength >= 0 && box.value.length - (end - start) + given.length > box.maxLength) {
+        if (box.maxLength >= 0 && mine.text.length - (end - start) + given.length > box.maxLength) {
           say(
             "That text is too long for the box, which holds " + box.maxLength +
               " characters. Nothing was pasted."
           );
           return;
         }
-        box.focus();
+        if (has === had || !has || has === document.body) {
+          box.focus();
+        }
         box.setRangeText(given, start, end, "end");
         forget();
         say("Pasted " + counted(given) + ".");
       }, function () {
-        byHand.hidden = false;
-        say("The browser did not hand over the clipboard, so nothing was pasted.");
+        if (current(mine)) {
+          byHand.hidden = false;
+          say("The browser did not hand over the clipboard, so nothing was pasted.");
+        }
       });
     }
 
@@ -701,7 +752,12 @@
         say("There is no text to erase.");
         return;
       }
-      erased = {text: box.value, start: box.selectionStart, end: box.selectionEnd};
+      erased = {
+        text: box.value,
+        start: box.selectionStart,
+        end: box.selectionEnd,
+        direction: box.selectionDirection
+      };
       box.value = "";
       box.focus();
       offer.hidden = false;
@@ -715,7 +771,7 @@
       }
       box.value = kept.text;
       box.focus();
-      box.setSelectionRange(kept.start, kept.end);
+      box.setSelectionRange(kept.start, kept.end, kept.direction);
       forget();
       say("Put back " + counted(kept.text) + ".");
     }
@@ -732,16 +788,30 @@
       var press = event.target.closest ? event.target.closest("button[data-text-tool]") : null;
       var name = press ? press.getAttribute("data-text-tool") : "";
       if (Object.prototype.hasOwnProperty.call(acts, name)) {
-        acts[name](press);
+        turn += 1;
+        say("");
+        acts[name]();
       }
+    }
+
+    /* The reader changed the text or left the page: a new turn, the offer gone, the line
+       clear. Typing, and the browser's own paste or cut, change the text. So a page the
+       browser keeps and shows again offers nothing and holds no erased text, while a tab that
+       is only hidden and shown again keeps its offer. */
+    function moveOn() {
+      turn += 1;
+      forget();
+      say("");
     }
 
     tools.addEventListener("click", pressed);
     offer.addEventListener("click", pressed);
-    /* Typing, or the browser's own paste or cut, ends the offer and clears the line. */
-    box.addEventListener("input", function () {
-      forget();
-      say("");
+    box.addEventListener("input", moveOn);
+    window.addEventListener("pagehide", moveOn);
+    window.addEventListener("pageshow", function (event) {
+      if (event.persisted) {
+        moveOn();
+      }
     });
 
     if (board && typeof board.readText === "function") {

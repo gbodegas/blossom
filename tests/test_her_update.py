@@ -551,7 +551,7 @@ SET_BY_THE_SCRIPT: Final = re.compile(
     r"(?<![\w-])(fresh|seen)(?![\w-])|\[\s*class\s*[~|^$*]?=|\[\s*aria-hidden", re.IGNORECASE
 )
 
-SCRIPT: Final = "57c9f33bdba432a71f02ca10070efb1b52514922cba8d59f971790738bd03f2f"
+SCRIPT: Final = "c3e4f840fada9631d507be1f9214365b3a2487824057a4adb9c0bd1a4ad18299"
 """The SHA-256 of blossom.js as checked in a browser: any line of it can reach the petal."""
 
 LIFECYCLE: Final = (
