@@ -882,6 +882,10 @@ def date_room(sheet: Sheet, page: str, view: View) -> list[float]:
 ADDING_CONTROLS = [
     ("summary", "Add assignments"),
     ("label", "School text"),
+    ("button", "Select all"),
+    ("button", "Copy"),
+    ("button", "Erase"),
+    ("button", "Put it back"),
     ("button", "Preview assignments"),
     ("label", "Course"),
     ("label", "Assignment title"),
@@ -3547,15 +3551,17 @@ def test_the_columns_check_fails_when_a_column_can_outgrow_the_form_or_changes_w
 
 
 # The paste form is laid out as a form that asks for a decision, so the rule for those forms
-# breaks a word in its button too: with the Add assignments rule gone or narrowed, that button
-# still breaks its word.
-DECIDED = "Preview assignments"
+# breaks a word in each of its buttons too, its submit and the tools beside its box: with the
+# Add assignments rule gone or narrowed, those buttons still break their words.
+DECIDED = ("Select all", "Copy", "Erase", "Put it back", "Preview assignments")
 
 
 @pytest.mark.parametrize(
     ("becomes", "missed"),
     [
-        pytest.param("", [name for _, name in ADDING_CONTROLS if name != DECIDED], id="no-rule"),
+        pytest.param(
+            "", [name for _, name in ADDING_CONTROLS if name not in DECIDED], id="no-rule"
+        ),
         pytest.param(
             ADDING_RULE.replace("anywhere", "break-word"),
             [name for _, name in ADDING_CONTROLS],
@@ -3591,7 +3597,7 @@ DECIDED = "Preview assignments"
         ),
         pytest.param(
             ADDING_RULE.replace(",\n#add-assignments button", ""),
-            [name for tag, name in ADDING_CONTROLS if tag == "button" and name != DECIDED],
+            [name for tag, name in ADDING_CONTROLS if tag == "button" and name not in DECIDED],
             id="labels-only",
         ),
     ],

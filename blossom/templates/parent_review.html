@@ -747,9 +747,26 @@
 08 Geometry - Due: Book Covers:
 Cover both books with paper.</pre>
       </details>
+      {#
+        The tools beside the box send nothing and carry no name. They are written hidden, and
+        the page script shows them, so a page without the script offers no press that does
+        nothing. The page writes no Paste button: the script adds one only where the browser
+        offers clipboard reading, and hides the paste-by-hand line there. Under the box: what a
+        press did, the offer to put erased text back, and how to paste by hand.
+      #}
       <form method="post" action="/parent/inbox/read" class="decision">
         <label for="paste-text">School text</label>
+        <p class="text-tools" role="group" aria-label="School text tools" data-text-tools="paste-text" hidden>
+          <button type="button" class="secondary" data-text-tool="select-all">Select all</button>
+          <button type="button" class="secondary" data-text-tool="copy">Copy</button>
+          <button type="button" class="secondary" data-text-tool="erase">Erase</button>
+        </p>
         <textarea id="paste-text" name="text" rows="10" maxlength="{{ text_max_length }}" placeholder="Paste here"{% if problem_field == "text" %} aria-invalid="true" aria-describedby="problem" autofocus{% endif %}>{{ paste }}</textarea>
+        <p class="helper" role="status" data-text-tools-said></p>
+        <p class="text-tools" data-text-tools-offer hidden>
+          <button type="button" class="secondary" data-text-tool="put-back">Put it back</button>
+        </p>
+        <p class="helper" data-paste-by-hand>To paste, press and hold in the box and choose Paste. On a keyboard, press Ctrl and V, or Command and V.</p>
         <div class="actions">
           <button type="submit" class="primary">Preview assignments</button>
         </div>

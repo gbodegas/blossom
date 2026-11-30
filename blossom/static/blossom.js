@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Gerardo Bodegas Martinez
 /*
-  Five enhancements, and every page works with this file absent.
+  Six enhancements, and every page works with this file absent.
 
   The first is for the forms whose press takes a while, such as making a plan
   or uploading screenshots: say what the press is doing, keep saying so as the
@@ -50,6 +50,15 @@
   is shown again, so the page never says it removed or replaced a file once
   the files are sent. Without this file the browser's line still shows, beside
   the page's line that choosing sends nothing.
+
+  The sixth shows the tools beside the School text box: Select all, Copy,
+  Paste and Erase. None sends anything or submits the form, and a line under
+  the box says what the last press did. A Paste button exists only where the
+  browser offers clipboard reading; elsewhere the page's line on pasting by
+  hand stays. A copy or a paste the browser refuses is said as refused, never
+  as done. Erase keeps what it took until the reader changes the text, so Put
+  it back returns it. Without this file the tools stay hidden and the line on
+  pasting by hand shows.
 */
 (function () {
   "use strict";
@@ -561,5 +570,180 @@
     picker.addEventListener("change", chose);
     window.addEventListener("pageshow", handBack);
     window.addEventListener("pagehide", release);
+  });
+
+  /* The tools beside a text box. The line under the box says what the last press did and
+     clears when the reader changes the text. Copy takes the selected part, or all of the text
+     when no part is selected, and leaves the text, the selection and the caret as they were:
+     it asks the browser's clipboard first, then the browser's own copy command, and when
+     neither copies it says so and leaves the text selected for a copy by hand. Paste puts the
+     clipboard's text at the caret or in place of the selection, a Windows line end as one
+     line break, and nothing when the result would pass the box's limit. Erase keeps the text
+     and its selection until the reader changes the text, and Put it back returns both. */
+  Array.prototype.forEach.call(document.querySelectorAll("[data-text-tools]"), function (tools) {
+    var box = document.getElementById(tools.getAttribute("data-text-tools"));
+    var form = box ? box.form : null;
+    var said = form ? form.querySelector("[data-text-tools-said]") : null;
+    var offer = form ? form.querySelector("[data-text-tools-offer]") : null;
+    var byHand = form ? form.querySelector("[data-paste-by-hand]") : null;
+    if (!said || !offer || !byHand) {
+      return;
+    }
+    var board = navigator.clipboard || null;
+    var erased = null;
+
+    /* How many lines a text has, a closing line break not adding one. */
+    function counted(text) {
+      var lines = text.split("\n").length - (text.slice(-1) === "\n" ? 1 : 0);
+      return lines === 1 ? "1 line" : lines + " lines";
+    }
+
+    function say(words) {
+      said.textContent = words;
+    }
+
+    function forget() {
+      erased = null;
+      offer.hidden = true;
+    }
+
+    function selectAll() {
+      if (!box.value) {
+        say("There is no text to select.");
+        return;
+      }
+      box.focus();
+      box.setSelectionRange(0, box.value.length);
+      say("Selected " + counted(box.value) + ".");
+    }
+
+    function copy(press) {
+      var start = box.selectionStart;
+      var end = box.selectionEnd;
+      var part = start !== end;
+      var text = part ? box.value.slice(start, end) : box.value;
+      if (!text) {
+        say("There is no text to copy.");
+        return;
+      }
+
+      function copied() {
+        say(part ? "Copied the selected text." : "Copied " + counted(text) + ".");
+      }
+
+      /* The browser's own copy command copies what is selected in the box that has the focus.
+         After a copy the selection and the focus go back to where they were. */
+      function byCommand() {
+        var done = false;
+        box.focus();
+        box.setSelectionRange(part ? start : 0, part ? end : box.value.length);
+        try {
+          done = document.execCommand("copy");
+        } catch (error) {
+          done = false;
+        }
+        if (done) {
+          box.setSelectionRange(start, end);
+          press.focus();
+          copied();
+          return;
+        }
+        say(
+          "The browser did not allow copying, so nothing was copied. The text is selected: press " +
+            "and hold it and choose Copy, or on a keyboard press Ctrl and C, or Command and C."
+        );
+      }
+
+      if (board && typeof board.writeText === "function") {
+        board.writeText(text).then(copied, byCommand);
+      } else {
+        byCommand();
+      }
+    }
+
+    function pasteIn() {
+      board.readText().then(function (text) {
+        var given = text.replace(/\r\n?/g, "\n");
+        var start = box.selectionStart;
+        var end = box.selectionEnd;
+        if (!given) {
+          say("The clipboard holds no text, so nothing was pasted.");
+          return;
+        }
+        if (box.maxLength >= 0 && box.value.length - (end - start) + given.length > box.maxLength) {
+          say(
+            "That text is too long for the box, which holds " + box.maxLength +
+              " characters. Nothing was pasted."
+          );
+          return;
+        }
+        box.focus();
+        box.setRangeText(given, start, end, "end");
+        forget();
+        say("Pasted " + counted(given) + ".");
+      }, function () {
+        byHand.hidden = false;
+        say("The browser did not hand over the clipboard, so nothing was pasted.");
+      });
+    }
+
+    function erase() {
+      if (!box.value) {
+        say("There is no text to erase.");
+        return;
+      }
+      erased = {text: box.value, start: box.selectionStart, end: box.selectionEnd};
+      box.value = "";
+      box.focus();
+      offer.hidden = false;
+      say("Erased.");
+    }
+
+    function putBack() {
+      var kept = erased;
+      if (kept === null) {
+        return;
+      }
+      box.value = kept.text;
+      box.focus();
+      box.setSelectionRange(kept.start, kept.end);
+      forget();
+      say("Put back " + counted(kept.text) + ".");
+    }
+
+    var acts = {
+      "select-all": selectAll,
+      "copy": copy,
+      "paste": pasteIn,
+      "erase": erase,
+      "put-back": putBack
+    };
+
+    function pressed(event) {
+      var press = event.target.closest ? event.target.closest("button[data-text-tool]") : null;
+      var name = press ? press.getAttribute("data-text-tool") : "";
+      if (Object.prototype.hasOwnProperty.call(acts, name)) {
+        acts[name](press);
+      }
+    }
+
+    tools.addEventListener("click", pressed);
+    offer.addEventListener("click", pressed);
+    /* Typing, or the browser's own paste or cut, ends the offer and clears the line. */
+    box.addEventListener("input", function () {
+      forget();
+      say("");
+    });
+
+    if (board && typeof board.readText === "function") {
+      var paste = document.createElement("button");
+      paste.type = "button";
+      paste.className = "secondary";
+      paste.setAttribute("data-text-tool", "paste");
+      paste.textContent = "Paste";
+      byHand.hidden = true;
+      tools.insertBefore(paste, tools.querySelector("[data-text-tool='erase']"));
+    }
+    tools.hidden = false;
   });
 })();

@@ -2012,6 +2012,27 @@ select[aria-invalid="true"] {
   overflow-wrap: anywhere;
 }
 
+/* The presses beside the School text box, and the offer to put erased text back, are a row of
+   whole buttons that wraps. A row's display would draw a group that carries hidden, so the
+   second rule keeps it undrawn. */
+.text-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.text-tools[hidden] {
+  display: none;
+}
+
+/* The line that says what a press did is on the page before any press, so a screen reader
+   hears its first words. While it is empty it gives back half of the form's gap above it and
+   half below, leaving one gap where it stands. */
+.helper[data-text-tools-said]:empty {
+  margin-block: -0.375rem;
+}
+
 /* Needs you and Recent activity list their rows as compact rows: the kind in the cards'
    small label, the title as a link, then what happened. A hairline sets each row apart
    from the one above it, in place of a card's surface. The rows carry no side padding, so
