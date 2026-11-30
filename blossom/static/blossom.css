@@ -2012,14 +2012,18 @@ select[aria-invalid="true"] {
   overflow-wrap: anywhere;
 }
 
-/* The presses beside the School text box, and the offer to put erased text back, are a row of
-   whole buttons that wraps. A row's display would draw a group that carries hidden, so the
-   second rule keeps it undrawn. */
+/* The presses beside the School text box, and the offer to put erased text back, are a row
+   that wraps. Its presses stand 0.75rem apart each way, and the row is padded above and below
+   by a pixel more than half of that, so the place where a press answers, which reaches that
+   half past its own edge, stays inside the row and never lies over another press or another
+   control, wherever a browser rounds a line to. A row's display would draw a group that
+   carries hidden, so the second rule keeps it undrawn. */
 .text-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem 0.5rem;
+  gap: 0.75rem;
   margin: 0;
+  padding-block: 0.4375rem;
 }
 
 .text-tools[hidden] {
@@ -2037,21 +2041,37 @@ select[aria-invalid="true"] {
   gap: 0 1rem;
 }
 
-/* A press beside the box is there for convenience and stays out of the way: quiet words in
-   the soft color of a helper line, a step smaller than body text, with no edge and no fill
-   until hover, so the form's own button is the one that stands out. It is 32 pixels high at
-   ordinary text, and the last rule reaches 6 pixels past its edge above and below, so the
-   place a finger can press is still 44 pixels high; the row's gap keeps two lines of presses
-   from sharing that reach. */
+/* A press beside the box is there for convenience and stays out of the way: a small picture
+   in the soft color of a helper line, with no edge and no fill until hover, so the form's own
+   button is the one that stands out. It is 32 pixels square at ordinary text, its picture 20,
+   and the last rule reaches 6 pixels past its edge on every side, so the place a finger can
+   press is 44 pixels square. The text rules are for the words beside the picture of the
+   put-back offer. */
 .text-tools button {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-width: 2rem;
   min-height: 2rem;
-  padding: 0.2rem 0.5rem;
+  padding: 0 0.25rem;
+  border-radius: 0.5rem;
   background: transparent;
   color: var(--text-soft);
   font-family: var(--font-body);
   font-size: 0.85rem;
   font-weight: 500;
+}
+
+.text-tools svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .text-tools button:hover {
@@ -2061,7 +2081,7 @@ select[aria-invalid="true"] {
 .text-tools button::after {
   content: "";
   position: absolute;
-  inset: calc(-0.375rem - 1.5px) -1.5px;
+  inset: calc(-0.375rem - 1.5px);
 }
 
 /* The line that says what a press did is on the page before any press, so a screen reader

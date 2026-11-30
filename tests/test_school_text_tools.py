@@ -2,7 +2,8 @@
 # Copyright (C) 2026 Gerardo Bodegas Martinez
 """The tools beside the School text box on Family review: Select all, Copy, Paste and Erase.
 
-The page writes the tools between the box's label and the box, hidden until the page script
+Each tool is a small picture with its name as a tooltip and as the label a screen reader
+says. The page writes the tools at the end of the label's line, hidden until the page script
 shows them, so a page without the script offers no press that does nothing. It writes no Paste
 button: the script adds one only where the browser offers clipboard reading, and everywhere
 else the line that says how to paste by hand stays. Under the box sit the line that says what a
@@ -35,15 +36,65 @@ FORM = re.compile(
     r'<form method="post" action="/parent/inbox/read" class="decision">(.*?)</form>', re.S
 )
 LABEL = '<label for="paste-text">School text</label>'
+PICTURES = {
+    "select-all": (
+        "M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8",
+        "M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8",
+        "M20 16v1.5a2.5 2.5 0 0 1-2.5 2.5H16",
+        "M8 20H6.5A2.5 2.5 0 0 1 4 17.5V16",
+        "M11 4h2M11 20h2M4 11v2M20 11v2",
+        "M8.5 12.3l2.4 2.4 4.6-5.2",
+    ),
+    "copy": (
+        "M10.5 8h7a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 8 17.5v-7"
+        "A2.5 2.5 0 0 1 10.5 8z",
+        "M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8",
+    ),
+    "erase": (
+        "M9.2 5h9.3A2.5 2.5 0 0 1 21 7.5v9a2.5 2.5 0 0 1-2.5 2.5H9.2a2.5 2.5 0 0 1-2-1L3 12"
+        "l4.2-6a2.5 2.5 0 0 1 2-1z",
+        "M12 9.5l5 5M17 9.5l-5 5",
+    ),
+    "put-back": ("M8 5L3.5 9.5 8 14", "M3.5 9.5H14a6 6 0 0 1 0 12h-4"),
+}
+"""The lines of each picture the page writes, on a 24 by 24 grid: a dashed frame with a check
+for Select all, two sheets for Copy, a key that erases for Erase, an arrow turning back for
+Put it back."""
+PASTE_PICTURE = (
+    "M9 5H7.5A2.5 2.5 0 0 0 5 7.5v11A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5v-11"
+    "A2.5 2.5 0 0 0 16.5 5H15",
+    "M10.5 3h3A1.5 1.5 0 0 1 15 4.5v1A1.5 1.5 0 0 1 13.5 7h-3A1.5 1.5 0 0 1 9 5.5v-1"
+    "A1.5 1.5 0 0 1 10.5 3z",
+    "M9 12h6M9 16h4",
+)
+"""The lines of the Paste button's picture, a clipboard, which the script draws."""
+
+
+def picture(lines: tuple[str, ...]) -> str:
+    """A picture as the page writes it: hidden from a screen reader, never a stop for the Tab
+    key."""
+    drawn = "".join(f'<path d="{line}"/>' for line in lines)
+    return f'<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">{drawn}</svg>'
+
+
+def tool(name: str, words: str) -> str:
+    """A tool as the page writes it: its picture, with its name as a tooltip and as the label a
+    screen reader says."""
+    return (
+        f'<button type="button" data-text-tool="{name}" title="{words}" aria-label="{words}">'
+        f"{picture(PICTURES[name])}</button>"
+    )
+
+
 TOOLS = (
     '<p class="text-tools" role="group" aria-label="School text tools" '
     'data-text-tools="paste-text" hidden>'
-    '<button type="button" data-text-tool="select-all">Select all</button>'
-    '<button type="button" data-text-tool="copy">Copy</button>'
-    '<button type="button" data-text-tool="erase">Erase</button>'
-    "</p>"
+    + tool("select-all", "Select all")
+    + tool("copy", "Copy")
+    + tool("erase", "Erase")
+    + "</p>"
 )
-"""The tools as the page writes them: three presses, no Paste, hidden until the script shows
+"""The tools as the page writes them: three pictures, no Paste, hidden until the script shows
 them."""
 LINE = '<div class="text-tools-line">' + LABEL + TOOLS + "</div>"
 """The label and the tools share one line, the tools at its end, so they take no line of their
@@ -56,9 +107,12 @@ BOX = re.compile(
 SAID = '<p class="helper" role="status" data-text-tools-said></p>'
 OFFER = (
     '<p class="text-tools" data-text-tools-offer hidden>'
-    '<button type="button" data-text-tool="put-back">Put it back</button>'
-    "</p>"
+    '<button type="button" data-text-tool="put-back">'
+    + picture(PICTURES["put-back"])
+    + "<span>Put it back</span></button></p>"
 )
+"""The offer after Erase: its picture with its words shown, since it stands alone under the
+box."""
 BY_HAND = (
     '<p class="helper" data-paste-by-hand>To paste, press and hold in the box and choose '
     "Paste. On a keyboard, press Ctrl and V, or Command and V.</p>"
@@ -70,12 +124,14 @@ SUBMIT = (
 TOOLS_RULE = """.text-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem 0.5rem;
+  gap: 0.75rem;
   margin: 0;
+  padding-block: 0.4375rem;
 }
 """
-"""The tools and the put-back offer are a row of whole buttons that wraps, its lines 0.75rem
-apart: twice the reach of a press past its own edge."""
+"""The tools and the put-back offer are a row that wraps, its presses 0.75rem apart each way,
+twice the reach of a press past its own edge, and padded above and below by a little more
+than that reach, so the place where a press answers stays inside the row."""
 LINE_RULE = """.text-tools-line {
   display: flex;
   flex-wrap: wrap;
@@ -88,8 +144,14 @@ LINE_RULE = """.text-tools-line {
 tools take the next line."""
 PRESS_RULE = """.text-tools button {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-width: 2rem;
   min-height: 2rem;
-  padding: 0.2rem 0.5rem;
+  padding: 0 0.25rem;
+  border-radius: 0.5rem;
   background: transparent;
   color: var(--text-soft);
   font-family: var(--font-body);
@@ -97,8 +159,20 @@ PRESS_RULE = """.text-tools button {
   font-weight: 500;
 }
 """
-"""A press beside the box is small and quiet: 2rem high, the soft color of a helper line, body
-text a step smaller, no edge and no fill."""
+"""A press beside the box is small and quiet: 2rem square around its picture, the soft color
+of a helper line, no edge and no fill. The text rules are for the words beside Put it back's
+picture."""
+PICTURE_RULE = """.text-tools svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+"""
+"""A picture is drawn in lines of the press's own color, 1.25rem square."""
 HOVER_RULE = """.text-tools button:hover {
   background: var(--slate-bg);
 }
@@ -106,10 +180,10 @@ HOVER_RULE = """.text-tools button:hover {
 REACH_RULE = """.text-tools button::after {
   content: "";
   position: absolute;
-  inset: calc(-0.375rem - 1.5px) -1.5px;
+  inset: calc(-0.375rem - 1.5px);
 }
 """
-"""The place a finger can press reaches 0.375rem past a press's edge above and below, which
+"""The place a finger can press reaches 0.375rem past a press's edge on every side, which
 with its 2rem makes the 2.75rem every control of the app is high."""
 HIDDEN_RULE = """.text-tools[hidden] {
   display: none;
@@ -153,14 +227,22 @@ READING_FOUND = '    if (board && typeof board.readText === "function") {\n'
 """The branch taken only where the browser offers clipboard reading."""
 PASTE_MADE = (
     '      var paste = document.createElement("button");\n',
+    '      var drawn = tools.querySelector("svg").cloneNode(false);\n',
     '      paste.type = "button";\n',
     '      paste.setAttribute("data-text-tool", "paste");\n',
-    '      paste.textContent = "Paste";\n',
+    '      paste.title = "Paste";\n',
+    '      paste.setAttribute("aria-label", paste.title);\n',
+    "      PASTE_PICTURE.forEach(function (d) {\n",
+    '        var line = document.createElementNS(drawn.namespaceURI, "path");\n',
+    '        line.setAttribute("d", d);\n',
+    "        drawn.appendChild(line);\n",
+    "      paste.appendChild(drawn);\n",
     "      byHand.hidden = true;\n",
     "      tools.insertBefore(paste, tools.querySelector(\"[data-text-tool='erase']\"));\n",
 )
-"""What that branch does: makes the Paste button, hides the paste-by-hand line and puts the
-button among the tools, before Erase."""
+"""What that branch does: makes the Paste button as the page writes the other tools, a picture
+drawn in an empty copy of one of theirs, its name as a tooltip and as a label; hides the
+paste-by-hand line; and puts the button among the tools, before Erase."""
 PASTE_READS = "    function pasteIn() {\n      board.readText().then(function (text) {\n"
 """The clipboard is read by the first line of what the Paste press does."""
 TOOLS_SHOWN = "    tools.hidden = false;\n  });\n})();\n"
@@ -232,10 +314,23 @@ def test_the_school_text_form_holds_its_tools_around_the_box_in_order(
 
 def test_the_page_writes_no_paste_button(shown: dict[str, str]) -> None:
     """A Paste press exists only where the script found clipboard reading, so no page the
-    server writes holds one."""
+    server writes holds one: no tool of that kind, no tooltip or label of that name, no
+    element whose words are that name."""
     for name, page in shown.items():
-        assert ">Paste</button>" not in page, name
         assert 'data-text-tool="paste"' not in page, name
+        assert 'title="Paste"' not in page, name
+        assert 'aria-label="Paste"' not in page, name
+        assert ">Paste<" not in page, name
+
+
+def test_each_tool_has_a_picture_of_its_own() -> None:
+    """The four pictures the page writes and the one the script draws differ from each other,
+    and the script holds each line of its picture once, as written."""
+    script = SCRIPT.read_text(encoding="utf-8")
+
+    assert len({*PICTURES.values(), PASTE_PICTURE}) == 5
+    for line in PASTE_PICTURE:
+        assert script.count(f'"{line}"') == 1, line
 
 
 def test_the_tools_and_the_offer_stay_hidden_without_the_script(shown: dict[str, str]) -> None:
@@ -245,48 +340,51 @@ def test_the_tools_and_the_offer_stay_hidden_without_the_script(shown: dict[str,
         form = school_text_form(page)
         hidden = [tag for tag in re.findall(r"<p [^>]*>", form) if tag.endswith(" hidden>")]
         assert hidden == [TOOLS.split("<button", 1)[0], OFFER.split("<button", 1)[0]], name
-        assert form.count("hidden") == 2, name
+        assert form.count(" hidden") == 2, name
 
 
 def test_no_tool_carries_a_name_or_submits(shown: dict[str, str]) -> None:
-    """Every button of the form but Preview assignments is a plain button with no name and no
-    value, and the form's one named control is the text."""
+    """Every button of the form but Preview assignments is a plain button with no name, no
+    value and no class. A tool shows no words: it carries its kind, and its name as a tooltip
+    and as a label. The put-back offer carries its kind and shows its words. The form's one
+    named control is the text."""
     for name, page in shown.items():
         form = school_text_form(page)
-        buttons = re.findall(r"<button ([^>]*)>([^<]*)</button>", form)
-        assert [words for _, words in buttons] == [
-            "Select all",
-            "Copy",
-            "Erase",
-            "Put it back",
-            "Preview assignments",
+        buttons = [
+            (attributes, re.sub(r"<[^>]+>", "", inside))
+            for attributes, inside in re.findall(r"<button ([^>]*)>(.*?)</button>", form)
+        ]
+        pictured = [
+            (f'type="button" data-text-tool="{kind}" title="{words}" aria-label="{words}"', "")
+            for kind, words in (("select-all", "Select all"), ("copy", "Copy"), ("erase", "Erase"))
+        ]
+        assert buttons == [
+            *pictured,
+            ('type="button" data-text-tool="put-back"', "Put it back"),
+            ('type="submit" class="primary"', "Preview assignments"),
         ], name
-        for attributes, words in buttons[:-1]:
-            assert attributes.startswith('type="button" data-text-tool="'), words
-            assert "class=" not in attributes, words
-            assert "name=" not in attributes, words
-            assert "value=" not in attributes, words
-        assert buttons[-1][0] == 'type="submit" class="primary"', name
         assert re.findall(r' name="([^"]*)"', form) == ["text"], name
 
 
 def test_the_stylesheet_draws_the_tools_as_a_wrapping_row_and_a_hidden_group_not() -> None:
-    """One rule makes the tools a row of whole buttons that wraps, one keeps a group that
-    carries ``hidden`` undrawn, three draw a press small and quiet with a reach that keeps the
-    place to press 2.75rem high, and one lets the empty line for what a press did take no gap
-    of its own in the form. Each is held as written and once, and no other rule names the
-    tools; what a browser draws, and where a press answers, is measured apart."""
+    """One rule puts the label and the tools on one line, one makes the tools a row that
+    wraps, one keeps a group that carries ``hidden`` undrawn, four draw a press small and
+    quiet around its picture with a reach that keeps the place to press 2.75rem high, and one
+    lets the empty line for what a press did take no gap of its own in the form. Each is held
+    as written and once, and no other rule names the tools; what a browser draws, and where a
+    press answers, is measured apart."""
     css = STYLESHEET.read_text(encoding="utf-8")
 
     assert css.count(TOOLS_RULE) == 1
     assert css.count(HIDDEN_RULE) == 1
     assert css.count(PRESS_RULE) == 1
+    assert css.count(PICTURE_RULE) == 1
     assert css.count(LINE_RULE) == 1
     assert css.count(HOVER_RULE) == 1
     assert css.count(REACH_RULE) == 1
     assert css.count(SAID_RULE) == 1
     assert css.count(FORM_GAP) == 1
-    assert css.count("text-tools") == 7
+    assert css.count("text-tools") == 8
     assert css.index(TOOLS_RULE) < css.index(HIDDEN_RULE)
 
 
@@ -318,3 +416,4 @@ def test_the_script_makes_the_paste_button_only_where_clipboard_reading_was_foun
     assert script.count(".writeText(") == 1
     assert script.count('document.execCommand("copy")') == 1
     assert script.count(TOOLS_SHOWN) == 1
+    assert script.count("tools.hidden = false;") == 1

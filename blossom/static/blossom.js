@@ -52,7 +52,8 @@
   the page's line that choosing sends nothing.
 
   The sixth shows the tools beside the School text box: Select all, Copy,
-  Paste and Erase. None sends anything or submits the form, and a line under
+  Paste and Erase, each a small picture with its name as a tooltip and a
+  label. None sends anything or submits the form, and a line under
   the box says what the last press did. A Paste button exists only where the
   browser offers clipboard reading; elsewhere the page's line on pasting by
   hand stays. A copy or a paste the browser refuses is said as refused, never
@@ -591,6 +592,13 @@
     }
     var board = navigator.clipboard || null;
     var erased = null;
+    /* The lines of the Paste button's picture, a clipboard, on the grid the page's own
+       pictures use. */
+    var PASTE_PICTURE = [
+      "M9 5H7.5A2.5 2.5 0 0 0 5 7.5v11A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5v-11A2.5 2.5 0 0 0 16.5 5H15",
+      "M10.5 3h3A1.5 1.5 0 0 1 15 4.5v1A1.5 1.5 0 0 1 13.5 7h-3A1.5 1.5 0 0 1 9 5.5v-1A1.5 1.5 0 0 1 10.5 3z",
+      "M9 12h6M9 16h4"
+    ];
 
     /* How many lines a text has, a closing line break not adding one. */
     function counted(text) {
@@ -737,10 +745,21 @@
     });
 
     if (board && typeof board.readText === "function") {
+      /* The Paste button, as the page writes the other tools: a picture drawn in an empty
+         copy of one of theirs, its name as a tooltip and as the label a screen reader
+         says. */
       var paste = document.createElement("button");
+      var drawn = tools.querySelector("svg").cloneNode(false);
       paste.type = "button";
       paste.setAttribute("data-text-tool", "paste");
-      paste.textContent = "Paste";
+      paste.title = "Paste";
+      paste.setAttribute("aria-label", paste.title);
+      PASTE_PICTURE.forEach(function (d) {
+        var line = document.createElementNS(drawn.namespaceURI, "path");
+        line.setAttribute("d", d);
+        drawn.appendChild(line);
+      });
+      paste.appendChild(drawn);
       byHand.hidden = true;
       tools.insertBefore(paste, tools.querySelector("[data-text-tool='erase']"));
     }

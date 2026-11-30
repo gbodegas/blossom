@@ -882,10 +882,6 @@ def date_room(sheet: Sheet, page: str, view: View) -> list[float]:
 ADDING_CONTROLS = [
     ("summary", "Add assignments"),
     ("label", "School text"),
-    ("button", "Select all"),
-    ("button", "Copy"),
-    ("button", "Erase"),
-    ("button", "Put it back"),
     ("button", "Preview assignments"),
     ("label", "Course"),
     ("label", "Assignment title"),
@@ -901,8 +897,17 @@ def words_break_where_they_must(sheet: Sheet, page: str, view: View) -> list[str
     """The fold's summary and the labels and buttons of Add assignments whose words do not
     break when one is wider than its line. `anywhere` also lets the control be narrower
     than its longest word, which `break-word` does not, so a button inside the card never
-    pushes past it."""
-    found = [one for one in entry_surface_of(page) if one.tag in ("summary", "label", "button")]
+    pushes past it. The tools beside the School text box are left out: small pictures with
+    no words, and one picture with its words beside it, held as written by the tests of
+    those tools."""
+    surface = entry_surface_of(page)
+    tools = [one for one in surface if "text-tools" in one.classes]
+    found = [
+        one
+        for one in surface
+        if one.tag in ("summary", "label", "button")
+        and not any(one.within(group) for group in tools)
+    ]
     assert [(one.tag, " ".join(one.text.split())) for one in found] == ADDING_CONTROLS
     return [
         " ".join(one.text.split())
@@ -3551,17 +3556,15 @@ def test_the_columns_check_fails_when_a_column_can_outgrow_the_form_or_changes_w
 
 
 # The paste form is laid out as a form that asks for a decision, so the rule for those forms
-# breaks a word in each of its buttons too, its submit and the tools beside its box: with the
-# Add assignments rule gone or narrowed, those buttons still break their words.
-DECIDED = ("Select all", "Copy", "Erase", "Put it back", "Preview assignments")
+# breaks a word in its button too: with the Add assignments rule gone or narrowed, that button
+# still breaks its word.
+DECIDED = "Preview assignments"
 
 
 @pytest.mark.parametrize(
     ("becomes", "missed"),
     [
-        pytest.param(
-            "", [name for _, name in ADDING_CONTROLS if name not in DECIDED], id="no-rule"
-        ),
+        pytest.param("", [name for _, name in ADDING_CONTROLS if name != DECIDED], id="no-rule"),
         pytest.param(
             ADDING_RULE.replace("anywhere", "break-word"),
             [name for _, name in ADDING_CONTROLS],
@@ -3597,7 +3600,7 @@ DECIDED = ("Select all", "Copy", "Erase", "Put it back", "Preview assignments")
         ),
         pytest.param(
             ADDING_RULE.replace(",\n#add-assignments button", ""),
-            [name for tag, name in ADDING_CONTROLS if tag == "button" and name not in DECIDED],
+            [name for tag, name in ADDING_CONTROLS if tag == "button" and name != DECIDED],
             id="labels-only",
         ),
     ],
