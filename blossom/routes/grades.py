@@ -2487,9 +2487,11 @@ def grades_answer(
     request: Request, state: ApplicationState, *, said: str, status_code: int
 ) -> Response:
     """Grades with a press's answer first, or that answer on the page that reads no store when
-    Grades can't be read."""
+    Grades can't be read; the generic answer when a stored value stops Grades."""
     try:
         return grades_page(request, state, said=said, status_code=status_code)
+    except GradeValueUndecodable as error:
+        return grade_page_not_shown(error)
     except sqlite3.Error as error:
         return outcome_unshown(
             request,
@@ -2506,9 +2508,12 @@ def grades_answer(
 
 
 def grades_shown(request: Request, state: ApplicationState) -> Response:
-    """Grades, or the page saying it can't be shown when its record can't be read."""
+    """Grades, or the page saying it can't be shown when its record can't be read, or the
+    generic answer when a stored value stops it."""
     try:
         return grades_page(request, state)
+    except GradeValueUndecodable as error:
+        return grade_page_not_shown(error)
     except sqlite3.Error as error:
         tree = GRADES if request.url.path.startswith(GRADES) else HER_GRADES
         return unshown(
@@ -2981,6 +2986,8 @@ def class_page(request: Request, state: ApplicationState, class_id: str, n: str)
     }
     try:
         shown = class_page_read(state, class_id, n, family=family)
+    except GradeValueUndecodable as error:
+        return grade_page_not_shown(error)
     except sqlite3.Error as error:
         # The class's ID and place are read before either is checked, so each is escaped.
         tree = GRADES if request.url.path.startswith(GRADES) else HER_GRADES
