@@ -1568,6 +1568,19 @@ def recorded(caplog: pytest.LogCaptureFixture) -> list[str]:
     ]
 
 
+NOT_SHOWN = "a grade page wasn't shown: GradeValueUndecodable"
+"""The one record a grade page writes when a stored value stops it: the error's type alone."""
+
+
+def the_generic_500(answer: "Answered") -> bool:
+    """The plain answer a grade page gives when a stored value stops it."""
+    return (answer.status_code, answer.headers["content-type"], answer.text) == (
+        500,
+        "text/plain; charset=utf-8",
+        "Internal Server Error",
+    )
+
+
 def test_a_grade_cell_that_can_t_be_decoded_leaves_her_pages_as_with_no_class_on_record(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1730,18 +1743,22 @@ def test_a_database_error_from_the_grade_read_gets_the_page_s_own_answer(
 
 
 @pytest.mark.parametrize("address", ["/student/grades", "/student/grades/classes/{}/terms/1"])
-def test_grades_and_class_details_answer_an_undecodable_cell_with_the_store_s_own_error(
-    address: str,
+def test_grades_and_class_details_answer_an_undecodable_cell_with_the_generic_500(
+    address: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Neither page leaves anything out: each fails with the error the read raises, a
-    ``ValueError`` as the decoding's own error is, with that error as its cause and nothing
-    stored in its message."""
+    """Neither page leaves anything out: each answers with the generic 500 and one record of the
+    error's type. The read raises the named error, a ``ValueError`` as the decoding's own error
+    is, with that error as its cause and nothing stored in its message."""
     with browser() as client:
         class_id = with_report(client)
         points_presence(client, result_named(client, class_id, LOG), SMUDGED)
+        with caplog.at_level(logging.WARNING, logger="blossom"):
+            answer = client.get(address.format(class_id), headers=PAGE_HEADERS)
         with pytest.raises(GradeValueUndecodable) as raised:
-            client.get(address.format(class_id), headers=PAGE_HEADERS)
+            store_of(client).class_term(class_id, "T1")
 
+    assert the_generic_500(answer)
+    assert recorded(caplog) == [NOT_SHOWN]
     assert isinstance(raised.value, ValueError)
     assert type(raised.value.__cause__) is ValueError
     assert SMUDGED in str(raised.value.__cause__)
@@ -2040,21 +2057,21 @@ def test_what_the_class_details_action_writes_decodes_and_the_scores_show(
 
 @pytest.mark.parametrize("address", ["/student/grades", "/student/grades/classes/{}/terms/1"])
 @pytest.mark.parametrize(("statement", "value"), MALFORMED)
-def test_grades_and_class_details_answer_these_moments_and_copied_lists_with_the_named_error(
-    statement: str, value: str, address: str
+def test_grades_and_class_details_answer_these_moments_and_copied_lists_with_the_generic_500(
+    statement: str, value: str, address: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """With one of these moments or copied lists stored, neither page leaves anything out: each
-    fails with the named error, a ``ValueError``, with nothing stored in its message."""
+    answers with the generic 500 and one record of the named error's type alone."""
     with browser() as client:
         class_id = made_current_again(client)
         sound = client.get(address.format(class_id), headers=PAGE_HEADERS)
         stored(store_of(client), statement, value)
-        with pytest.raises(GradeValueUndecodable) as raised:
-            client.get(address.format(class_id), headers=PAGE_HEADERS)
+        with caplog.at_level(logging.WARNING, logger="blossom"):
+            answer = client.get(address.format(class_id), headers=PAGE_HEADERS)
 
     assert sound.status_code == 200
-    assert isinstance(raised.value, ValueError)
-    assert str(raised.value) == "a stored grade value can't be decoded"
+    assert the_generic_500(answer)
+    assert recorded(caplog) == [NOT_SHOWN]
 
 
 ADDRESSES = [HER_PAGE, f"/student/assignments/{LOG_ID}"]
@@ -2477,38 +2494,46 @@ def test_each_of_these_hand_edited_grade_values_raises_the_one_named_error_where
 @pytest.mark.parametrize(
     "edit", [pytest.param(edit, id=name) for name, edit in EDITS.items() if edit.at == "the class"]
 )
-def test_grades_and_class_details_answer_each_of_these_hand_edited_values_with_the_named_error(
-    edit: Edit, address: str
+def test_grades_and_class_details_answer_each_of_these_hand_edited_values_with_the_generic_500(
+    edit: Edit, address: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Neither page leaves anything out: each fails in time with the named error, a
-    ``ValueError``, with nothing stored in its message."""
+    """Neither page leaves anything out: each answers in time with the generic 500 and one
+    record of the named error's type alone."""
     with browser() as client:
         class_id = on_record_for(client, edit)
         sound = client.get(address.format(class_id), headers=PAGE_HEADERS)
         stored(store_of(client), edit.statement, *edit.binds)
         if edit.loops:
             the_stored_chains_are_refused(client)
-        with pytest.raises(GradeValueUndecodable) as raised:
-            within(BOUND, lambda: client.get(address.format(class_id), headers=PAGE_HEADERS))
+        with caplog.at_level(logging.WARNING, logger="blossom"):
+            answer = within(
+                BOUND, lambda: client.get(address.format(class_id), headers=PAGE_HEADERS)
+            )
 
     assert sound.status_code == 200
-    assert isinstance(raised.value, ValueError)
-    assert str(raised.value) == UNDECODABLE
+    assert the_generic_500(answer)
+    assert recorded(caplog) == [NOT_SHOWN]
 
 
-def test_class_details_answers_a_first_month_that_is_no_whole_month_with_the_named_error() -> None:
-    """Class details resolves each due date under the year's first month and fails on one
-    that is a fraction; Grades, which reads no first month, still answers."""
+def test_class_details_answers_a_first_month_that_is_no_whole_month_with_the_generic_500(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Class details resolves each due date under the year's first month and stops on one
+    that is a fraction, with one record of the error's type; Grades, which reads no first
+    month, still answers."""
     edit = EDITS["a first month that is a fraction"]
     with browser() as client:
         class_id = with_report(client)
         stored(store_of(client), edit.statement, *edit.binds)
         grades = client.get("/student/grades", headers=PAGE_HEADERS)
-        with pytest.raises(GradeValueUndecodable) as raised:
-            class_details(client, class_id)
+        with caplog.at_level(logging.WARNING, logger="blossom"):
+            details = client.get(
+                f"/student/grades/classes/{class_id}/terms/1", headers=PAGE_HEADERS
+            )
 
     assert grades.status_code == 200
-    assert str(raised.value) == UNDECODABLE
+    assert the_generic_500(details)
+    assert recorded(caplog) == [NOT_SHOWN]
 
 
 def twin_terms(client: TestClient) -> None:
@@ -7591,13 +7616,13 @@ OWN_FAILURES = {
 
 @pytest.mark.parametrize("conflict", [False, True])
 @pytest.mark.parametrize("failure", list(OWN_FAILURES))
-def test_class_details_own_failure_is_raised_as_today_before_her_links_and_who_waits(
+def test_class_details_own_failure_stops_the_page_before_her_links_and_who_waits(
     failure: str, conflict: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A value of the page's own data that can't be decoded, alone and beside two confirmed
     links that name one result, with a cell only the read of who waits meets damaged too. A
-    parent's page and hers fail with the stored value's own error, raised as today; no link or
-    homework statement is asked and no record is written."""
+    parent's page and hers answer with the generic 500 and one record each of the stored
+    value's error type, not the links' conflict; no link or homework statement is asked."""
     with browser() as client:
         class_id, other = two_classes(client)
         damaged(client, "a cell", other)
@@ -7605,7 +7630,7 @@ def test_class_details_own_failure_is_raised_as_today_before_her_links_and_who_w
             conflicting(client, result_named(client, class_id, LOG))
         statement, binds = OWN_FAILURES[failure]
         stored(store_of(client), statement, *binds)
-        raised = []
+        answers = []
         seen: list[str] = []
         store_of(client)._connection.set_trace_callback(seen.append)
         caplog.clear()
@@ -7614,14 +7639,12 @@ def test_class_details_own_failure_is_raised_as_today_before_her_links_and_who_w
                 (computer(client), f"/parent/grades/classes/{class_id}/terms/1"),
                 (client, f"/student/grades/classes/{class_id}/terms/1"),
             ):
-                with pytest.raises(GradeValueUndecodable) as error:
-                    reader.get(address, headers=PAGE_HEADERS)
-                raised.append(type(error.value))
+                answers.append(reader.get(address, headers=PAGE_HEADERS))
             records = blossom_records(caplog)
         store_of(client)._connection.set_trace_callback(None)
 
-    assert raised == [GradeValueUndecodable, GradeValueUndecodable]
-    assert records == []
+    assert [the_generic_500(answer) for answer in answers] == [True, True]
+    assert records == [("blossom.routes.grades", logging.WARNING, NOT_SHOWN)] * 2
     assert not [one for one in seen if "grade_homework_links" in one or "assignments" in one]
 
 
@@ -7695,12 +7718,12 @@ def test_class_details_stops_a_parent_s_page_at_her_links_with_the_generic_500_a
     assert ways_on(hers.text) == []
 
 
-def test_class_details_own_failure_comes_before_her_links_and_is_raised_as_today(
+def test_class_details_own_failure_comes_before_her_links_and_stops_the_page(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A points presence that is no presence in this class and two confirmed links, in a file
-    changed by hand: a parent's page fails with the stored value's own error, her links are
-    not asked for, and no record is written."""
+    changed by hand: a parent's page answers with the generic 500 and one record of the stored
+    value's error type, not the links' conflict, and her links are not asked for."""
     with browser() as client:
         store_of(client).put_on_record([homework()], {})
         class_id = with_report(client)
@@ -7710,13 +7733,17 @@ def test_class_details_own_failure_comes_before_her_links_and_is_raised_as_today
         seen: list[str] = []
         connection = store_of(client)._connection
         connection.set_trace_callback(seen.append)
-        with caplog.at_level(logging.DEBUG), pytest.raises(GradeValueUndecodable) as raised:
-            computer(client).get(f"/parent/grades/classes/{class_id}/terms/1", headers=PAGE_HEADERS)
+        with caplog.at_level(logging.DEBUG):
+            answer = computer(client).get(
+                f"/parent/grades/classes/{class_id}/terms/1", headers=PAGE_HEADERS
+            )
         connection.set_trace_callback(None)
 
-    assert type(raised.value) is GradeValueUndecodable
+    assert the_generic_500(answer)
     assert not [one for one in seen if "grade_homework_links" in one]
-    assert not [one for one in caplog.records if "wasn't shown" in one.getMessage()]
+    assert [one.getMessage() for one in caplog.records if "wasn't shown" in one.getMessage()] == [
+        NOT_SHOWN
+    ]
 
 
 def test_a_database_error_from_her_links_on_class_details_answers_that_it_can_t_be_shown(
