@@ -3,9 +3,15 @@
 """A stored grade value Blossom can't decode stops Grades and class details with a plain 500
 and one warning that names the error's type, and nothing of the value reaches a log.
 
-Each case runs the application under a real uvicorn server with uvicorn's own default logging,
-on a loopback port the system chooses, and reads everything it wrote: the response, every log
-record formatted whole, and the process's two streams. The stored value is a made-up marker.
+Each case runs the application under a real uvicorn server in the test process, on a loopback
+port the system chooses, and reads everything it wrote: the response, every log record formatted
+whole, and the process's two streams, from the server's start until it has stopped. The stored
+value is a made-up marker.
+
+The server is started with ``log_config=None``, so uvicorn configures no logging in the test
+process and every handler the process holds stays open. For the block, the test gives uvicorn's
+loggers the handlers, formatters and levels of uvicorn's default configuration, its errors on
+stderr and its access lines on stdout, and puts each logger back as it was afterwards.
 """
 
 import contextlib
@@ -14,6 +20,7 @@ import logging
 import pathlib
 import socket
 import sqlite3
+import sys
 import threading
 import time
 import urllib.parse
@@ -23,6 +30,7 @@ from typing import NamedTuple
 
 import pytest
 import uvicorn
+from uvicorn.logging import AccessFormatter, DefaultFormatter
 
 from blossom.app import create_app
 from blossom.grades.identity import name_form_key
@@ -61,6 +69,7 @@ REPORT = (
 )
 """The synthetic report with the log due in the pinned week, so her week reads its score."""
 UVICORN = ("uvicorn", "uvicorn.error", "uvicorn.access")
+TRACEBACK = "Traceback (most recent call last)"
 
 
 class Seen(NamedTuple):
@@ -71,6 +80,12 @@ class Seen(NamedTuple):
     streams: str
 
 
+class Record(NamedTuple):
+    logger: str
+    level: int
+    text: str
+
+
 class Collected(logging.Handler):
     """Every record of the loggers it is attached to, formatted whole, traceback and the chain
     of causes and contexts included, as a stream handler would write it."""
@@ -78,14 +93,26 @@ class Collected(logging.Handler):
     def __init__(self) -> None:
         super().__init__(level=logging.DEBUG)
         self.setFormatter(logging.Formatter("%(name)s %(levelname)s %(message)s"))
-        self.records: list[str] = []
+        self.records: list[Record] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.records.append(self.format(record))
+        self.records.append(Record(record.name, record.levelno, self.format(record)))
 
-    def taken(self) -> list[str]:
+    def taken(self) -> list[Record]:
         held, self.records = self.records, []
         return held
+
+
+class Block:
+    """Everything one served block wrote, from the server's start until it has stopped."""
+
+    def __init__(self) -> None:
+        self.records: list[Record] = []
+        self.streams: list[str] = []
+
+    def add(self, records: list[Record], streams: str) -> None:
+        self.records.extend(records)
+        self.streams.append(streams)
 
 
 def household(tmp_path: pathlib.Path, *, sign_in: bool, broken: bool) -> tuple[Settings, str]:
@@ -127,21 +154,77 @@ def household(tmp_path: pathlib.Path, *, sign_in: bool, broken: bool) -> tuple[S
     return settings, class_id
 
 
+def uvicorn_s_default_logging() -> None:
+    """The handlers, formatters and levels uvicorn's default configuration gives its loggers,
+    attached without ``dictConfig``, which would close every handler the process holds."""
+    errors = logging.StreamHandler(sys.stderr)
+    errors.setFormatter(DefaultFormatter("%(levelprefix)s %(message)s", use_colors=False))
+    access = logging.StreamHandler(sys.stdout)
+    access.setFormatter(
+        AccessFormatter(
+            '%(levelprefix)s %(client_addr)s - "%(request_line)s" %(status_code)s',
+            use_colors=False,
+        )
+    )
+    for name, handlers, propagate in (
+        ("uvicorn", [errors], False),
+        ("uvicorn.error", [], True),
+        ("uvicorn.access", [access], False),
+    ):
+        one = logging.getLogger(name)
+        one.handlers[:] = handlers
+        one.setLevel(logging.INFO)
+        one.propagate, one.disabled = propagate, False
+
+
+def stopped_cleanly(block: Block, tail: list[Record], tail_streams: str) -> None:
+    """What a block wrote, read once its server has stopped. After the last response was
+    checked, only uvicorn's ordinary lines below a warning; in the whole block, no traceback,
+    no uvicorn warning or error, and the marker nowhere."""
+    late = [
+        one.text
+        for one in tail
+        if not one.logger.startswith("uvicorn")
+        or one.level >= logging.WARNING
+        or TRACEBACK in one.text
+        or MARKER in one.text
+    ]
+    assert late == [], f"after the last response was checked, the server logged {late}"
+    assert TRACEBACK not in tail_streams, "after the last response was checked: a traceback"
+    assert MARKER not in tail_streams, "after the last response was checked: the marker"
+    texts = [one.text for one in block.records]
+    streams = "".join(block.streams)
+    assert not [one for one in texts if MARKER in one], "a record of the block holds the marker"
+    assert MARKER not in streams, "a stream of the block holds the marker"
+    assert not [one for one in texts if TRACEBACK in one], "a record of the block holds a traceback"
+    assert TRACEBACK not in streams, "a stream of the block holds a traceback"
+    assert not [
+        one.text
+        for one in block.records
+        if one.logger.startswith("uvicorn") and one.level >= logging.WARNING
+    ], "uvicorn logged a warning or an error"
+
+
 @contextlib.contextmanager
 def served(settings: Settings, capfd: pytest.CaptureFixture[str]) -> Iterator["Asking"]:
-    """The application under a real uvicorn server with uvicorn's default logging, on a free
-    loopback port; stopped, found stopped, and uvicorn's loggers put back, on the way out."""
+    """The application under a real uvicorn server on a free loopback port, with uvicorn's
+    default handlers attached for the block; on the way out, stopped, found stopped, uvicorn's
+    loggers put back, and everything the block wrote read and checked."""
     kept = {
         name: (one.handlers[:], one.level, one.propagate, one.disabled)
         for name, one in ((name, logging.getLogger(name)) for name in UVICORN)
     }
+    uvicorn_s_default_logging()
     server = uvicorn.Server(
-        uvicorn.Config(create_app(settings), host="127.0.0.1", port=0, env_file=None)
+        uvicorn.Config(
+            create_app(settings), host="127.0.0.1", port=0, env_file=None, log_config=None
+        )
     )
     collected = Collected()
     watched = [logging.getLogger(name) for name in ("", "uvicorn", "uvicorn.access")]
     for one in watched:
         one.addHandler(collected)
+    block = Block()
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     try:
@@ -151,9 +234,9 @@ def served(settings: Settings, capfd: pytest.CaptureFixture[str]) -> Iterator["A
         assert server.started, "the server did not start"
         port = server.servers[0].sockets[0].getsockname()[1]
         assert port != 8000
-        capfd.readouterr()
-        collected.taken()
-        yield Asking(port, collected, capfd)
+        out, err = capfd.readouterr()
+        block.add(collected.taken(), out + err)
+        yield Asking(port, collected, capfd, block)
     finally:
         server.should_exit = True
         thread.join(timeout=30)
@@ -167,13 +250,19 @@ def served(settings: Settings, capfd: pytest.CaptureFixture[str]) -> Iterator["A
     assert not thread.is_alive(), "the server thread did not end"
     with pytest.raises(OSError):  # noqa: PT011 - a refused connection is the point
         socket.create_connection(("127.0.0.1", port), timeout=1).close()
+    tail = collected.taken()
+    out, err = capfd.readouterr()
+    block.add(tail, out + err)
+    stopped_cleanly(block, tail, out + err)
 
 
 class Asking:
     """Requests to one served application, each with what the server wrote while answering."""
 
-    def __init__(self, port: int, collected: Collected, capfd: pytest.CaptureFixture[str]) -> None:
-        self.port, self.collected, self.capfd = port, collected, capfd
+    def __init__(
+        self, port: int, collected: Collected, capfd: pytest.CaptureFixture[str], block: Block
+    ) -> None:
+        self.port, self.collected, self.capfd, self.block = port, collected, capfd, block
         self.cookie: str | None = None
 
     def sign_in(self, passphrase: str) -> None:
@@ -198,9 +287,13 @@ class Asking:
             self.cookie = cookie.split(";", 1)[0]
         seen = (answer.status, answer.getheader("content-type"), text)
         connection.close()
-        time.sleep(0.25)  # an error the server logs is logged after the answer is sent
+        # An error the server logs is logged after the answer is sent. What is logged later
+        # than this wait is read and checked once the server has stopped.
+        time.sleep(0.25)
         out, err = self.capfd.readouterr()
-        return Seen(*seen, self.collected.taken(), out + err)
+        records = self.collected.taken()
+        self.block.add(records, out + err)
+        return Seen(*seen, [one.text for one in records], out + err)
 
 
 def pages(class_id: str) -> dict[str, tuple[str, str]]:
@@ -284,3 +377,58 @@ def test_her_week_and_healthy_grade_pages_still_show(
             assert (seen.status, seen.content_type) == (200, "text/html; charset=utf-8"), name
             assert "Biology" in seen.body, name
             assert [one for one in seen.records if not one.startswith("uvicorn.access")] == []
+            assert f'"GET {path} HTTP/1.1" 200' in seen.streams, name
+
+
+def test_output_after_the_last_response_is_checked_when_the_server_stops(
+    tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """A traceback whose cause holds the marker, written to uvicorn's error logger from another
+    thread after the last response was checked and before the server stops, fails the block.
+    Two events set the order: the record is written when the test says so, and the test goes
+    on once it is written."""
+    settings, _ = household(tmp_path, sign_in=False, broken=False)
+    go, written = threading.Event(), threading.Event()
+
+    def late() -> None:
+        assert go.wait(timeout=30)
+        try:
+            raise ValueError(MARKER)
+        except ValueError:
+            logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
+        written.set()
+
+    def block() -> None:
+        with served(settings, capfd) as asking:
+            assert asking.ask("/student/grades").status == 200
+            go.set()
+            assert written.wait(timeout=30)
+
+    writer = threading.Thread(target=late, daemon=True)
+    writer.start()
+    with pytest.raises(AssertionError, match="after the last response was checked"):
+        block()
+    writer.join(timeout=30)
+
+
+def test_the_server_leaves_the_test_process_s_log_handlers_open(
+    tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """A file the test process writes from a handler opened in write mode, as pytest's own log
+    file is, holds what was logged before a block and what was logged after it."""
+    settings, _ = household(tmp_path / "state", sign_in=False, broken=False)
+    kept = tmp_path / "kept.log"
+    handler = logging.FileHandler(kept, mode="w", encoding="utf-8")
+    control = logging.getLogger("tests.kept_handlers")
+    control.addHandler(handler)
+    control.setLevel(logging.INFO)
+    control.propagate = False
+    try:
+        control.info("before")
+        with served(settings, capfd) as asking:
+            assert asking.ask("/student/grades").status == 200
+        control.info("after")
+    finally:
+        control.removeHandler(handler)
+        handler.close()
+    assert kept.read_text(encoding="utf-8").splitlines() == ["before", "after"]
