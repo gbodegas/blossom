@@ -4,9 +4,10 @@
 and one warning that names the error's type, and nothing of the value reaches a log.
 
 Each case runs the application under a real uvicorn server in the test process, on a loopback
-port the system chooses, and reads everything it wrote: the response, every log record formatted
-whole, and the process's two streams, from the server's start until it has stopped. The stored
-value is a made-up marker.
+port the system chooses, and reads everything it wrote from the server's start until it has
+stopped: each response, every log record formatted whole, taken under the collecting handler's
+own lock, and the process's two streams, read once after the server thread has stopped. The
+stored value is a made-up marker.
 
 The server is started with ``log_config=None``, so uvicorn configures no logging in the test
 process and every handler the process holds stays open. For the block, the test gives uvicorn's
@@ -26,7 +27,7 @@ import time
 import urllib.parse
 from collections.abc import Iterator
 from datetime import date
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import pytest
 import uvicorn
@@ -70,6 +71,8 @@ REPORT = (
 """The synthetic report with the log due in the pinned week, so her week reads its score."""
 UVICORN = ("uvicorn", "uvicorn.error", "uvicorn.access")
 TRACEBACK = "Traceback (most recent call last)"
+SERVER_THREAD = "grade-values-test-server"
+"""The name of the thread a block's server runs in."""
 
 
 class Seen(NamedTuple):
@@ -77,7 +80,6 @@ class Seen(NamedTuple):
     content_type: str | None
     body: str
     records: list[str]
-    streams: str
 
 
 class Record(NamedTuple):
@@ -99,7 +101,13 @@ class Collected(logging.Handler):
         self.records.append(Record(record.name, record.levelno, self.format(record)))
 
     def taken(self) -> list[Record]:
-        held, self.records = self.records, []
+        """The records so far, taken under the lock ``handle`` holds while a record is made,
+        so each record is in exactly one of the lists this returns."""
+        self.acquire()
+        try:
+            held, self.records = self.records, []
+        finally:
+            self.release()
         return held
 
 
@@ -177,10 +185,11 @@ def uvicorn_s_default_logging() -> None:
         one.propagate, one.disabled = propagate, False
 
 
-def stopped_cleanly(block: Block, tail: list[Record], tail_streams: str) -> None:
-    """What a block wrote, read once its server has stopped. After the last response was
-    checked, only uvicorn's ordinary lines below a warning; in the whole block, no traceback,
-    no uvicorn warning or error, and the marker nowhere."""
+def stopped_cleanly(block: Block, tail: list[Record]) -> None:
+    """What a block wrote, read once its server has stopped. After the last response's records
+    were taken, only uvicorn's ordinary records below a warning; in the whole block, no
+    traceback, no uvicorn warning or error, and the marker nowhere. The streams are read once
+    for the whole server run, so a failure in them names the run, not a response."""
     late = [
         one.text
         for one in tail
@@ -190,14 +199,12 @@ def stopped_cleanly(block: Block, tail: list[Record], tail_streams: str) -> None
         or MARKER in one.text
     ]
     assert late == [], f"after the last response was checked, the server logged {late}"
-    assert TRACEBACK not in tail_streams, "after the last response was checked: a traceback"
-    assert MARKER not in tail_streams, "after the last response was checked: the marker"
     texts = [one.text for one in block.records]
     streams = "".join(block.streams)
     assert not [one for one in texts if MARKER in one], "a record of the block holds the marker"
-    assert MARKER not in streams, "a stream of the block holds the marker"
+    assert MARKER not in streams, "a stream of the server run holds the marker"
     assert not [one for one in texts if TRACEBACK in one], "a record of the block holds a traceback"
-    assert TRACEBACK not in streams, "a stream of the block holds a traceback"
+    assert TRACEBACK not in streams, "a stream of the server run holds a traceback"
     assert not [
         one.text
         for one in block.records
@@ -209,37 +216,45 @@ def stopped_cleanly(block: Block, tail: list[Record], tail_streams: str) -> None
 def served(settings: Settings, capfd: pytest.CaptureFixture[str]) -> Iterator["Asking"]:
     """The application under a real uvicorn server on a free loopback port, with uvicorn's
     default handlers attached for the block; on the way out, stopped, found stopped, uvicorn's
-    loggers put back, and everything the block wrote read and checked."""
+    loggers put back, and everything the block wrote read and checked. pytest empties its
+    capture of stdout and stderr with no lock, so the two streams are read once, after the
+    server thread has stopped, never while it may write."""
     kept = {
         name: (one.handlers[:], one.level, one.propagate, one.disabled)
         for name, one in ((name, logging.getLogger(name)) for name in UVICORN)
     }
-    uvicorn_s_default_logging()
-    server = uvicorn.Server(
-        uvicorn.Config(
-            create_app(settings), host="127.0.0.1", port=0, env_file=None, log_config=None
-        )
-    )
     collected = Collected()
     watched = [logging.getLogger(name) for name in ("", "uvicorn", "uvicorn.access")]
-    for one in watched:
-        one.addHandler(collected)
     block = Block()
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
+    server: uvicorn.Server | None = None
+    thread: threading.Thread | None = None
     try:
+        # Every change to the process's loggers comes after this point, so a step of the
+        # setup that fails still has the loggers put back on the way out.
+        uvicorn_s_default_logging()
+        for one in watched:
+            one.addHandler(collected)
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(settings), host="127.0.0.1", port=0, env_file=None, log_config=None
+            )
+        )
+        starting = threading.Thread(target=server.run, name=SERVER_THREAD, daemon=True)
+        starting.start()
+        thread = starting
         deadline = time.monotonic() + 30
         while not server.started and thread.is_alive() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert server.started, "the server did not start"
         port = server.servers[0].sockets[0].getsockname()[1]
         assert port != 8000
-        out, err = capfd.readouterr()
-        block.add(collected.taken(), out + err)
-        yield Asking(port, collected, capfd, block)
+        block.add(collected.taken(), "")
+        yield Asking(port, collected, block)
     finally:
-        server.should_exit = True
-        thread.join(timeout=30)
+        if server is not None:
+            server.should_exit = True
+        if thread is not None:
+            thread.join(timeout=30)
         for one in watched:
             one.removeHandler(collected)
         for name, (handlers, level, propagate, disabled) in kept.items():
@@ -247,22 +262,22 @@ def served(settings: Settings, capfd: pytest.CaptureFixture[str]) -> Iterator["A
             one.handlers[:] = handlers
             one.setLevel(level)
             one.propagate, one.disabled = propagate, disabled
+    assert thread is not None
     assert not thread.is_alive(), "the server thread did not end"
     with pytest.raises(OSError):  # noqa: PT011 - a refused connection is the point
         socket.create_connection(("127.0.0.1", port), timeout=1).close()
     tail = collected.taken()
     out, err = capfd.readouterr()
     block.add(tail, out + err)
-    stopped_cleanly(block, tail, out + err)
+    stopped_cleanly(block, tail)
 
 
 class Asking:
-    """Requests to one served application, each with what the server wrote while answering."""
+    """Requests to one served application, each with the records the server wrote while
+    answering. The streams are read for the whole block once its server has stopped."""
 
-    def __init__(
-        self, port: int, collected: Collected, capfd: pytest.CaptureFixture[str], block: Block
-    ) -> None:
-        self.port, self.collected, self.capfd, self.block = port, collected, capfd, block
+    def __init__(self, port: int, collected: Collected, block: Block) -> None:
+        self.port, self.collected, self.block = port, collected, block
         self.cookie: str | None = None
 
     def sign_in(self, passphrase: str) -> None:
@@ -290,10 +305,9 @@ class Asking:
         # An error the server logs is logged after the answer is sent. What is logged later
         # than this wait is read and checked once the server has stopped.
         time.sleep(0.25)
-        out, err = self.capfd.readouterr()
         records = self.collected.taken()
-        self.block.add(records, out + err)
-        return Seen(*seen, [one.text for one in records], out + err)
+        self.block.add(records, "")
+        return Seen(*seen, [one.text for one in records])
 
 
 def pages(class_id: str) -> dict[str, tuple[str, str]]:
@@ -309,12 +323,12 @@ def pages(class_id: str) -> dict[str, tuple[str, str]]:
 
 def stopped_quietly(seen: Seen) -> None:
     """The plain 500, the one type-only warning, nothing from uvicorn's error logger, and the
-    marker in none of the body, the records or the streams."""
+    marker in neither the body nor the records. The streams are checked for the whole server
+    run once it has stopped."""
     assert (seen.status, seen.content_type, seen.body) == PLAIN
     assert [one for one in seen.records if not one.startswith("uvicorn.access")] == [NOT_SHOWN]
     assert MARKER not in seen.body
     assert not [one for one in seen.records if MARKER in one]
-    assert MARKER not in seen.streams
 
 
 @pytest.mark.parametrize("sign_in", [False, True], ids=["sign-in-off", "sign-in-on"])
@@ -363,13 +377,13 @@ def test_her_week_and_healthy_grade_pages_still_show(
     tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     """Her week shows over that value, with its own warning and no marker; with every value
-    readable, each grade page shows her class."""
+    readable, each grade page shows her class, and the run's streams hold each access line."""
     broken, _ = household(tmp_path / "broken", sign_in=False, broken=True)
     with served(broken, capfd) as asking:
         week = asking.ask("/student/due-this-week")
     assert week.status == 200
     assert [one for one in week.records if not one.startswith("uvicorn.access")] == [NO_SCORE]
-    assert MARKER not in week.body + week.streams + "".join(week.records)
+    assert MARKER not in week.body + "".join(week.records) + "".join(asking.block.streams)
     healthy, class_id = household(tmp_path / "healthy", sign_in=False, broken=False)
     with served(healthy, capfd) as asking:
         for name, (path, _) in pages(class_id).items():
@@ -377,25 +391,42 @@ def test_her_week_and_healthy_grade_pages_still_show(
             assert (seen.status, seen.content_type) == (200, "text/html; charset=utf-8"), name
             assert "Biology" in seen.body, name
             assert [one for one in seen.records if not one.startswith("uvicorn.access")] == []
-            assert f'"GET {path} HTTP/1.1" 200' in seen.streams, name
+    streams = "".join(asking.block.streams)
+    for name, (path, _) in pages(class_id).items():
+        assert f'"GET {path} HTTP/1.1" 200' in streams, name
 
 
+@pytest.mark.parametrize(
+    ("where", "said"),
+    [
+        ("a record", "after the last response was checked"),
+        ("stderr", "a stream of the server run holds the marker"),
+    ],
+)
 def test_output_after_the_last_response_is_checked_when_the_server_stops(
-    tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
+    tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str], where: str, said: str
 ) -> None:
-    """A traceback whose cause holds the marker, written to uvicorn's error logger from another
-    thread after the last response was checked and before the server stops, fails the block.
-    Two events set the order: the record is written when the test says so, and the test goes
-    on once it is written."""
+    """The marker, written from another thread after the last response was checked and before
+    the server stops, fails the block: in uvicorn's error logger as the cause of the error a
+    traceback reports, the error itself naming nothing stored, or as a line written straight to
+    stderr, which only the streams read after the server stops can see. Two events set the
+    order: it is written when the test says so, and the test goes on once it is written."""
     settings, _ = household(tmp_path, sign_in=False, broken=False)
     go, written = threading.Event(), threading.Event()
 
     def late() -> None:
         assert go.wait(timeout=30)
-        try:
-            raise ValueError(MARKER)
-        except ValueError:
-            logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
+        if where == "stderr":
+            sys.stderr.write(f"a late line that names {MARKER}\n")
+        else:
+            try:
+                try:
+                    raise ValueError(MARKER)
+                except ValueError as cause:
+                    msg = "a request failed"
+                    raise RuntimeError(msg) from cause
+            except RuntimeError:
+                logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
         written.set()
 
     def block() -> None:
@@ -406,9 +437,36 @@ def test_output_after_the_last_response_is_checked_when_the_server_stops(
 
     writer = threading.Thread(target=late, daemon=True)
     writer.start()
-    with pytest.raises(AssertionError, match="after the last response was checked"):
+    with pytest.raises(AssertionError, match=said) as failed:
         block()
+    if where == "a record":
+        assert "The above exception was the direct cause" in str(failed.value)
+        assert f"ValueError: {MARKER}" in str(failed.value)
     writer.join(timeout=30)
+
+
+def test_no_stream_is_read_while_the_server_runs(
+    tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pytest empties its capture of stdout and stderr with no lock, so a line the server
+    writes while the test reads can be lost. Through a block with a sign-in, a broken page and
+    her week, every read of the two streams comes once the server thread has stopped, and
+    there is exactly one."""
+    settings, class_id = household(tmp_path, sign_in=True, broken=True)
+    reads: list[bool] = []
+    read = capfd.readouterr
+
+    def watched() -> tuple[str, str]:
+        reads.append(any(one.name == SERVER_THREAD for one in threading.enumerate()))
+        return read()
+
+    monkeypatch.setattr(capfd, "readouterr", watched)
+    with served(settings, capfd) as asking:
+        path, passphrase = pages(class_id)["her Grades"]
+        asking.sign_in(passphrase)
+        assert asking.ask(path).status == PLAIN[0]
+        assert asking.ask("/student/due-this-week").status == 200
+    assert reads == [False]
 
 
 def test_the_server_leaves_the_test_process_s_log_handlers_open(
@@ -432,3 +490,123 @@ def test_the_server_leaves_the_test_process_s_log_handlers_open(
         control.removeHandler(handler)
         handler.close()
     assert kept.read_text(encoding="utf-8").splitlines() == ["before", "after"]
+
+
+def logging_state() -> dict[str, tuple[list[logging.Handler], int, bool, bool]]:
+    """The handlers, level, propagation and disabled flag of root and uvicorn's three loggers."""
+    return {
+        name: (one.handlers[:], one.level, one.propagate, one.disabled)
+        for name, one in ((name, logging.getLogger(name)) for name in ("", *UVICORN))
+    }
+
+
+class SetupFailed(Exception):
+    """Raised by a step of a block's setup that the test makes fail."""
+
+
+@pytest.mark.parametrize("step", ["the server's config", "the server's thread"])
+def test_a_block_whose_setup_fails_puts_the_loggers_back(
+    tmp_path: pathlib.Path,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+) -> None:
+    """When building the server's config, or starting its thread, fails, root and uvicorn's
+    loggers keep the handlers, levels and propagation they had, so the next test logs where
+    it did before."""
+    settings, _ = household(tmp_path, sign_in=False, broken=False)
+
+    def fails(*_: object, **__: object) -> None:
+        raise SetupFailed(step)
+
+    if step == "the server's config":
+        monkeypatch.setattr(uvicorn, "Config", fails)
+    else:
+        monkeypatch.setattr(threading.Thread, "start", fails)
+    before = logging_state()
+    with pytest.raises(SetupFailed), served(settings, capfd):
+        pass
+    monkeypatch.undo()
+    assert logging_state() == before
+
+
+class WatchedLock:
+    """A handler's own lock, passed every call, that sets ``asked`` when a thread other than
+    ``owner`` asks for it."""
+
+    def __init__(self, inner: threading.Lock, asked: threading.Event) -> None:
+        self.inner, self.asked = inner, asked
+        self.owner: threading.Thread | None = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self.owner is not None and threading.current_thread() is not self.owner:
+            self.asked.set()
+        return self.inner.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self.inner.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self.release()
+
+
+class PausedFormatter(logging.Formatter):
+    """The collector's format, which says it has begun and waits for ``go`` before it ends."""
+
+    def __init__(self, begun: threading.Event, go: threading.Event) -> None:
+        super().__init__("%(name)s %(levelname)s %(message)s")
+        self.begun, self.go = begun, go
+
+    def format(self, record: logging.LogRecord) -> str:
+        self.begun.set()
+        assert self.go.wait(timeout=30)
+        return super().format(record)
+
+
+def test_a_record_formatted_while_the_collector_is_drained_is_kept_exactly_once() -> None:
+    """One thread logs a record that names the marker, and its formatting pauses while the
+    handler holds its lock. Another thread drains the collector meanwhile and copies what it
+    took at once. Formatting goes on once the second thread has asked for the lock or has
+    finished its drain, whichever comes first; then both threads end and the collector is
+    drained once more. The record is in exactly one of the two drains."""
+    collected = Collected()
+    begun, go, progressed = threading.Event(), threading.Event(), threading.Event()
+    collected.setFormatter(PausedFormatter(begun, go))
+    assert collected.lock is not None
+    lock = WatchedLock(collected.lock, progressed)
+    collected.lock = cast("threading.Lock", lock)
+    logger = logging.getLogger("tests.collected_while_drained")
+    logger.addHandler(collected)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    drained: list[Record] = []
+
+    def writes() -> None:
+        logger.warning("a record that names %s", MARKER)
+
+    def drains() -> None:
+        drained.extend(collected.taken())
+        progressed.set()
+
+    writer, drainer = threading.Thread(target=writes), threading.Thread(target=drains)
+    lock.owner = writer
+    try:
+        writer.start()
+        assert begun.wait(timeout=30)
+        drainer.start()
+        assert progressed.wait(timeout=30)
+        go.set()
+        writer.join(timeout=30)
+        drainer.join(timeout=30)
+        assert not writer.is_alive()
+        assert not drainer.is_alive()
+        drained.extend(collected.taken())
+    finally:
+        go.set()
+        logger.removeHandler(collected)
+    assert [one.text for one in drained if MARKER in one.text] == [
+        f"tests.collected_while_drained WARNING a record that names {MARKER}"
+    ]
