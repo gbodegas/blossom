@@ -1613,8 +1613,10 @@ TERM_CONTROLS_RULES = (
     "  max-width: 100%;\n"
     "}\n\n"
     ".term-chooser select {\n"
-    "  height: max(2.75rem, 1.5em);\n"
+    "  height: max(2.75rem, 2.125em);\n"
     "  min-height: fit-content;\n"
+    "  min-height: calc-size(fit-content, size + 1.1rem);\n"
+    "  padding-block: 0;\n"
     "  overflow: hidden;\n"
     "}\n\n"
     "@media (max-width: 30rem) {\n"
@@ -1627,9 +1629,11 @@ TERM_CONTROLS_RULES = (
 the other term's actions and the chooser, 10 pixels apart at ordinary text size and 24 pixels
 above the term's heading; a word of the sentence wider than its line breaks; the chooser's label
 over its list, with Show beside the list where both fit and 10 pixels from it where they wrap;
-the list at least 44 pixels tall at ordinary text size and at least one and a half times its own
-text size, with a name longer than the list kept inside it; on a narrow screen each of the other
-term's actions on a line of its own, so the parent's choice fills its line whatever its length."""
+the list at least 44 pixels tall at ordinary text size and at least 2.125 times the text size the
+page gives it, with no padding above or below its text, which leaves room for marks above and
+below the letters, and with a name longer than the list kept inside it; on a narrow screen each
+of the other term's actions on a line of its own, so the parent's choice fills its line whatever
+its length."""
 TERM_CONTROL_CLASSES = ("term-controls", "term-switch", "term-chooser")
 
 
