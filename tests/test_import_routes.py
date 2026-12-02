@@ -45702,57 +45702,350 @@ def english(browser: TestClient) -> list[tuple[str, date | None]]:
     )
 
 
-@pytest.mark.parametrize(
-    ("first", "later", "words", "due"),
+LATER_WEEK: Final = ("Monday 11/9/2026", "Monday 11/16/2026")
+"""Two Mondays a week apart: the school day a note is first saved under, and the next week's."""
+UNDATED_ESSAY: Final = "Essay due November 20. Write about your favorite book."
+"""A note of two sentences, which sets no school date."""
+DATED_ESSAY: Final = "Essay due November 20."
+"""A note of one sentence, which sets its own due date, Friday 11/20/2026."""
+SAME_HOMEWORK: Final = "Is this the same homework?"
+"""The legend over a note's destinations where one saved assignment keeps its words under
+another school day."""
+SAME_HOMEWORK_OPEN: Final = "Answer first: whether this is the same homework."
+"""What a held Save says of that question."""
+LATER_WEEK_REPEATS: Final = pytest.mark.parametrize(
+    ("words", "typed", "saved_due", "repeat_due"),
     [
-        (
-            "Monday 11/9/2026",
-            "Monday 11/16/2026",
-            "Essay due November 20. Write about your favorite book.",
-            None,
+        pytest.param(UNDATED_ESSAY, None, None, None, id="undated-both-weeks"),
+        pytest.param(
+            UNDATED_ESSAY, "2026-11-25", date(2026, 11, 25), None, id="dated-first-undated-repeat"
         ),
-        (
-            "Monday 10/5/2026",
-            "Monday 10/12/2026",
-            "Essay due October 20. Write an outline.",
-            None,
-        ),
+        pytest.param(DATED_ESSAY, "", None, date(2026, 11, 20), id="undated-first-dated-repeat"),
     ],
-    ids=["november", "october"],
 )
-def test_a_later_weeks_identical_note_starts_unselected_and_saves_as_new_work(
+"""A note saved under the first Monday and read again, word for word, under the next: the
+note's words, the due date the family types (or clears, ``""``) before the first Save, the
+saved assignment's due date, and the repeat's as it is read. A note that sets no school date,
+saved as read; one saved with the family's date and read again with none; one that sets its
+date, saved with the date cleared and read again with it."""
+
+
+def first_week_saved(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, words: str, typed: str | None = None
+) -> str:
+    """The note under the first Monday ticked and saved as one new assignment, with a due date
+    typed or cleared and kept before the Save where ``typed`` is given: the assignment's id."""
+    draft_id, page = read_review(browser, monkeypatch, (RED, note_under(LATER_WEEK[0], words)))
+    page = answered(browser, draft_id, page)
+    if typed is None:
+        answer = send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+    else:
+        due = f"correct:{box_subject(page, 'due')}"
+        reopened = opened_and_kept_for_later(browser, draft_id, page, {due: typed})
+        sent = page_post(reopened, "save", tick=ticked_on(reopened))
+        answer = saved_with_corrections(browser, draft_id, sent)
+    saved = followed(browser, answer)
+    assert says(saved, imports.counted(1, 0, 0, 0)), import_review_cases.page_text(saved)
+    [row] = [
+        a for a in state_of(browser).project_state.all_assignments() if a.course == "English 8"
+    ]
+    return str(row.assignment_id)
+
+
+def later_week_read(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, words: str, *cards: dict[str, object]
+) -> tuple[str, str]:
+    """The same note read under the next Monday, with any other cards beneath it and her name
+    answered: the review's id and the page."""
+    heading = {"text": LATER_WEEK[1], "y": 150, "uncertain": None}
+    note = note_card("English 8", words, 200)
+    return read_again(
+        browser, monkeypatch, homework_answer(headings=[heading], cards=[note, *cards])
+    )
+
+
+def english_homework(browser: TestClient) -> list[tuple[str, date | None, str, str]]:
+    """Each saved English 8 assignment read back two ways: its title and due date on record,
+    then the heading and the due line of its own page."""
+    out = []
+    for row in state_of(browser).project_state.all_assignments():
+        if row.course != "English 8":
+            continue
+        page = browser.get(f"/student/assignments/{row.assignment_id}")
+        assert page.status_code == 200, page.text
+        heading = re.search(r"<h1>(.*?)</h1>", page.text, re.S)
+        due = re.search(r'<p class="due">(.*?)(?:<span|</p>)', page.text, re.S)
+        assert heading is not None, page.text
+        assert due is not None, page.text
+        shown = " ".join(html.unescape(due[1]).split())
+        out.append((row.title, row.due_date, html.unescape(heading[1]).strip(), shown))
+    return sorted(out, key=repr)
+
+
+def essay_shown(*dues: date | None) -> list[tuple[str, date | None, str, str]]:
+    """What ``english_homework`` reads for one "Essay" per due date given."""
+    return sorted(
+        (
+            (
+                "Essay",
+                due,
+                "Essay",
+                "Due date not recorded"
+                if due is None
+                else f"Due {due:%A, %B} {due.day}, {due.year}",
+            )
+            for due in dues
+        ),
+        key=repr,
+    )
+
+
+def destination_legends(page: str) -> list[str]:
+    """The legend over each card's destinations on the review form, without the card's name."""
+    found = re.findall(
+        r'<fieldset class="choice"[^>]*>\s*<legend>([^<]*)<span class="visually-hidden">[^<]*'
+        r'</span></legend>\s*<label><input type="radio" name="answer:destination:',
+        review_form(page),
+    )
+    return [html.unescape(legend).strip() for legend in found]
+
+
+def destinations_offered(page: str) -> list[tuple[dict[str, Any], bool]]:
+    """Each destination the review form offers as its value and whether it starts chosen."""
+    return [(json.loads(value), checked) for _, value, checked, _ in destinations_drawn(page)]
+
+
+def repeat_choice(page: str, kind: str) -> dict[str, str]:
+    """The one destination of this kind on ``page`` as a choice to send: ``existing`` for the
+    saved assignment, ``new`` for new work."""
+    found = [(f, v) for f, v, _, _ in destinations_drawn(page) if kind in json.loads(v)]
+    assert len(found) == 1, (kind, destinations_offered(page), import_review_cases.page_text(page))
+    return dict(found)
+
+
+def asked_then_answered(
+    browser: TestClient, draft_id: str, page: str, kind: str
+) -> tuple[str, str, list[tuple[str, str]]]:
+    """The repeat ticked and Save pressed with the question open, which writes nothing; then
+    ``kind`` chosen on the page that returns with Review changes, and Save from the page that
+    shows what saving will do. That page, the page after the Save, and the Save's fields."""
+    before = import_review_cases.every_row(browser)
+    held = followed(browser, send(browser, draft_id, page_post(page, "save", tick=units_on(page))))
+    assert import_review_cases.every_row(browser) == before, import_review_cases.page_text(held)
+    chosen = page_post(held, "review", choose=repeat_choice(held, kind), tick=units_ticked(held))
+    reviewed = send(browser, draft_id, chosen)
+    assert reviewed.status_code == 200, import_review_cases.page_text(reviewed.text)
+    assert actions_of(reviewed.text) == ["save"]
+    sent = page_post(reviewed.text, "save", tick=units_ticked(reviewed.text))
+    return reviewed.text, followed(browser, send(browser, draft_id, sent)), sent
+
+
+@LATER_WEEK_REPEATS
+def test_a_later_weeks_identical_note_starts_unselected_and_asks_if_it_is_the_same_homework(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
-    first: str,
-    later: str,
     words: str,
-    due: date | None,
+    typed: str | None,
+    saved_due: date | None,
+    repeat_due: date | None,
 ) -> None:
-    """A note saved under one school day and read again, word for word, under the next week's
-    is no saved row's: it starts unselected, is not "Already saved", and saving it adds new
-    work. The same note read again under its first day shows saved and selected. Each note
-    holds two sentences, so it sets no school date and both rows are saved undated."""
+    """A note saved under one school day and read again, word for word, under the next week's:
+    it starts unselected and is not "Already saved"; the saved assignment is listed beside new
+    work with neither chosen, under "Is this the same homework?". Reading it writes nothing.
+    The same note read again under its first day shows saved and selected."""
     with here(open_settings(tmp_path)) as browser:
-        draft_id, page = read_review(browser, monkeypatch, (RED, note_under(first, words)))
-        page = answered(browser, draft_id, page)
-        sent = page_post(page, "save", tick=units_on(page))
-        saved = followed(browser, send(browser, draft_id, sent))
-        same_id, same = read_review(browser, monkeypatch, (RED, note_under(first, words)))
-        same = answered(browser, same_id, same)
-        later_id, again = read_review(browser, monkeypatch, (RED, note_under(later, words)))
-        again = answered(browser, later_id, again)
-        resaved = followed(
-            browser, send(browser, later_id, page_post(again, "save", tick=units_on(again)))
-        )
-        rows = english(browser)
+        saved = first_week_saved(browser, monkeypatch, words, typed)
+        _, same = read_again(browser, monkeypatch, note_under(LATER_WEEK[0], words))
+        _, again = later_week_read(browser, monkeypatch, words)
+        homework = english_homework(browser)
 
-    assert says(saved, imports.counted(1, 0, 0, 0))
     assert screenshot_page.SAID["already"] in html.unescape(review_form(same))
     assert UNIT_TICK.findall(review_form(same)) == [" checked"]
     assert screenshot_page.SAID["already"] not in html.unescape(review_form(again))
     assert UNIT_TICK.findall(review_form(again)) == [""]
-    assert says(resaved, imports.counted(1, 0, 0, 0)), resaved
-    assert rows == [("Essay", due), ("Essay", due)]
+    assert destinations_offered(again) == [({"existing": saved}, False), ({"new": 1}, False)]
+    assert destination_legends(again) == [SAME_HOMEWORK]
+    assert destination_legends(same) == [screenshot_page.SAID["where"]]
+    assert homework == essay_shown(saved_due)
+
+
+@LATER_WEEK_REPEATS
+def test_a_later_weeks_repeat_ticked_and_saved_with_no_answer_writes_nothing_and_asks(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    words: str,
+    typed: str | None,
+    saved_due: date | None,
+    repeat_due: date | None,
+) -> None:
+    """The repeat ticked and Save pressed with neither choice made: no table of the record
+    changes, the tick is kept, the question and the saved assignment stay on the page, and the
+    press says which question to answer. The same Save pressed again writes nothing either."""
+    with here(open_settings(tmp_path)) as browser:
+        saved = first_week_saved(browser, monkeypatch, words, typed)
+        draft_id, again = later_week_read(browser, monkeypatch, words)
+        before = import_review_cases.every_row(browser)
+        sent = page_post(again, "save", tick=units_on(again))
+        held = followed(browser, send(browser, draft_id, sent))
+        after = import_review_cases.every_row(browser)
+        sent = page_post(held, "save", tick=units_ticked(held))
+        repeated = followed(browser, send(browser, draft_id, sent))
+        last = import_review_cases.every_row(browser)
+        homework = english_homework(browser)
+
+    said = import_review_cases.page_text(held)
+    assert after == before, said
+    assert last == before, import_review_cases.page_text(repeated)
+    assert units_ticked(held) == units_on(held) == units_on(again), said
+    assert destinations_offered(held) == [({"existing": saved}, False), ({"new": 1}, False)]
+    assert destination_legends(held) == [SAME_HOMEWORK]
+    assert says(held, imports.wasnt_saved("open")), said
+    assert says(held, SAME_HOMEWORK_OPEN), said
+    assert says(repeated, SAME_HOMEWORK_OPEN), import_review_cases.page_text(repeated)
+    assert units_ticked(repeated) == units_on(repeated)
+    assert homework == essay_shown(saved_due)
+
+
+@LATER_WEEK_REPEATS
+def test_a_later_weeks_repeat_answered_as_the_saved_assignment_stays_one_assignment(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    words: str,
+    typed: str | None,
+    saved_due: date | None,
+    repeat_due: date | None,
+) -> None:
+    """The saved assignment chosen for the repeat, then Save: still one assignment, never
+    counted as new, and the same post sent again changes nothing. Its saved due date and claims
+    stay as they were; an assignment saved with no due date takes the date the repeat sets,
+    which Review changes shows as an update before the Save."""
+    with here(open_settings(tmp_path)) as browser:
+        saved = first_week_saved(browser, monkeypatch, words, typed)
+        _, before_claims = english_row(browser)
+        draft_id, again = later_week_read(browser, monkeypatch, words)
+        reviewed, done, sent = asked_then_answered(browser, draft_id, again, "existing")
+        after, after_claims = english_row(browser)
+        homework = english_homework(browser)
+        first = import_review_cases.every_row(browser)
+        resent = followed(browser, send(browser, draft_id, sent))
+        last = import_review_cases.every_row(browser)
+
+    said = import_review_cases.page_text(done)
+    shown = import_review_cases.page_text(reviewed)
+    assert after.assignment_id == saved
+    assert last == first, import_review_cases.page_text(resent)
+    if saved_due is None and repeat_due is not None:
+        assert f"Due {repeat_due:%A, %B} {repeat_due.day} " in shown
+        assert "Updates Essay." in shown
+        assert says(done, imports.counted(0, 1, 0, 0)), said
+        assert after.due_date == repeat_due
+        assert after_claims == {*before_claims, (repeat_due.isoformat(), intake.TEACHER_NOTE)}
+    else:
+        assert says(done, imports.counted(0, 0, 1, 0)), said
+        assert after.due_date == saved_due
+        assert after_claims == before_claims
+    assert homework == essay_shown(after.due_date)
+
+
+@LATER_WEEK_REPEATS
+def test_a_later_weeks_repeat_answered_as_new_work_saves_a_second_assignment_once(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    words: str,
+    typed: str | None,
+    saved_due: date | None,
+    repeat_due: date | None,
+) -> None:
+    """New work chosen for the repeat, then Save: a second assignment beside the saved one,
+    each with its own due date, and the same post sent again adds nothing."""
+    with here(open_settings(tmp_path)) as browser:
+        first_week_saved(browser, monkeypatch, words, typed)
+        draft_id, again = later_week_read(browser, monkeypatch, words)
+        _, done, sent = asked_then_answered(browser, draft_id, again, "new")
+        homework = english_homework(browser)
+        first = import_review_cases.every_row(browser)
+        resent = followed(browser, send(browser, draft_id, sent))
+        last = import_review_cases.every_row(browser)
+
+    assert says(done, imports.counted(1, 0, 0, 0)), import_review_cases.page_text(done)
+    assert homework == essay_shown(saved_due, repeat_due)
+    assert last == first, import_review_cases.page_text(resent)
+
+
+def test_a_later_weeks_repeat_left_unticked_blocks_no_other_card(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repeat left unticked with its question open beside a ready card: Save writes the
+    ready card and nothing for the note, and no line asks for the note's answer first."""
+    with here(open_settings(tmp_path)) as browser:
+        saved = first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
+        draft_id, again = later_week_read(browser, monkeypatch, UNDATED_ESSAY, lab_card())
+        lab = unit_titled(again, "Lab write-up")
+        done = followed(browser, send(browser, draft_id, page_post(again, "save", tick=[lab])))
+        homework = english_homework(browser)
+        labs = science(browser)
+
+    said = import_review_cases.page_text(done)
+    assert ({"existing": saved}, False) in destinations_offered(again)
+    assert SAME_HOMEWORK in destination_legends(again)
+    assert "Saved: 1 new assignment." in said
+    assert not says(done, imports.wasnt_saved("open")), said
+    assert not says(done, SAME_HOMEWORK_OPEN), said
+    assert labs == ["Lab write-up"]
+    assert homework == essay_shown(None)
+
+
+def test_a_later_weeks_dated_repeat_due_the_saved_assignments_day_is_new_work_with_no_question(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note that sets its own due date, saved, then read under the next week's day with the
+    same date: the saved assignment is not listed, the note starts on new work under "Where it
+    goes", and its tick with Save adds a second assignment due that day."""
+    with here(open_settings(tmp_path)) as browser:
+        first_week_saved(browser, monkeypatch, DATED_ESSAY)
+        draft_id, again = later_week_read(browser, monkeypatch, DATED_ESSAY)
+        sent = page_post(again, "save", tick=units_on(again))
+        done = followed(browser, send(browser, draft_id, sent))
+        homework = english_homework(browser)
+
+    assert UNIT_TICK.findall(review_form(again)) == [""]
+    assert destinations_offered(again) == [({"new": 1}, True)]
+    assert destination_legends(again) == [screenshot_page.SAID["where"]]
+    assert says(done, imports.counted(1, 0, 0, 0)), import_review_cases.page_text(done)
+    assert homework == essay_shown(date(2026, 11, 20), date(2026, 11, 20))
+
+
+def test_a_later_weeks_repeat_is_refused_where_its_saved_assignment_changed_after_the_page(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The saved assignment chosen for the repeat and shown by Review changes; then another
+    review types a due date onto that assignment. The Save from the page shown before is
+    refused and the assignment stays as the other review left it."""
+    with here(open_settings(tmp_path)) as browser:
+        first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
+        draft_id, again = later_week_read(browser, monkeypatch, UNDATED_ESSAY)
+        sent = page_post(again, "save", tick=units_on(again))
+        held = followed(browser, send(browser, draft_id, sent))
+        choose = repeat_choice(held, "existing")
+        sent = page_post(held, "review", choose=choose, tick=units_ticked(held))
+        reviewed = send(browser, draft_id, sent).text
+        other_id, other = read_again(browser, monkeypatch, note_under(LATER_WEEK[0], UNDATED_ESSAY))
+        due = f"correct:{box_subject(other, 'due')}"
+        kept = opened_and_kept_for_later(browser, other_id, other, {due: "2026-11-25"})
+        sent = page_post(kept, "save", tick=ticked_on(kept))
+        moved = followed(browser, saved_with_corrections(browser, other_id, sent))
+        before, before_claims = english_row(browser)
+        sent = page_post(reviewed, "save", tick=units_ticked(reviewed))
+        refused = send(browser, draft_id, sent)
+        after, after_claims = english_row(browser)
+        homework = english_homework(browser)
+
+    assert says(moved, imports.counted(0, 1, 0, 0)), import_review_cases.page_text(moved)
+    assert actions_of(reviewed) == ["save"]
+    assert refused.status_code == 409, import_review_cases.page_text(refused.text)
+    assert says(refused.text, imports.PRESS_SAID["changed_beside_answers"])
+    assert (after, after_claims) == (before, before_claims)
+    assert homework == essay_shown(date(2026, 11, 25))
 
 
 def english_row(browser: TestClient) -> tuple[Any, set[tuple[str, str | None]]]:

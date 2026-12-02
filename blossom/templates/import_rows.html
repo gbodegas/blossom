@@ -86,7 +86,7 @@
   </details>
   {% set piece = card.control %}
   <fieldset class="choice" id="{{ piece.anchor }}" tabindex="-1">
-    <legend>{{ words.where }}<span class="visually-hidden"> for {{ card.about }}</span></legend>
+    <legend>{{ piece.legend }}<span class="visually-hidden"> for {{ card.about }}</span></legend>
     {% for choice in piece.choices %}
       <label><input type="radio" name="answer:destination:{{ piece.name }}" value="{{ choice.value }}"{% if choice.checked %} checked{% endif %}{% if piece.required %} required{% endif %}> <span>{{ choice.label }}{% for fact in choice.facts %} <span class="source">{{ fact }}.</span>{% endfor %}</span></label>
     {% endfor %}{% for name, value in piece.marks %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}

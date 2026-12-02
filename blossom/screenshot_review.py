@@ -321,10 +321,26 @@ def holds_note(piece: Piece, row: SavedRow) -> bool:
     return noted is not None and row.pair[0] == piece.pair[0] and noted in row.noted
 
 
+def earlier_occurrence(piece: Piece, row: SavedRow) -> bool:
+    """Whether a saved assignment of the piece's class keeps the words of the teacher's note
+    task the piece was read from under a school day other than the one the task was first
+    listed under: another occurrence of the same words, which may be the same homework or new
+    work, so the family is asked. Never where the piece and the assignment are both dated and
+    due the same day: the piece stays new work, as it does on the School text review."""
+    noted = note_of(piece)
+    if noted is None or row.pair[0] != piece.pair[0]:
+        return False
+    if piece.due is not None and row.due == piece.due:
+        return False
+    words, first_day = noted
+    return any(text == words and day != first_day for text, day in row.noted)
+
+
 def same_name_in_window(piece: Piece, row: SavedRow) -> bool:
     """Whether a saved assignment is the piece's by class, title and due date: never for a
     piece read from a teacher's note, which only its words and school day recognize
-    (``holds_note``), so a later week's identical note is new work."""
+    (``holds_note``); the same words kept under another school day are asked about
+    (``earlier_occurrence``)."""
     return note_of(piece) is None and row.pair == piece.pair and in_window(piece.due, row.due)
 
 
@@ -444,12 +460,25 @@ def unsure(piece: Piece, rows: Iterable[SavedRow]) -> bool:
 
 def lists_row(piece: Piece, row: SavedRow) -> bool:
     """Whether a saved assignment is listed for the piece on its own fields: by class, title and
-    due date, by a teacher's note's words and school day, or as saved under another title."""
+    due date, by a teacher's note's words and school day, as an earlier occurrence of a
+    teacher's note, or as saved under another title."""
     return (
         same_name_in_window(piece, row)
         or holds_note(piece, row)
+        or earlier_occurrence(piece, row)
         or saved_under_another_title(piece, row)
     )
+
+
+def earlier_occurrences(piece: Piece, rows: Iterable[SavedRow]) -> list[SavedRow]:
+    """The saved assignments the piece lists as an earlier occurrence of its teacher's note
+    (``earlier_occurrence``), as it stands or as it was read, in the list's order."""
+    read = piece_as_read(piece)
+    return [
+        row
+        for row in listed(piece, rows)
+        if earlier_occurrence(piece, row) or (read is not None and earlier_occurrence(read, row))
+    ]
 
 
 def listed(piece: Piece, rows: Iterable[SavedRow]) -> list[SavedRow]:
@@ -662,9 +691,10 @@ def defaults(
     preselected "Already saved" only on the one assignment holding its words and school day;
     with none it is never preselected "Already saved": its class, title, due date and words
     don't tell one week's note from another's. An assignment listed only as saved under another
-    title (``saved_under_another_title``), or only for the card as it was read (``listed``), is
-    never preselected, and a lone piece with one listed starts on no choice: the family answers
-    same or new. A lone piece the evidence can't tell from saved homework (``unsure``) starts on
+    title (``saved_under_another_title``), only as an earlier occurrence of a teacher's note
+    (``earlier_occurrence``), or only for the card as it was read (``listed``), is never
+    preselected, and a lone piece with one listed starts on no choice: the family answers same
+    or new. A lone piece the evidence can't tell from saved homework (``unsure``) starts on
     no choice too."""
     picks = list(picks)
     candidates: dict[str, str] = {}

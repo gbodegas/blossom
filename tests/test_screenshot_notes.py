@@ -7,6 +7,7 @@ words come from its title, its instruction, or both, since which field the reade
 note is not known. Every card here is made up, as a fake reader would return it.
 """
 
+import dataclasses
 import itertools
 import json
 from datetime import UTC, date, datetime
@@ -753,16 +754,63 @@ def test_a_note_lists_offers_and_preselects_the_row_holding_its_words_and_school
     }
 
 
-def test_next_week_s_identical_note_is_not_that_row() -> None:
+def test_next_week_s_identical_note_lists_that_row_and_starts_on_no_choice() -> None:
+    """A saved assignment keeping the note's words under another school day is an earlier
+    occurrence: listed and offered, never preselected, so the lone piece starts on no choice
+    and the family answers same or new."""
     piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
     saved = poster(piece, date(2026, 11, 16))
     rows = {saved.assignment_id: saved}
 
-    assert review.listed(piece, [saved]) == []
-    assert not review.offerable(piece, {"existing": saved.assignment_id}, rows, [])
+    assert not review.holds_note(piece, saved)
+    assert review.listed(piece, [saved]) == [saved]
+    assert review.offerable(piece, {"existing": saved.assignment_id}, rows, [])
+    assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {}
+    assert review.earlier_occurrence(piece, saved)
+
+
+def test_an_earlier_occurrence_due_the_notes_own_day_is_not_listed() -> None:
+    """A dated note and a saved assignment keeping its words under another school day, both
+    due the same day: the assignment is not listed and the note stays new work, on a new slot.
+    With either undated, it is listed."""
+    piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
+    assert piece.due is not None
+    same_day = dataclasses.replace(poster(piece, date(2026, 11, 16)), due=piece.due)
+    rows = {same_day.assignment_id: same_day}
+    undated_row = dataclasses.replace(same_day, due=None)
+    undated_piece = dataclasses.replace(piece, due=None)
+
+    assert review.listed(piece, [same_day]) == []
+    assert not review.offerable(piece, {"existing": same_day.assignment_id}, rows, [])
     assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {
         piece.name: {"new": 1}
     }
+    assert review.listed(piece, [undated_row]) == [undated_row]
+    assert review.listed(undated_piece, [same_day]) == [same_day]
+    assert review.listed(undated_piece, [undated_row]) == [undated_row]
+    assert not review.earlier_occurrence(piece, same_day)
+
+
+def test_a_note_read_again_under_its_own_school_day_is_still_preselected_already_saved() -> None:
+    """The words kept under the note's own school day are the note itself, whatever the due
+    dates: listed and preselected, never an earlier occurrence."""
+    piece = note_piece("again", shot(note("Humanities 8", title=PROJECT)))
+    assert piece.due is not None
+    saved = dataclasses.replace(poster(piece, date(2026, 11, 16)), due=piece.due)
+    rows = {saved.assignment_id: saved}
+
+    assert review.holds_note(piece, saved)
+    assert review.listed(piece, [saved]) == [saved]
+    assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {
+        piece.name: {"existing": saved.assignment_id}
+    }
+
+
+def test_an_earlier_occurrence_of_another_class_is_not_listed() -> None:
+    piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
+    saved = dataclasses.replace(poster(piece, date(2026, 11, 16)), course="Science 8")
+
+    assert review.listed(piece, [saved]) == []
 
 
 def test_a_formal_piece_never_lists_a_row_by_its_noted_words() -> None:

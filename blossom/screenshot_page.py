@@ -43,6 +43,7 @@ from blossom.screenshot_review import (
     dates_key,
     dest_key,
     dest_kind,
+    earlier_occurrences,
     facts,
     field_most,
     joined_subject,
@@ -145,6 +146,8 @@ SAID: Final = {
     "lost_correction": "This card's corrections changed since you chose, so choose where it goes "
     "again.",
     "where": "Where it goes",
+    "same_homework": "Is this the same homework?",
+    "which_homework": "Which homework is this?",
     "unsure": "The reader wasn't sure of the {named}.",
     "unsure_note": "The reader wasn't sure of the {named} in this teacher's note.",
     "note_place": " and the teacher's note in {place}",
@@ -296,8 +299,21 @@ OPEN_NAMES: Final = {
     "due_read": "which due date Blossom uses",
     "title": "which title to use",
     "destination": "where it goes",
+    "same_homework": "whether this is the same homework",
+    "which_homework": "which homework this is",
 }
 """How the preview names each question still open."""
+
+DESTINATION_LEGENDS: Final = {
+    "destination": SAID["where"],
+    "same_homework": SAID["same_homework"],
+    "which_homework": SAID["which_homework"],
+}
+"""The legend over a piece's destinations, by how its question is named: where it goes, or,
+for a teacher's note that lists an earlier occurrence, the School text review's two questions."""
+
+OCCURRENCE_QUESTIONS: Final = frozenset({"same_homework", "which_homework"})
+"""The names of the question a teacher's note asks where it lists an earlier occurrence."""
 
 FIELD_NAMES: Final = {
     "badge": "due or assigned label",
@@ -1234,6 +1250,15 @@ class PieceControl:
     marks: tuple[tuple[str, str], ...] = ()
     """Hidden fields it carries, by name and value: a destination sent twice with different
     answers carries the values sent (``UNRESOLVED``) until it is answered."""
+    question: str = "destination"
+    """How its question is named while open (``OPEN_NAMES``): ``destination``, or, for a
+    teacher's note that lists an earlier occurrence, ``same_homework`` with one saved
+    assignment among its choices and ``which_homework`` with several."""
+
+    @property
+    def legend(self) -> str:
+        """The legend over its choices."""
+        return DESTINATION_LEGENDS[self.question]
 
     @property
     def asks(self) -> bool:
@@ -2424,6 +2449,7 @@ def rows_shown(
             piece.name in state.validation.of(piece.name).stale,
             SAID["lost_correction"] if piece.name in state.lost | retaken else None,
             choices_at[piece.name],
+            question=_destination_question(state, piece),
         )
         kind = None
         if own:
@@ -2576,13 +2602,17 @@ def rows_shown(
             unit_name(unit.unit) in digests and not destination_asked and not unit.refusals
         )
         tick_kept = destination_asked and is_selected
-        if tick_kept:
+        # A group asked whether its teacher's note is homework saved before draws its tick
+        # unselected too, signed the same way: ticked and saved with the question open, it is
+        # held, stays selected and asks.
+        tick_offered = destination_asked and bool(_asked_as(blocks) & OCCURRENCE_QUESTIONS)
+        if tick_kept or tick_offered:
             kept_ticks.add(unit_name(unit.unit))
         shown_units.append(
             UnitShown(
                 unit_name(unit.unit),
                 tuple(block for _, block in blocks),
-                has_destination or tick_kept,
+                has_destination or tick_kept or tick_offered,
                 is_selected and (has_destination or tick_kept),
                 _waits(unit),
                 refusals,
@@ -2597,7 +2627,7 @@ def rows_shown(
                 tuple(
                     OPEN_NAMES[question]
                     for question in sorted(
-                        {*still_names, *(("destination",) if destination_asked else ())}
+                        {*still_names, *(_asked_as(blocks) if destination_asked else ())}
                     )
                 ),
                 unreviewed,
@@ -3355,6 +3385,25 @@ def _still_open(
     if any(c.sha256 in waiting for m in members for c in (*m.cards, *m.noted_cards)):
         still.append("name")
     return still
+
+
+def _destination_question(state: ReviewState, piece: Piece) -> str:
+    """How a piece's destination question is named (``PieceControl.question``): by the School
+    text review's questions where the piece lists an earlier occurrence of its teacher's note,
+    "same" with one saved assignment among its choices and "which" with several."""
+    if not earlier_occurrences(piece, state.rows.values()):
+        return "destination"
+    saved = [e for e in state.entries.get(piece.name, []) if e.stands_for is not None]
+    return "same_homework" if len(saved) == 1 else "which_homework"
+
+
+def _asked_as(blocks: Iterable[tuple[int, BlockShown]]) -> set[str]:
+    """How a group whose destination is asked names that question: as each of its cards with
+    no choice made names its own, or as where it goes."""
+    names = {
+        card.control.question for _, block in blocks for card in block.cards if card.control.asks
+    }
+    return names or {"destination"}
 
 
 def _from_a_note(piece: Piece) -> bool:
