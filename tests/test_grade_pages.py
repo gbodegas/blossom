@@ -1610,12 +1610,18 @@ TERM_CONTROLS_RULES = (
     "  gap: 0.3rem;\n"
     "  min-width: 0;\n"
     "  max-width: 100%;\n"
+    "}\n\n"
+    "@media (max-width: 30rem) {\n"
+    "  .term-switch > form {\n"
+    "    flex: 1 1 100%;\n"
+    "  }\n"
     "}\n"
 )
 """The term controls at the top of Grades, pinned whole: one column of the sentence, the row of
 the other term's actions and the chooser, 10 pixels apart at ordinary text size and 24 pixels
 above the term's heading; the chooser's label over its list, with Show beside the list where
-both fit and 10 pixels from it where they wrap."""
+both fit and 10 pixels from it where they wrap; on a narrow screen each of the other term's
+actions on a line of its own, so the parent's choice fills its line whatever its length."""
 
 
 def test_the_term_controls_rules_are_pinned_and_only_grades_carries_them() -> None:
@@ -1624,7 +1630,7 @@ def test_the_term_controls_rules_are_pinned_and_only_grades_carries_them() -> No
 
     assert css.count(TERM_CONTROLS_RULES) == 1
     assert css.count("term-controls") == 2
-    assert css.count("term-switch") == 1
+    assert css.count("term-switch") == 2
     assert css.count("term-chooser") == 3
     for name in ("term-controls", "term-switch", "term-chooser"):
         assert sorted(page for page, text in pages.items() if name in text) == ["grades.html"]
