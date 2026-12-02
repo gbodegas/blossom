@@ -1594,6 +1594,7 @@ TERM_CONTROLS_RULES = (
     "}\n\n"
     ".term-controls > .note {\n"
     "  margin: 0;\n"
+    "  overflow-wrap: anywhere;\n"
     "}\n\n"
     ".term-switch,\n"
     ".term-chooser {\n"
@@ -1611,6 +1612,11 @@ TERM_CONTROLS_RULES = (
     "  min-width: 0;\n"
     "  max-width: 100%;\n"
     "}\n\n"
+    ".term-chooser select {\n"
+    "  height: max(2.75rem, 1.5em);\n"
+    "  min-height: fit-content;\n"
+    "  overflow: hidden;\n"
+    "}\n\n"
     "@media (max-width: 30rem) {\n"
     "  .term-switch > form {\n"
     "    flex: 1 1 100%;\n"
@@ -1619,9 +1625,12 @@ TERM_CONTROLS_RULES = (
 )
 """The term controls at the top of Grades, pinned whole: one column of the sentence, the row of
 the other term's actions and the chooser, 10 pixels apart at ordinary text size and 24 pixels
-above the term's heading; the chooser's label over its list, with Show beside the list where
-both fit and 10 pixels from it where they wrap; on a narrow screen each of the other term's
-actions on a line of its own, so the parent's choice fills its line whatever its length."""
+above the term's heading; a word of the sentence wider than its line breaks; the chooser's label
+over its list, with Show beside the list where both fit and 10 pixels from it where they wrap;
+the list at least 44 pixels tall at ordinary text size and at least one and a half times its own
+text size, with a name longer than the list kept inside it; on a narrow screen each of the other
+term's actions on a line of its own, so the parent's choice fills its line whatever its length."""
+TERM_CONTROL_CLASSES = ("term-controls", "term-switch", "term-chooser")
 
 
 def test_the_term_controls_rules_are_pinned_and_only_grades_carries_them() -> None:
@@ -1631,8 +1640,8 @@ def test_the_term_controls_rules_are_pinned_and_only_grades_carries_them() -> No
     assert css.count(TERM_CONTROLS_RULES) == 1
     assert css.count("term-controls") == 2
     assert css.count("term-switch") == 2
-    assert css.count("term-chooser") == 3
-    for name in ("term-controls", "term-switch", "term-chooser"):
+    assert css.count("term-chooser") == 4
+    for name in TERM_CONTROL_CLASSES:
         assert sorted(page for page, text in pages.items() if name in text) == ["grades.html"]
         assert pages["grades.html"].count(name) == 1, name
 
@@ -1680,6 +1689,59 @@ def test_the_term_controls_keep_their_order_in_one_block_above_the_term_s_headin
     for page in (hers_current, theirs_current, hers_other, theirs_other):
         assert page.index("<h1>Grades</h1>") < page.index(TERM_CONTROLS_OPEN)
         assert page.index(TERM_CONTROLS_OPEN) < page.index("<h2>")
+
+
+@pytest.mark.parametrize("route", [HER_GRADES, GRADES], ids=["hers", "a parent's"])
+@pytest.mark.parametrize("one_term", [False, True], ids=["no term", "one current term"])
+def test_grades_with_no_other_term_to_show_have_no_term_controls(
+    one_term: bool, route: str, tmp_path: pathlib.Path
+) -> None:
+    """With nothing to choose, the page has no empty block and so no space held for one."""
+    with at(open_household(tmp_path)) as browser:
+        if one_term:
+            seeded(browser, FIRST_TERM)
+        page = browser.get(route, headers=PAGE)
+
+    assert page.status_code == 200
+    assert "<h1>Grades</h1>" in page.text
+    assert ("<h2>T1 · 2026-2027</h2>" in page.text) is one_term
+    assert [name for name in TERM_CONTROL_CLASSES if name in page.text] == []
+
+
+@pytest.mark.parametrize(
+    ("route", "view"), [(HER_GRADES, HER_VIEW), (GRADES, VIEW)], ids=["hers", "a parent's"]
+)
+def test_a_shown_term_not_on_record_keeps_the_way_back_with_no_list(
+    route: str, view: str, tmp_path: pathlib.Path
+) -> None:
+    """A household's typed current term has no report, a reader shows it, and a parent then makes
+    the one reported term current: one term is left to list, and the reader still has the
+    sentence and the button that shows the current term."""
+    with at(open_household(tmp_path)) as browser:
+        form = answered(
+            review_page(browser), setup="other", setup_year="2026-2027", setup_term="Fall"
+        )
+        saved = browser.post(SAVE, data=form, headers=PAGE)
+        shown = browser.post(view, data={"view": "2026-2027 Fall"}, headers=PAGE)
+        moved = browser.post(
+            CURRENT_TERM, data={"shown": "2026-2027 Fall", "term": "2026-2027 T1"}, headers=PAGE
+        )
+        page = browser.get(route, headers=PAGE)
+
+    assert [saved.status_code, shown.status_code, moved.status_code] == [303, 303, 303]
+    assert page.status_code == 200
+    assert (
+        "Showing Fall · 2026-2027. Your household's current term in Blossom is T1 · 2026-2027."
+        in words(page.text)
+    )
+    assert term_controls(page.text) == [
+        '<p class="note">',
+        '<div class="term-switch">',
+        "Show the current term",
+        "</div>",
+        "</div>",
+        "</div>",
+    ]
 
 
 GRADE_PANEL_RULE = (

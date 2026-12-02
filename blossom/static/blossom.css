@@ -2705,8 +2705,13 @@ button.make-current {
    above the heading of the term shown. The presses share a row where they fit and wrap where
    they don't. The chooser's label stands over its list, and Show stands beside the list,
    level with its bottom edge, where both fit, or under it, 0.625rem away. A list wider than
-   the line narrows to it. On a screen 30rem or narrower each press takes a line of its own,
-   so the parent's choice of the current term fills its line whatever the term's name. */
+   the line narrows to it and keeps a longer name inside itself, so the name never widens the
+   page, and a word of the sentence wider than its line breaks. The list's height is set, since
+   a browser's own list can ignore a least height: 2.75rem, or one and a half times the list's
+   text size where that is more. In a browser that heeds a least height, the list is also never
+   shorter than the browser would make it. On a screen 30rem or narrower each press takes a line
+   of its own, so the parent's choice of the current term fills its line whatever the term's
+   name. */
 .term-controls {
   display: flex;
   flex-direction: column;
@@ -2716,6 +2721,7 @@ button.make-current {
 
 .term-controls > .note {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .term-switch,
@@ -2735,6 +2741,12 @@ button.make-current {
   gap: 0.3rem;
   min-width: 0;
   max-width: 100%;
+}
+
+.term-chooser select {
+  height: max(2.75rem, 1.5em);
+  min-height: fit-content;
+  overflow: hidden;
 }
 
 @media (max-width: 30rem) {
