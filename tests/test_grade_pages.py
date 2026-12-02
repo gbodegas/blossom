@@ -1585,6 +1585,97 @@ def test_the_current_term_choice_s_rule_is_pinned_and_only_grades_carries_it() -
     assert page.count(button) == 1
 
 
+TERM_CONTROLS_RULES = (
+    ".term-controls {\n"
+    "  display: flex;\n"
+    "  flex-direction: column;\n"
+    "  gap: 0.625rem;\n"
+    "  margin-block-end: 1.5rem;\n"
+    "}\n\n"
+    ".term-controls > .note {\n"
+    "  margin: 0;\n"
+    "}\n\n"
+    ".term-switch,\n"
+    ".term-chooser {\n"
+    "  display: flex;\n"
+    "  flex-wrap: wrap;\n"
+    "  gap: 0.625rem;\n"
+    "}\n\n"
+    ".term-chooser {\n"
+    "  align-items: flex-end;\n"
+    "}\n\n"
+    ".term-chooser .field {\n"
+    "  display: flex;\n"
+    "  flex-direction: column;\n"
+    "  gap: 0.3rem;\n"
+    "  min-width: 0;\n"
+    "  max-width: 100%;\n"
+    "}\n"
+)
+"""The term controls at the top of Grades, pinned whole: one column of the sentence, the row of
+the other term's actions and the chooser, 10 pixels apart at ordinary text size and 24 pixels
+above the term's heading; the chooser's label over its list, with Show beside the list where
+both fit and 10 pixels from it where they wrap."""
+
+
+def test_the_term_controls_rules_are_pinned_and_only_grades_carries_them() -> None:
+    css = STYLESHEET.read_text(encoding="utf-8")
+    pages = {page.name: page.read_text(encoding="utf-8") for page in TEMPLATES.glob("*.html")}
+
+    assert css.count(TERM_CONTROLS_RULES) == 1
+    assert css.count("term-controls") == 2
+    assert css.count("term-switch") == 1
+    assert css.count("term-chooser") == 3
+    for name in ("term-controls", "term-switch", "term-chooser"):
+        assert sorted(page for page, text in pages.items() if name in text) == ["grades.html"]
+        assert pages["grades.html"].count(name) == 1, name
+
+
+TERM_CONTROLS_OPEN = '<div class="term-controls">'
+TERM_CONTROL_PARTS = re.compile(
+    r'(<p class="note">)|(<div class="term-switch">)|(<form class="term-chooser")[^>]*>'
+    r'|(<select id="term-view")|<button [^>]*>([^<]*)</button>|(</div>)'
+)
+"""The parts of the term controls a test follows: the sentence, the opening of the other term's
+row, the chooser's form and its list, each button by its words, and the end of each wrapper."""
+
+
+def term_controls(page: str) -> list[str]:
+    """The term controls of a rendered Grades page in page order, each part by its tag or a
+    button by its words, from the one opening of the block to the heading of the term shown."""
+    assert page.count(TERM_CONTROLS_OPEN) == 1
+    block = page.split(TERM_CONTROLS_OPEN, 1)[1].split("<h2>", 1)[0]
+    return [
+        next(part for part in found.groups() if part)
+        for found in TERM_CONTROL_PARTS.finditer(block)
+    ]
+
+
+def test_the_term_controls_keep_their_order_in_one_block_above_the_term_s_heading(
+    tmp_path: pathlib.Path,
+) -> None:
+    settings = open_household(tmp_path)
+    with at(settings) as browser:
+        seeded(browser, FIRST_TERM, SECOND_TERM)
+        hers_current = browser.get(HER_GRADES, headers=PAGE).text
+        theirs_current = browser.get(GRADES, headers=PAGE).text
+        browser.post(HER_VIEW, data={"view": "2026-2027 T2"}, headers=PAGE)
+        browser.post(VIEW, data={"view": "2026-2027 T2"}, headers=PAGE)
+        hers_other = browser.get(HER_GRADES, headers=PAGE).text
+        theirs_other = browser.get(GRADES, headers=PAGE).text
+
+    chooser = ['<form class="term-chooser"', '<select id="term-view"', "</div>", "Show", "</div>"]
+    switch = ['<p class="note">', '<div class="term-switch">', "Show the current term", "</div>"]
+    choice = ["Use T2 · 2026-2027 as the household's current term", "</div>"]
+    assert term_controls(hers_current) == [*chooser, "</div>"]
+    assert term_controls(theirs_current) == [*chooser, "</div>"]
+    assert term_controls(hers_other) == [*switch, "</div>", *chooser, "</div>"]
+    assert term_controls(theirs_other) == [*switch, *choice, "</div>", *chooser, "</div>"]
+    for page in (hers_current, theirs_current, hers_other, theirs_other):
+        assert page.index("<h1>Grades</h1>") < page.index(TERM_CONTROLS_OPEN)
+        assert page.index(TERM_CONTROLS_OPEN) < page.index("<h2>")
+
+
 GRADE_PANEL_RULE = (
     ".grade-panel .decision button {\n"
     "  padding-inline: clamp(0px, 13vw - 1rem, 1.35rem);\n"

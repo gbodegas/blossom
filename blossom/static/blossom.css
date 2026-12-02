@@ -2699,6 +2699,43 @@ button.make-current {
   }
 }
 
+/* The term controls at the top of Grades stand in one column: the sentence naming the term
+   shown and the current one, the row of the other term's presses, then the chooser. Neighbors
+   are 0.625rem apart, 10 pixels at ordinary text size, and the column ends 1.5rem, 24 pixels,
+   above the heading of the term shown. The presses share a row where they fit and wrap where
+   they don't. The chooser's label stands over its list, and Show stands beside the list,
+   level with its bottom edge, where both fit, or under it, 0.625rem away. A list wider than
+   the line narrows to it. */
+.term-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  margin-block-end: 1.5rem;
+}
+
+.term-controls > .note {
+  margin: 0;
+}
+
+.term-switch,
+.term-chooser {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+}
+
+.term-chooser {
+  align-items: flex-end;
+}
+
+.term-chooser .field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .choice legend {
   font-family: var(--font-display);
   font-weight: 600;

@@ -17,33 +17,43 @@
   lists were worked out beside it. A reader
   who chose another term is told which term is current, with a press that follows it again. A
   parent's voice adds the way to add a report and, on a term other than the current one, the
-  choice of it as the current term, a form of its own. No name appears here.
+  choice of it as the current term, a form of its own. These term controls stand together above
+  the term's heading: the sentence, the row of the other term's presses, then the chooser. No
+  name appears here.
 #}
 {% block content %}
   <h1>Grades</h1>
   {% if said %}
     <p class="problem" role="alert" id="problem">{{ said }}</p>
   {% endif %}
-  {% if showing %}
-    <p class="note">Showing {{ open_term }}. Your household's current term in Blossom is {{ current_term }}.</p>
-    <form method="post" action="{{ view_action }}">
-      <input type="hidden" name="view" value="{{ follow }}">
-      <div class="actions">
-        <button type="submit" class="secondary">Show the current term</button>
-      </div>
-    </form>
-  {% endif %}
-  {% if make_current %}
-    <form method="post" action="{{ current_action }}">
-      <input type="hidden" name="shown" value="{{ make_current.shown }}">
-      <input type="hidden" name="term" value="{{ make_current.term }}">
-      <div class="actions">
-        <button type="submit" class="secondary make-current">Use {{ make_current.named }} as the household's current term</button>
-      </div>
-    </form>
-  {% endif %}
-  {% if chooser %}
-    <form method="post" action="{{ view_action }}">
+  {% if showing or make_current or chooser %}
+  <div class="term-controls">
+    {% if showing %}
+      <p class="note">Showing {{ open_term }}. Your household's current term in Blossom is {{ current_term }}.</p>
+    {% endif %}
+    {% if showing or make_current %}
+    <div class="term-switch">
+      {% if showing %}
+      <form method="post" action="{{ view_action }}">
+        <input type="hidden" name="view" value="{{ follow }}">
+        <div class="actions">
+          <button type="submit" class="secondary">Show the current term</button>
+        </div>
+      </form>
+      {% endif %}
+      {% if make_current %}
+      <form method="post" action="{{ current_action }}">
+        <input type="hidden" name="shown" value="{{ make_current.shown }}">
+        <input type="hidden" name="term" value="{{ make_current.term }}">
+        <div class="actions">
+          <button type="submit" class="secondary make-current">Use {{ make_current.named }} as the household's current term</button>
+        </div>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+    {% if chooser %}
+    <form class="term-chooser" method="post" action="{{ view_action }}">
       <div class="field">
         <label for="term-view">School year and term</label>
         <select id="term-view" name="view">
@@ -57,6 +67,8 @@
         <button type="submit" class="secondary">Show</button>
       </div>
     </form>
+    {% endif %}
+  </div>
   {% endif %}
   {% if open_term %}
     <h2>{{ open_term }}</h2>
