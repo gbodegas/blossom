@@ -1585,6 +1585,169 @@ def test_the_current_term_choice_s_rule_is_pinned_and_only_grades_carries_it() -
     assert page.count(button) == 1
 
 
+TERM_CONTROLS_RULES = (
+    ".term-controls {\n"
+    "  display: flex;\n"
+    "  flex-direction: column;\n"
+    "  gap: 0.625rem;\n"
+    "  margin-block-end: 1.5rem;\n"
+    "}\n\n"
+    ".term-controls > .note {\n"
+    "  margin: 0;\n"
+    "  overflow-wrap: anywhere;\n"
+    "}\n\n"
+    ".term-switch,\n"
+    ".term-chooser {\n"
+    "  display: flex;\n"
+    "  flex-wrap: wrap;\n"
+    "  gap: 0.625rem;\n"
+    "}\n\n"
+    ".term-chooser {\n"
+    "  align-items: flex-end;\n"
+    "}\n\n"
+    ".term-chooser .field {\n"
+    "  display: flex;\n"
+    "  flex-direction: column;\n"
+    "  gap: 0.3rem;\n"
+    "  min-width: 0;\n"
+    "  max-width: 100%;\n"
+    "}\n\n"
+    ".term-chooser select {\n"
+    "  height: max(2.75rem, 2.125em);\n"
+    "  min-height: fit-content;\n"
+    "  min-height: calc-size(fit-content, size + 1.1rem);\n"
+    "  padding-block: 0;\n"
+    "  overflow: hidden;\n"
+    "}\n\n"
+    "@media (max-width: 30rem) {\n"
+    "  .term-switch > form {\n"
+    "    flex: 1 1 100%;\n"
+    "  }\n"
+    "}\n"
+)
+"""The term controls at the top of Grades, pinned whole: one column of the sentence, the row of
+the other term's actions and the chooser, 10 pixels apart at ordinary text size and 24 pixels
+above the term's heading; a word of the sentence wider than its line breaks; the chooser's label
+over its list, with Show beside the list where both fit and 10 pixels from it where they wrap;
+the list at least 44 pixels tall at ordinary text size and at least 2.125 times the text size the
+page gives it, with no padding above or below its text, which leaves room for marks above and
+below the letters, and with a name longer than the list kept inside it; on a narrow screen each
+of the other term's actions on a line of its own, so the parent's choice fills its line whatever
+its length."""
+TERM_CONTROL_CLASSES = ("term-controls", "term-switch", "term-chooser")
+
+
+def test_the_term_controls_rules_are_pinned_and_only_grades_carries_them() -> None:
+    css = STYLESHEET.read_text(encoding="utf-8")
+    pages = {page.name: page.read_text(encoding="utf-8") for page in TEMPLATES.glob("*.html")}
+
+    assert css.count(TERM_CONTROLS_RULES) == 1
+    assert css.count("term-controls") == 2
+    assert css.count("term-switch") == 2
+    assert css.count("term-chooser") == 4
+    for name in TERM_CONTROL_CLASSES:
+        assert sorted(page for page, text in pages.items() if name in text) == ["grades.html"]
+        assert pages["grades.html"].count(name) == 1, name
+
+
+TERM_CONTROLS_OPEN = '<div class="term-controls">'
+TERM_CONTROL_PARTS = re.compile(
+    r'(<p class="note">)|(<div class="term-switch">)|(<form class="term-chooser")[^>]*>'
+    r'|(<select id="term-view")|<button [^>]*>([^<]*)</button>|(</div>)'
+)
+"""The parts of the term controls a test follows: the sentence, the opening of the other term's
+row, the chooser's form and its list, each button by its words, and the end of each wrapper."""
+
+
+def term_controls(page: str) -> list[str]:
+    """The term controls of a rendered Grades page in page order, each part by its tag or a
+    button by its words, from the one opening of the block to the heading of the term shown."""
+    assert page.count(TERM_CONTROLS_OPEN) == 1
+    block = page.split(TERM_CONTROLS_OPEN, 1)[1].split("<h2>", 1)[0]
+    return [
+        next(part for part in found.groups() if part)
+        for found in TERM_CONTROL_PARTS.finditer(block)
+    ]
+
+
+def test_the_term_controls_keep_their_order_in_one_block_above_the_term_s_heading(
+    tmp_path: pathlib.Path,
+) -> None:
+    settings = open_household(tmp_path)
+    with at(settings) as browser:
+        seeded(browser, FIRST_TERM, SECOND_TERM)
+        hers_current = browser.get(HER_GRADES, headers=PAGE).text
+        theirs_current = browser.get(GRADES, headers=PAGE).text
+        browser.post(HER_VIEW, data={"view": "2026-2027 T2"}, headers=PAGE)
+        browser.post(VIEW, data={"view": "2026-2027 T2"}, headers=PAGE)
+        hers_other = browser.get(HER_GRADES, headers=PAGE).text
+        theirs_other = browser.get(GRADES, headers=PAGE).text
+
+    chooser = ['<form class="term-chooser"', '<select id="term-view"', "</div>", "Show", "</div>"]
+    switch = ['<p class="note">', '<div class="term-switch">', "Show the current term", "</div>"]
+    choice = ["Use T2 · 2026-2027 as the household's current term", "</div>"]
+    assert term_controls(hers_current) == [*chooser, "</div>"]
+    assert term_controls(theirs_current) == [*chooser, "</div>"]
+    assert term_controls(hers_other) == [*switch, "</div>", *chooser, "</div>"]
+    assert term_controls(theirs_other) == [*switch, *choice, "</div>", *chooser, "</div>"]
+    for page in (hers_current, theirs_current, hers_other, theirs_other):
+        assert page.index("<h1>Grades</h1>") < page.index(TERM_CONTROLS_OPEN)
+        assert page.index(TERM_CONTROLS_OPEN) < page.index("<h2>")
+
+
+@pytest.mark.parametrize("route", [HER_GRADES, GRADES], ids=["hers", "a parent's"])
+@pytest.mark.parametrize("one_term", [False, True], ids=["no term", "one current term"])
+def test_grades_with_no_other_term_to_show_have_no_term_controls(
+    one_term: bool, route: str, tmp_path: pathlib.Path
+) -> None:
+    """With nothing to choose, the page has no empty block and so no space held for one."""
+    with at(open_household(tmp_path)) as browser:
+        if one_term:
+            seeded(browser, FIRST_TERM)
+        page = browser.get(route, headers=PAGE)
+
+    assert page.status_code == 200
+    assert "<h1>Grades</h1>" in page.text
+    assert ("<h2>T1 · 2026-2027</h2>" in page.text) is one_term
+    assert [name for name in TERM_CONTROL_CLASSES if name in page.text] == []
+
+
+@pytest.mark.parametrize(
+    ("route", "view"), [(HER_GRADES, HER_VIEW), (GRADES, VIEW)], ids=["hers", "a parent's"]
+)
+def test_a_shown_term_not_on_record_keeps_the_way_back_with_no_list(
+    route: str, view: str, tmp_path: pathlib.Path
+) -> None:
+    """A household's typed current term has no report, a reader shows it, and a parent then makes
+    the one reported term current: one term is left to list, and the reader still has the
+    sentence and the button that shows the current term."""
+    with at(open_household(tmp_path)) as browser:
+        form = answered(
+            review_page(browser), setup="other", setup_year="2026-2027", setup_term="Fall"
+        )
+        saved = browser.post(SAVE, data=form, headers=PAGE)
+        shown = browser.post(view, data={"view": "2026-2027 Fall"}, headers=PAGE)
+        moved = browser.post(
+            CURRENT_TERM, data={"shown": "2026-2027 Fall", "term": "2026-2027 T1"}, headers=PAGE
+        )
+        page = browser.get(route, headers=PAGE)
+
+    assert [saved.status_code, shown.status_code, moved.status_code] == [303, 303, 303]
+    assert page.status_code == 200
+    assert (
+        "Showing Fall · 2026-2027. Your household's current term in Blossom is T1 · 2026-2027."
+        in words(page.text)
+    )
+    assert term_controls(page.text) == [
+        '<p class="note">',
+        '<div class="term-switch">',
+        "Show the current term",
+        "</div>",
+        "</div>",
+        "</div>",
+    ]
+
+
 GRADE_PANEL_RULE = (
     ".grade-panel .decision button {\n"
     "  padding-inline: clamp(0px, 13vw - 1rem, 1.35rem);\n"

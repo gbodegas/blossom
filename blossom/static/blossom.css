@@ -2699,6 +2699,66 @@ button.make-current {
   }
 }
 
+/* The term controls at the top of Grades stand in one column: the sentence naming the term
+   shown and the current one, the row of the other term's presses, then the chooser. Neighbors
+   are 0.625rem apart, 10 pixels at ordinary text size, and the column ends 1.5rem, 24 pixels,
+   above the heading of the term shown. The presses share a row where they fit and wrap where
+   they don't. The chooser's label stands over its list, and Show stands beside the list,
+   level with its bottom edge, where both fit, or under it, 0.625rem away. A list wider than
+   the line narrows to it and keeps a longer name inside itself, so the name never widens the
+   page, and a word of the sentence wider than its line breaks. The list's height is set, since
+   a browser's own list can ignore a least height: 2.75rem, or 2.125 times the text size the page
+   gives the list where that is more. The list has no padding above or below its text, so that
+   height leaves room for marks above and below a name's letters, as in Telugu or Burmese. Where
+   a browser heeds a least height and knows calc-size(), the list is also never shorter than the
+   browser would make it with the 0.55rem of padding above and below that other lists have. On a
+   screen 30rem or narrower each press takes a line of its own, so the parent's choice of the
+   current term fills its line whatever the term's name. */
+.term-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  margin-block-end: 1.5rem;
+}
+
+.term-controls > .note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.term-switch,
+.term-chooser {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+}
+
+.term-chooser {
+  align-items: flex-end;
+}
+
+.term-chooser .field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.term-chooser select {
+  height: max(2.75rem, 2.125em);
+  min-height: fit-content;
+  min-height: calc-size(fit-content, size + 1.1rem);
+  padding-block: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 30rem) {
+  .term-switch > form {
+    flex: 1 1 100%;
+  }
+}
+
 .choice legend {
   font-family: var(--font-display);
   font-weight: 600;
