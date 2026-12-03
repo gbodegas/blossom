@@ -2671,3 +2671,32 @@ def test_a_pasted_note_held_under_another_week_alone_follows_its_own_rules(
 
     assert (change.state == NEW) is (due == nov(20))
     assert change.identity_asked is (due != nov(20))
+
+
+@pytest.mark.parametrize("day", [9, 16], ids=["the-first-day", "a-further-day"])
+def test_in_one_paste_only_the_class_a_day_was_read_in_is_saved_already(
+    tmp_path: pathlib.Path, day: int
+) -> None:
+    """An assignment remembers a day of the Essay note read in Religion 8. One paste with the
+    same words under that day in Religion 8 and in Art 8, in either order: the Religion 8 note
+    is that assignment, saved already, and the Art 8 one is new work."""
+    notes = [
+        note_reading(one_task(course, nov(day), ESSAY_WORDS), now=NOW)
+        for course in ("Religion 8", "Art 8")
+    ]
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        [essay] = held_on_record(store, ESSAY_WORDS, [Held((9,))])
+        assert store.remember_instruction_day(essay, ESSAY_WORDS, nov(day), "Religion 8")
+        religion, art = changes_for(tuple(notes), store)
+        art_first, religion_last = changes_for((notes[1], notes[0]), store)
+        made = keep(tuple(notes), store, now=NOW, today=TODAY)
+        courses = sorted(row.course for row in store.all_assignments())
+    finally:
+        store.close()
+
+    for linked, other in ((religion, art), (religion_last, art_first)):
+        assert (linked.assignment_id, linked.state, linked.identity_asked) == (essay, KNOWN, False)
+        assert (other.on_record, other.state, other.identity_asked) == (None, NEW, False)
+    assert made == Kept(added=1, updated=0, unchanged=1)
+    assert courses == ["Art 8", "English 8"]
