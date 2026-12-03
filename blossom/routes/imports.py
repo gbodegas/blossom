@@ -4082,6 +4082,19 @@ async def kept_past_empty_rows(
     return ended_lines(notes, saved=True)
 
 
+def cleared_lines(dates_changed: bool, unshown: bool) -> list[str]:
+    """What a page returned by a press says of the choices it sent and can't show as sent: that
+    the available dates changed where a due-date answer it sent, or the review held and it
+    sent again, comes back unchosen because the dates its question offers differ from those it
+    was chosen among (``dates_changed``), and that some choices can't be shown where another
+    choice it sent has no question or option on the page (``unshown``); both where both
+    hold."""
+    return [
+        *([PAGE_SAID["not_carried"]] if unshown else []),
+        *([PAGE_SAID["dates_changed"]] if dates_changed else []),
+    ]
+
+
 async def with_typing(
     request: Request,
     state: ApplicationState,
@@ -4408,9 +4421,13 @@ async def with_typing(
             lines.append(PAGE_SAID["not_carried"])
     if post.unresolved and PAGE_SAID["not_carried"] not in lines:
         lines.append(PAGE_SAID["not_carried"])
-    if rows is not None and rows.dates_changed and PAGE_SAID["dates_changed"] not in lines:
-        # A due-date answer sent for other dates than its question offers comes back unchosen.
-        lines.append(PAGE_SAID["dates_changed"])
+    if rows is not None:
+        sent_again = any(
+            values and field in rows.asked_again for field, values in post.choices.items()
+        )
+        not_shown = PAGE_SAID["not_carried"] in lines
+        said_of = cleared_lines(rows.dates_changed or sent_again, not_shown)
+        lines += [line for line in said_of if line not in lines]
     uncarried = with_choices or PAGE_SAID["not_carried"] in lines
     if rows is not None:
         lines = after_answers(lines, beside_rows)

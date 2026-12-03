@@ -19279,13 +19279,13 @@ def test_a_posted_choice_with_no_question_here_is_said_unless_it_was_cleared(
     [
         (("2026-11-20", "2026-11-25"), "2026-11-25", False, (False, True)),
         (("2026-11-20", "2026-11-25"), "2026-11-25", True, (True, True)),
-        (("2026-11-20", "2026-11-25"), "2026-11-20", False, (True, True)),
+        (("2026-11-20", "2026-11-25"), "2026-11-20", False, (False, True)),
         (("2026-11-27", "2026-11-25"), "2026-11-25", False, (False, False)),
     ],
     ids=[
         "dates changed alone",
         "beside a choice gone",
-        "its date no longer offered",
+        "its date not offered",
         "same dates in another order",
     ],
 )
@@ -19295,7 +19295,7 @@ def test_a_due_date_answer_sent_for_other_dates_is_said_apart_from_choices_the_p
     """A due date sent from a page that offered November 20 and November 25, where the due date
     now offers November 25 and November 27: the question comes back with none chosen, and the
     pass says the dates changed; it says some choices can't be shown only where another posted
-    choice has no question here or the date sent is no longer offered at all. November 25 sent
+    choice has no question here, whether or not the date sent is offered. November 25 sent
     for the same dates in any order stays chosen and neither is said."""
     due = asking(
         "answer:due:x",
@@ -19311,6 +19311,26 @@ def test_a_due_date_answer_sent_for_other_dates_is_said_apart_from_choices_the_p
 
     assert (not_carried, dates_changed) == said
     assert [checked for _, _, checked in splits[0].options] == [not said[1], False]
+
+
+@pytest.mark.parametrize(
+    ("dates_changed", "unshown", "said"),
+    [
+        (True, False, ["dates"]),
+        (False, True, ["broad"]),
+        (True, True, ["broad", "dates"]),
+        (False, False, []),
+    ],
+    ids=["a due answer cleared alone", "another choice unshown", "both", "nothing cleared"],
+)
+def test_the_lines_of_a_cleared_answer_follow_the_two_facts(
+    dates_changed: bool, unshown: bool, said: list[str]
+) -> None:
+    """A due-date answer cleared alone gives the available dates sentence alone; another
+    choice that can't be shown gives the broad sentence; both give both; neither gives none."""
+    words = {"broad": NOT_CARRIED, "dates": DATES_CHANGED}
+
+    assert imports.cleared_lines(dates_changed, unshown) == [words[each] for each in said]
 
 
 @pytest.mark.parametrize(
@@ -20454,13 +20474,17 @@ def test_an_option_another_review_took_keeps_what_was_typed(
 def test_an_option_another_review_took_is_said_with_no_receipt_too(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The date the family answered was moved by another review, so only that answer is
+    cleared: the refusal says the available dates changed, beside the conflict's own lines,
+    and not that some choices can't be shown."""
     with here(open_settings(tmp_path)) as browser:
         one = a_date_asked_beside_a_new_card(browser, monkeypatch)
         another_review_moves_the_date(browser, monkeypatch, "Due (10/12/2026)", "2026-10-12")
         answer = send(browser, one.draft_id, with_the_conflict(one.posted, one.page, one.question))
 
     assert answer.status_code == 422, page_text(answer)[:400]
-    assert NOT_CARRIED in page_text(answer)
+    assert DATES_CHANGED in page_text(answer)
+    assert NOT_CARRIED not in page_text(answer)
 
 
 def test_an_option_still_offered_beside_a_conflict_is_said_once_with_no_form(
@@ -48062,6 +48086,85 @@ def test_november_27_typed_after_november_25_was_answered_asks_again_and_holds_t
     assert actions_of(page) == ["review"], text
     assert after == before, import_review_cases.page_text(held)
     assert chosen_due(held) == unchosen, import_review_cases.page_text(held)
+
+
+CLEARED_PRESSES: Final = ("correct", "review", "keep", "save", "cleared")
+"""The presses that return the page a due-date answer is cleared on: "Correct what was read",
+Review changes, Keep these answers, Save selected homework, and Review changes refused whole
+for a title box left empty."""
+
+
+@pytest.mark.parametrize(
+    ("day", "typed_day", "said"),
+    [
+        pytest.param(NOV_25, NOV_27, True, id="its-date-still-offered"),
+        pytest.param(NOTE_DUE, NOV_27, True, id="its-date-not-offered"),
+        pytest.param(NOV_25, None, False, id="nothing-changed"),
+    ],
+)
+@pytest.mark.parametrize("press", CLEARED_PRESSES)
+def test_each_press_that_clears_only_a_due_date_answer_says_the_dates_changed_alone(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    press: str,
+    day: date,
+    typed_day: date | None,
+    said: bool,
+) -> None:
+    """A due date answered between November 20 and November 25, with 11/27 typed on the
+    11/20 note's card on the same press, so November 25 and November 27 are on offer: on
+    each press that returns the page, the page says the available dates changed and not
+    that some choices can't be shown, whether the date answered is still offered or not.
+    With the box left as it is, neither is said."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, asked, box = asked_between_two_dates(browser, monkeypatch)
+        field, _ = due_asked(asked)
+        opened = opened_for_typing(browser, draft_id, asked, {box: ""})
+        typed = {box: dict(page_post(opened, "review"))[box]}
+        if typed_day is not None:
+            typed[box] = typed_day.isoformat()
+        if press == "cleared":
+            typed[title_box_beside(opened, box)] = ""
+        named = {"correct": correct_presses(opened)[0], "cleared": "review"}.get(press, press)
+        answer = send(
+            browser,
+            draft_id,
+            page_post(
+                opened, named, choose={field: day.isoformat()}, typed=typed, tick=units_on(opened)
+            ),
+        )
+        page = followed(browser, answer) if press == "save" else answer.text
+
+    text = import_review_cases.page_text(page)
+    assert (DATES_CHANGED in text) is said, text
+    assert NOT_CARRIED not in text, text
+
+
+@pytest.mark.parametrize("press", ["keep", "review"])
+def test_a_press_after_the_one_that_cleared_a_due_date_answer_does_not_say_it_again(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """November 25 answered between November 20 and November 25 and 11/27 typed on the
+    same press, Keep these answers or Review changes: that page says the available dates
+    changed, and the Review changes pressed from it, which sends no answer, says neither
+    sentence."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, asked, box = asked_between_two_dates(browser, monkeypatch)
+        field, _ = due_asked(asked)
+        typed = {box: NOV_27.isoformat()}
+        opened = opened_for_typing(browser, draft_id, asked, typed)
+        sent = page_post(
+            opened, press, choose={field: NOV_25.isoformat()}, typed=typed, tick=units_on(opened)
+        )
+        first = send(browser, draft_id, sent).text
+        second = send(browser, draft_id, page_post(first, "review", tick=units_on(first))).text
+
+    first_text = import_review_cases.page_text(first)
+    second_text = import_review_cases.page_text(second)
+    assert DATES_CHANGED in first_text, first_text
+    assert chosen_due(second) == [(NOV_25.isoformat(), False), (NOV_27.isoformat(), False)]
+    assert DATES_CHANGED not in second_text, second_text
+    assert NOT_CARRIED not in second_text, second_text
 
 
 @pytest.mark.parametrize("kind", ["saved", "new"])

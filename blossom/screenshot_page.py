@@ -1582,6 +1582,9 @@ class RowsShown:
     dates_changed: bool = False
     """Whether a due-date answer the press sent comes back unchosen because the dates its
     question offers changed (``_carried``)."""
+    asked_again: frozenset[str] = frozenset()
+    """The due-date answers, by field, that this read of the review asks again with nothing
+    chosen because the dates their questions offer differ from those they were chosen among."""
     beyond_its_save: bool = False
     """Whether one of them is more than its confirmed save took with its own rows and her name."""
     offered: Mapping[str, frozenset[str]] = dataclasses.field(default_factory=dict)
@@ -2876,6 +2879,7 @@ def rows_shown(
         not_carried=not_carried,
         beyond_its_save=beyond_its_save,
         dates_changed=dates_changed,
+        asked_again=again,
         offered={
             field: frozenset(values)
             for field, values in asked_fields
@@ -3160,8 +3164,8 @@ def _carried(
     with nothing chosen. So is one posted from a page that signed other answers for its
     question than the question offers here (``among``, by field, the answers that page signed),
     whatever their order and whichever press brings the choices back. The last value returned
-    says whether there was one; it counts among the choices the page can't show only where the
-    date it names is no longer offered at all."""
+    says whether there was one; such an answer never counts among the choices the page can't
+    show, whether or not the date it names is offered."""
     if not choices:
         return list(names), tuple(splits), list(units), False, False, False
     seen: set[str] = set()
@@ -3193,12 +3197,14 @@ def _carried(
         )
         if asked.field not in choices:
             return asked
-        options = as_posted(asked.field, asked.options)
         signed = (among or {}).get(asked.field)
         offered = frozenset(value for value, _, _ in asked.options)
         if asked.field in asked_again or (signed is not None and signed != offered):
             asked_anew.append(asked.field)
+            seen.add(asked.field)
             options = asked.options
+        else:
+            options = as_posted(asked.field, asked.options)
         notes = ((SAID["conflict"], ""), *asked.notes) if asked.field in conflicted else asked.notes
         return dataclasses.replace(
             asked, options=options, notes=notes, unsaved=differs(asked.options, options)
