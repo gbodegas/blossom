@@ -112,6 +112,7 @@ SAID: Final = {
     "no_due": "no due date",
     "keep_no_due": "Keep no due date",
     "family_date_kept": "The date you entered, {day}, will also be kept with this assignment.",
+    "sources_disagree": "Her page will say the sources disagree.",
     "use_note_date": "Use {day} from the screenshot",
     "has_words": "Has this card's words",
     "lacks_words": "Doesn't have this card's words",
@@ -179,6 +180,7 @@ SAID: Final = {
     "not_carried": (
         "Some of your choices can't be shown on this page. Check the review before trying again."
     ),
+    "dates_changed": "The available dates changed. Choose the due date again.",
     "not_selected": "Your choice for {card} isn't selected on this page.",
     "not_selected_as": 'Your choice for {card} isn\'t selected on this page: "{destination}".',
     "unreadable": "The date given was \u201c{value}\u201d, which is not a date Blossom can read.",
@@ -1378,8 +1380,9 @@ ONE_PRESS_QUESTIONS: Final = frozenset({"due", "assigned", "kind", "instructions
 """The open questions a group's tick is offered beside where it is ready whichever is answered:
 each answer's effect is in the digests its page signs, so the answer and the tick save in one
 press. A due-date question that offers keeping no due date (``DUE_OR_NONE``) is not among
-them: its group is not ready while it is open, and an answer its page did not show as
-chosen, sent with a Save press, is held until Review changes shows what saving does."""
+them, nor is a due-date question asked for two or more cards: its group is not ready while
+it is open, and an answer its page did not show as chosen, sent with a Save press, is held
+until Review changes shows what saving does."""
 
 
 def _unresolved_ticks(
@@ -1576,6 +1579,9 @@ class RowsShown:
     """The fixed sentences and labels the page shows beside the rows' own."""
     not_carried: bool = False
     """Whether a choice a refused press sent has no question or option on this page."""
+    dates_changed: bool = False
+    """Whether a due-date answer the press sent comes back unchosen because the dates its
+    question offers changed (``_carried``)."""
     beyond_its_save: bool = False
     """Whether one of them is more than its confirmed save took with its own rows and her name."""
     offered: Mapping[str, frozenset[str]] = dataclasses.field(default_factory=dict)
@@ -1942,14 +1948,19 @@ def _effect_lines(
     }
     if "due" in asked and entry.due is not None and "due" not in entry.open_questions:
         others = [(tag, d) for tag, d in asked["due"].options if d != entry.due]
-        for tag, other in others:
+        # One sentence per date not chosen, naming who gave it; that her page will say the
+        # sources disagree is told once, after the last of them.
+        for at, (tag, other) in enumerate(others, 1):
             chosen = f"Due {day_text(entry.due)}, as you chose. "
             if tag != "as_saved" and _family_set(members, row, other):
-                lines.append(chosen + SAID["family_date_kept"].format(day=day_text(other)))
+                kept = SAID["family_date_kept"].format(day=day_text(other))
+                told = f" {SAID['sources_disagree']}" if at == len(others) else ""
+                lines.append(chosen + kept + told)
                 continue
+            told = ", and her page will say the sources disagree" if at == len(others) else ""
             lines.append(
                 f"{chosen}{_whose_due(state, row, members, tag, other)} {day_text(other)} is "
-                "kept beside it, and her page will say the sources disagree."
+                f"kept beside it{told}."
             )
     if "assigned" in asked and entry.assigned and "assigned" not in entry.open_questions:
         if row is not None and row.assigned is not None:
@@ -2575,6 +2586,7 @@ def rows_shown(
         placed: set[str] = set()
         still_any = False
         still_names: set[str] = set()
+        group_due_open = False
         for dest, names_there in state.validation.destinations.items():
             if not set(names_there) <= set(unit.unit) or dest not in previews:
                 continue
@@ -2583,6 +2595,7 @@ def rows_shown(
             still = _still_open(entry, members, values, waiting, corrections)
             still_any = still_any or bool(still)
             still_names.update(still)
+            group_due_open = group_due_open or ("due" in still and len(entry.pieces) > 1)
             said_open = (
                 None
                 if not still
@@ -2661,6 +2674,7 @@ def rows_shown(
                 or (
                     unit_name(unit.unit) in state.ready_answered
                     and still_names <= ONE_PRESS_QUESTIONS
+                    and not group_due_open
                 )
             )
         )
@@ -2726,7 +2740,7 @@ def rows_shown(
     shown_units = _unresolved_ticks(shown_units, unresolved or {})
     marks = own | {state.by_name[name].key for name in own if name in state.by_name}
     again = frozenset(answer_field(kind, subject) for kind, subject in state.asked_again)
-    names, splits, shown_units, not_carried, beyond_its_save = _carried(
+    names, splits, shown_units, not_carried, beyond_its_save, dates_changed = _carried(
         names, splits, shown_units, choices or {}, conflicted or {}, marks, again, among
     )
     asked_fields: list[tuple[str, Sequence[str]]] = [
@@ -2861,6 +2875,7 @@ def rows_shown(
         _first_open(names, splits, shown_units),
         not_carried=not_carried,
         beyond_its_save=beyond_its_save,
+        dates_changed=dates_changed,
         offered={
             field: frozenset(values)
             for field, values in asked_fields
@@ -3129,7 +3144,7 @@ def _carried(
     marks: frozenset[str] = frozenset(),
     asked_again: frozenset[str] = frozenset(),
     among: Mapping[str, frozenset[str]] | None = None,
-) -> tuple[list[NameQuestion], tuple[Question, ...], list[UnitShown], bool, bool]:
+) -> tuple[list[NameQuestion], tuple[Question, ...], list[UnitShown], bool, bool, bool]:
     """Everything on the page that asks, as a refused press sent it, for an instruction conflict or
     a kept row that isn't on the record: its choices checked as posted, "Not saved yet." on each
     that differs from what the record shows, and the conflict's sentence in its own fieldset;
@@ -3144,11 +3159,14 @@ def _carried(
     offers (``asked_again``, by field) is never checked as posted: the question is asked again
     with nothing chosen. So is one posted from a page that signed other answers for its
     question than the question offers here (``among``, by field, the answers that page signed),
-    whatever their order and whichever press brings the choices back."""
+    whatever their order and whichever press brings the choices back. The last value returned
+    says whether there was one; it counts among the choices the page can't show only where the
+    date it names is no longer offered at all."""
     if not choices:
-        return list(names), tuple(splits), list(units), False, False
+        return list(names), tuple(splits), list(units), False, False, False
     seen: set[str] = set()
     lost: list[bool] = []
+    asked_anew: list[str] = []
 
     def as_posted(
         field: str, options: tuple[tuple[str, str, bool], ...]
@@ -3179,6 +3197,7 @@ def _carried(
         signed = (among or {}).get(asked.field)
         offered = frozenset(value for value, _, _ in asked.options)
         if asked.field in asked_again or (signed is not None and signed != offered):
+            asked_anew.append(asked.field)
             options = asked.options
         notes = ((SAID["conflict"], ""), *asked.notes) if asked.field in conflicted else asked.notes
         return dataclasses.replace(
@@ -3254,6 +3273,7 @@ def _carried(
         carried_units,
         bool(lost) or bool(gone),
         bool(lost) or not all(the_saves(field) for field in gone),
+        bool(asked_anew),
     )
 
 

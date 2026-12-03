@@ -4408,6 +4408,9 @@ async def with_typing(
             lines.append(PAGE_SAID["not_carried"])
     if post.unresolved and PAGE_SAID["not_carried"] not in lines:
         lines.append(PAGE_SAID["not_carried"])
+    if rows is not None and rows.dates_changed and PAGE_SAID["dates_changed"] not in lines:
+        # A due-date answer sent for other dates than its question offers comes back unchosen.
+        lines.append(PAGE_SAID["dates_changed"])
     uncarried = with_choices or PAGE_SAID["not_carried"] in lines
     if rows is not None:
         lines = after_answers(lines, beside_rows)
