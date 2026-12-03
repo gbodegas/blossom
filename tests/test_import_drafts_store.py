@@ -2039,6 +2039,47 @@ def test_a_withdrawn_answer_is_deleted_with_the_press_s_answers_and_one_raise(
     assert (again.version, again.stored, again.withdrawn) == (version + 2, 0, 0)
 
 
+def test_a_due_answer_is_taken_back_at_its_version_with_nothing_else_and_no_raise(
+    world: World,
+) -> None:
+    """The due answers named are deleted, and no other: another due answer, an answer of another
+    kind about the same cards, and another review's answer stay, and neither the version nor
+    the progress revision is raised. At another version it is refused with nothing deleted."""
+    subject, other = '[["id","a1"],["r1","r2"]]', '[["id","a2"],["r1","r2"]]'
+    drafts = [world.draft("a"), world.draft("b")]
+    for draft_id, label in zip(drafts, ("a", "b"), strict=True):
+        world.read(draft_id, label, "r1", "r2")
+        world.store.keep_answers(
+            world.student,
+            draft_id,
+            version=world.store.snapshot(world.student, draft_id).version,
+            answers=[
+                answer(subject, "2026-08-21", kind="due"),
+                answer(other, "2026-08-21", kind="due"),
+                answer(subject, "2026-08-17", kind="assigned"),
+                answer(subject, "TASK", kind="kind"),
+            ],
+        )
+    before = world.store.snapshot(world.student, drafts[0])
+    held = kept_answers(world, drafts[0])
+    with pytest.raises(ReviewChanged):
+        world.store.take_back_due_answers(
+            world.student, drafts[0], version=before.version - 1, subjects=[subject]
+        )
+    refused = kept_answers(world, drafts[0])
+    world.store.take_back_due_answers(
+        world.student, drafts[0], version=before.version, subjects=[subject]
+    )
+    after = world.store.snapshot(world.student, drafts[0])
+
+    assert refused == held
+    assert kept_answers(world, drafts[0]) == {
+        key: value for key, value in held.items() if key != ("due", subject)
+    }
+    assert kept_answers(world, drafts[1]) == held
+    assert (after.version, after.progress_revision) == (before.version, before.progress_revision)
+
+
 FIRST_ROW = ("destination", "0:r1")
 SECOND_ROW = ("destination", "0:r2")
 

@@ -81,6 +81,8 @@ from blossom.screenshot_review import (
     proposed_title,
     saved_notes,
     saved_under_another_title,
+    set_offered,
+    shared_due,
     slot_id,
     slot_occurrence,
     subject_for,
@@ -831,6 +833,12 @@ class ReviewState:
     """The due-date answers, by kind and subject, held for other answers than their questions
     offer as the cards and the record stand (``offered_digest``): each question is asked again
     with nothing chosen, and a press's own choice of one is not drawn as chosen."""
+    due_offered: Mapping[tuple[str, str], str] = dataclasses.field(default_factory=dict)
+    """Each due-date question asked as the cards and the record stand, by kind and subject, with
+    the digest of the answers it offers (``set_offered``), answered or not."""
+    due_kept: Mapping[tuple[str, str], str] = dataclasses.field(default_factory=dict)
+    """Each due-date answer held, by kind and subject as stored, with the digest it was kept
+    with: it stands only where its question is asked with that digest (``due_offered``)."""
 
     @property
     def by_name(self) -> dict[str, Piece]:
@@ -1054,13 +1062,18 @@ def _review_state(
             defaulted.add(name)
     # A due-date answer stands only for the answers it was chosen among: its stored digest is
     # compared with the answers its question offers as the cards and the record stand.
+    # One stored under a new slot's class and title was kept with no such digest.
     asked_again: set[tuple[str, str]] = set()
+    due_offered: dict[tuple[str, str], str] = {}
     for unit in validate(pieces, mapping, rows, picks, saved, {}).units:
         for question in unit.questions:
+            if question.kind != "due":
+                continue
             key = (question.kind, question.subject)
+            due_offered[key] = set_offered(question)
             held = tables.answers.get(key)
-            if question.kind == "due" and held and not chosen_among(held[1], question):
-                values.pop(key, None)
+            if key in values and (held is None or not chosen_among(held[1], question)):
+                values.pop(key)
                 asked_again.add(key)
     dates = {
         key: value
@@ -1159,11 +1172,13 @@ def _review_state(
 
     def signed_values(question: DateQuestion) -> tuple[str, ...]:
         """The answers of a date question whose effects a page signs: each one it offers, so
-        an answer and a tick save in one press. A question that offers keeping no due date
-        signs only the answer held, where one is: its answer decides whether saving writes
-        anything, so a Save press carrying another answer is not what its page signed."""
-        held = dates.get((question.kind, question.subject))
-        if question.no_date and held in date_values(question):
+        an answer and a tick save in one press. Two questions sign only the answer held, where
+        one is, so a Save press carrying another answer is not what its page signed: one that
+        offers keeping no due date, whose answer decides whether saving writes anything, and
+        the due date of a destination of two or more cards (``shared_due``)."""
+        key = (question.kind, question.subject)
+        held = dates.get(key)
+        if (question.no_date or shared_due(*key)) and held in date_values(question):
             return (held,)
         return date_values(question)
 
@@ -1269,6 +1284,8 @@ def _review_state(
             pieces_from(tables.readings, split, tables.discards, now, typed, due_read, joined)[0]
         ),
         frozenset(asked_again),
+        due_offered,
+        {key: digest for key, (_, digest) in tables.answers.items() if key[0] == "due"},
     )
 
 

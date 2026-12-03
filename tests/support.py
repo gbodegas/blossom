@@ -121,7 +121,8 @@ from blossom.routes.runs import (
 )
 from blossom.school_instructions import InstructionSeen
 from blossom.screenshot_prompt import PROMPT_VERSION, SCHEMA_VERSION
-from blossom.screenshot_save import correction_digest
+from blossom.screenshot_review import date_values, offered_digest
+from blossom.screenshot_save import ReviewState, correction_digest, review_state
 from blossom.screenshots import homework_reading
 from blossom.settings import (
     ANTHROPIC_API_KEY_VARIABLE,
@@ -4872,18 +4873,50 @@ def checked_values(form: str) -> list[tuple[str, str]]:
     return re.findall(r'name="([^"]+)" value="([^"]*)" checked', form)
 
 
+def kept_with(review: ReviewState, kind: str, subject: str) -> str:
+    """The digest a press keeps an answer with: a due date's, of the answers its question offers
+    as the review stands, and any other's of no correction."""
+    asked = [question for unit in review.validation.units for question in unit.questions]
+    for question in asked:
+        if kind == "due" and (question.kind, question.subject) == (kind, subject):
+            return offered_digest(date_values(question))
+    return correction_digest(None)
+
+
+def review_on_record(browser: TestClient, draft_id: str) -> ReviewState:
+    """The review as a plain load works it out, with its saved corrections."""
+    record = state_of(browser).project_state
+    tables = record.draft_for_save(record.student_id(), draft_id)
+    assert tables is not None
+    progress = progress_on(browser, draft_id)
+    return review_state(
+        record,
+        tables,
+        now=now_of(browser),
+        corrections={} if progress is None else progress.corrected,
+    )
+
+
+def kept_on_record_with(browser: TestClient, draft_id: str, kind: str, subject: str) -> str:
+    """``kept_with`` for the review as a plain load works it out, read only for a due date."""
+    if kind != "due":
+        return correction_digest(None)
+    return kept_with(review_on_record(browser, draft_id), kind, subject)
+
+
 def keep(browser: TestClient, draft_id: str, *answers: tuple[str, str, str]) -> None:
     """Answers kept as a press keeps them, at the review's version: (kind, subject, value)."""
     student = state_of(browser).project_state.student_id()
     drafts = state_of(browser).import_drafts
     version = drafts.snapshot(student, draft_id).version
+    digests = [kept_on_record_with(browser, draft_id, kind, subj) for kind, subj, _ in answers]
     drafts.keep_answers(
         student,
         draft_id,
         version=version,
         answers=[
-            AnswerToKeep(kind, subject, value, correction_digest(None), ())
-            for kind, subject, value in answers
+            AnswerToKeep(kind, subject, value, digest, ())
+            for (kind, subject, value), digest in zip(answers, digests, strict=True)
         ],
     )
 

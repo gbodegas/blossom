@@ -1098,6 +1098,26 @@ class ImportDraftsStore:
                 progress_revision=self._selection_locked(draft_id, revision, selection, now)
             )
 
+    def take_back_due_answers(
+        self,
+        student_id: str,
+        draft_id: str,
+        *,
+        version: int,
+        subjects: Collection[str],
+        wait: float = STORE_WAIT_SECONDS,
+    ) -> None:
+        """Delete these due-date answers, by subject, at the page's version, in one write. It
+        raises no version or revision: each answer stands for no question as the press that
+        takes it back works the review out, so no page drawn from the review changes."""
+        with self._writing(wait) as now:
+            self._at_version(student_id, draft_id, version, now)
+            self._connection.executemany(
+                "DELETE FROM import_draft_answers "
+                "WHERE draft_id = ? AND kind = 'due' AND subject = ?",
+                [(draft_id, subject) for subject in sorted(subjects)],
+            )
+
     def keep_selection(
         self,
         student_id: str,

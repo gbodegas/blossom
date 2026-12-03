@@ -21,12 +21,13 @@ import contextlib
 import dataclasses
 import hashlib
 import hmac
+import itertools
 import json
 import logging
 import re
 import secrets
 import sqlite3
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Annotated, Final, NamedTuple
 
@@ -105,12 +106,15 @@ from blossom.screenshot_review import (
     PIECE_DATES,
     UNJOINED,
     Corrections,
+    answer_names,
     beside_listed,
     change_told,
     dates_key,
     dest_key,
     dest_kind,
+    names_a_set,
     offered_as_it_stands,
+    shared_due,
     typed_day,
     unit_name,
     value_json,
@@ -129,6 +133,7 @@ from blossom.screenshot_save import (
     confirm_posted,
     correction_text,
     fold_reads,
+    piece_digest,
     read_digest,
     review_state,
     save_homework,
@@ -3483,7 +3488,9 @@ async def review_post(
     """The post read against what its page signed, or None when it doesn't match or the review
     has no homework to read it against, with the press it named, a screenshot's Replace or Enter
     it by hand named as Save review for later. Kept rows are read only for a post
-    its page signed. Anything in it nested too deep to read doesn't match either. A signed list past
+    its page signed. A due-date answer that doesn't stand under the post is taken back, from it and
+    from the review (``due_answers_settled``); a busy file that refuses that is raised, with nothing
+    of the press done. Anything nested too deep to read doesn't match either. A signed list past
     its ceiling is left for the caller to answer (``ListTooLarge``). A post that matches leaves the
     cards its boxes are drawn for on the request alone, to label its copies (``copy_label``)."""
     form = await form_of(request)
@@ -3501,16 +3508,106 @@ async def review_post(
         if any(name == "offer" for name, _ in items):
             post = with_selection_shown(read_change(items, found.page_key, review, saved), found)
             request.state.typed_cards = cards_named(review, places)
-            return dataclasses.replace(post, held=review.held, load_ticks=load_ticks), "keep"
+            post = dataclasses.replace(post, held=review.held, load_ticks=load_ticks)
+            return await due_answers_settled(state, found, post, review, saved), "keep"
         kept = await kept_words(state, kept_assignments(items, found.page_key))
         post = read_review(items, found.page_key, review, kept)
         request.state.typed_cards = cards_named(review, places)
         post = typing_asks_again(review, post)
-        return dataclasses.replace(post, held=review.held, load_ticks=load_ticks), named
+        post = dataclasses.replace(post, held=review.held, load_ticks=load_ticks)
+        return await due_answers_settled(state, found, post, review, saved), named
     except ListTooLarge:
         raise
     except (PostRefused, RecursionError):
         return None, named
+
+
+async def due_answers_settled(
+    state: ApplicationState,
+    found: DraftSnapshot,
+    post: ReviewPost,
+    stored: ReviewState,
+    saved: Corrections,
+) -> ReviewPost:
+    """The post with each due-date answer, held by the review or sent by the press, that doesn't
+    stand for exactly the dates its question offers under this press taken back: left out of the
+    post and, where the review holds it, deleted from it (``ReviewPost.taken_back``). So an
+    answer the dates moved under, or whose question went, is asked again for good, and dates
+    that return later bring none back. The review is worked out with the press's typing and its
+    answers held as Review changes holds them. A press refused whole keeps nothing of itself, so
+    it takes back only what stood until its own typed dates. A page behind the review's version
+    or progress revision is left alone, as its press writes nothing at that version, or is a
+    Save sent again that its receipt answers. A review that moved, closed or expired since its
+    read is left to the press's own check."""
+    if (post.version, post.progress_revision) != (found.version, found.progress_revision):
+        return post
+    kept = stored.due_kept
+    sent = {(a.kind, a.subject): a.digest for a in post.answers if a.kind == "due"}
+    if not kept and not sent:
+        return post
+    if post.refused:
+        dated = {
+            key: fields
+            for source, dates in ((saved, False), (post.corrections, True))
+            for key, fields in source.items()
+            if key.startswith(dates_key("")) is dates
+        }
+        # Each card stays where it goes, though its own date was typed.
+        placed = tuple(
+            AnswerToKeep(
+                "destination",
+                name,
+                value_json(value),
+                piece_digest(stored.by_name[name], dated),
+                (),
+            )
+            for name, value in stored.mapping.items()
+        )
+        review = await state_of_review(
+            state,
+            found,
+            dated,
+            dataclasses.replace(post, press="review", answers=placed, withdrawn=()),
+        )
+        kept = {key: kept[key] for key in kept if stored.due_offered.get(key) == kept[key]}
+        sent = {}
+    else:
+        review = await state_of_review(
+            state, found, post.corrections, dataclasses.replace(post, press="review")
+        )
+    if review is None:
+        return post
+
+    def stands(key: tuple[str, str], digest: str) -> bool:
+        return review.due_offered.get(key) == digest or bool(
+            review.saved.keys() & answer_names(*key)
+        )
+
+    gone = {key for key, digest in kept.items() if not stands(key, digest)}
+    unsent = {key for key, digest in sent.items() if not stands(key, digest)}
+    if gone:
+        student = await asyncio.to_thread(state.project_state.student_id)
+        try:
+            await asyncio.to_thread(
+                state.import_drafts.take_back_due_answers,
+                student,
+                found.draft_id,
+                version=post.version,
+                subjects=[subject for _, subject in gone],
+            )
+        except (ReviewChanged, DraftClosed, DraftExpired, DraftNotFound):
+            return post
+    taken = frozenset(gone | unsent)
+    return dataclasses.replace(
+        post,
+        answers=tuple(a for a in post.answers if (a.kind, a.subject) not in unsent),
+        held={key: value for key, value in (post.held or {}).items() if key not in gone},
+        taken_back=taken,
+        dates_moved=frozenset(unsent | {key for key in gone if names_a_set(kept[key])}),
+        asked_anew=frozenset(
+            name for key in taken if key in review.due_offered for name in answer_names(*key)
+        ),
+    )
 
 
 def open_row_keys(found: DraftSnapshot) -> list[str]:
@@ -3625,9 +3722,10 @@ async def review_press(request: Request, draft_id: str, state: State) -> Respons
         post, named = await review_post(request, state, found)
     except ListTooLarge:
         post, named, too_large = None, "save" if await save_pressed(request) else "keep", True
-    except (sqlite3.Error, UnreadableClaim) as error:
+    except (StoreBusy, WriterBusy, sqlite3.Error, UnreadableClaim) as error:
         # Reading the post works the review out before any press writes, so a claim the record
-        # can't read refuses every press here, as a file that refuses the read does.
+        # can't read refuses every press here, as a file that refuses the read does, and so does
+        # a busy file that refuses to take a due-date answer back.
         noted(error)
         return await replayed(request, state, draft_id) or await unshown_unread(
             request, state, draft_id, error
@@ -3743,14 +3841,15 @@ async def review_press(request: Request, draft_id: str, state: State) -> Respons
 async def nothing_written(
     request: Request, state: ApplicationState, found: DraftSnapshot, post: ReviewPost
 ) -> Response:
-    """Correct what was read and Review changes, which write nothing and store no answer: Correct
-    what was read comes back with that card's boxes open beside those already open, the typing,
-    choices and ticks as posted, each group's digests and each correction shown as the post's page
-    signed them, and the post's destinations held (``destinations_held``); Review changes comes
-    back with every card closed
-    and the corrected proposal signed, worked out with the post's answers held as keeping them
-    would hold them (``as_kept``), so every question it raises is asked before Save and Save then
-    writes it once."""
+    """Correct what was read and Review changes, which write no homework and keep no answer; a
+    due-date answer the review holds that doesn't stand under the press was taken back as the
+    post was read, as on every press (``due_answers_settled``). Correct what was read comes back
+    with that card's boxes open beside those already open, the typing, choices and ticks as
+    posted, each group's digests and each correction shown as the post's page signed them, and
+    the post's destinations held (``destinations_held``); Review changes comes back with every
+    card closed and the corrected proposal signed, worked out with the post's answers held as
+    keeping them would hold them (``as_kept``), so every question it raises is asked before Save
+    and Save then writes it once."""
     review = post.press == "review"
     return await with_typing(
         request,
@@ -3987,9 +4086,50 @@ async def unreviewed_effects(
         plain = await state_of_review(state, found, kept, as_on_review)
         as_kept_here = {} if plain is None else unit_digests(plain)
         differ -= {unit for unit in unplaced if as_kept_here.get(unit) == as_reviewed.get(unit)}
-    return frozenset(
-        name for unit in differ if signed[unit] != as_reviewed.get(unit) for name in unit.split("+")
-    )
+    # A group whose due date was taken back is asked or shown again, and never written by this
+    # press, so it refuses no other.
+    left = {
+        unit
+        for unit in differ
+        if signed[unit] != as_reviewed.get(unit)
+        and dates_taken_back(post).isdisjoint(unit.split("+"))
+    }
+    for shown in due_answers_as_shown(as_on_review):
+        if not left:
+            break
+        other = await state_of_review(state, found, post.corrections, shown)
+        as_shown_then = {} if other is None else unit_digests(other)
+        left = {unit for unit in left if signed[unit] != as_shown_then.get(unit)}
+    return frozenset(name for unit in left for name in unit.split("+"))
+
+
+def dates_taken_back(post: ReviewPost) -> frozenset[str]:
+    """The cards of each due-date answer taken back from this press."""
+    return frozenset(name for key in post.taken_back for name in answer_names(*key))
+
+
+def due_answers_as_shown(post: ReviewPost) -> Iterator[ReviewPost]:
+    """The post with each due date it sends for a destination of two or more cards
+    (``shared_due``) as its page may have shown it: not answered, then each date its page
+    offered in turn, every such question's at once, as each group is compared on its own. The
+    page signs the one it showed, so a date switched on the Save press beside reviewed
+    corrections holds its own group (``types_moved``) and never counts as a correction no review
+    showed."""
+    shared = [answer for answer in post.answers if shared_due(answer.kind, answer.subject)]
+    if not shared:
+        return
+    rest = tuple(answer for answer in post.answers if answer not in shared)
+    unanswered = tuple((answer.kind, answer.subject) for answer in shared)
+    yield dataclasses.replace(post, answers=rest, withdrawn=(*post.withdrawn, *unanswered))
+    offered = [
+        sorted(post.among.get(answer_field(answer.kind, answer.subject), ())) for answer in shared
+    ]
+    for values in itertools.zip_longest(*offered):
+        given = (
+            answer if value is None else answer._replace(value=value)
+            for answer, value in zip(shared, values, strict=True)
+        )
+        yield dataclasses.replace(post, answers=(*rest, *given))
 
 
 def destinations_as_shown(post: ReviewPost) -> tuple[AnswerToKeep, ...]:
@@ -4424,7 +4564,7 @@ async def with_typing(
     if rows is not None:
         sent_again = any(
             values and field in rows.asked_again for field, values in post.choices.items()
-        )
+        ) or any(answer_field(*key) in rows.offered for key in post.dates_moved)
         not_shown = PAGE_SAID["not_carried"] in lines
         said_of = cleared_lines(rows.dates_changed or sent_again, not_shown)
         lines += [line for line in said_of if line not in lines]
@@ -5257,8 +5397,9 @@ async def units_written(
     state: ApplicationState, found: DraftSnapshot, post: ReviewPost
 ) -> tuple[tuple[str, ...], frozenset[str], frozenset[str]]:
     """The ticked groups this Save writes, worked out before any store: those its page showed
-    ready, with no destination changed on this press, none sharing a new slot with a destination
-    chosen on it (``new_slot_shared``), none whose title a destination chosen on it leaves asked
+    ready, with no destination changed on this press, no due date taken back from it
+    (``dates_taken_back``), none sharing a new slot with a destination chosen on it
+    (``new_slot_shared``), none whose title a destination chosen on it leaves asked
     (``titles_left_asked``), no Type or due date answer moving the effect its page signed, and,
     where a question was open on the page, with this press's answers leaving none open. Every other
     ticked group is held. Beside them, the cards of each held group that only an unanswered
@@ -5278,6 +5419,7 @@ async def units_written(
     )
     stopped = (
         post.chosen_here
+        | dates_taken_back(post)
         | new_slot_shared(review, post.chosen_here)
         | titles_left_asked(review, post.chosen_here)
     )
@@ -5295,7 +5437,7 @@ async def units_written(
         if unit not in moved
         and (post.ready_shown.get(unit) == READY_WHOLE or (unit in asking and unit in answered))
     )
-    still_asked = frozenset(
+    still_asked = post.asked_anew | frozenset(
         name
         for unit in asking
         if unit not in moved and unit not in answered
@@ -5350,12 +5492,16 @@ def cards_selected(review: ReviewState | None, post: ReviewPost) -> frozenset[st
 
 def type_answered(post: ReviewPost, unit: str) -> bool:
     """Whether this press gives a card in the group a Type answer the record doesn't hold, or
-    gives the group a due date answer the record doesn't hold: either may move the effect its
-    page signed (``types_moved``)."""
+    gives the group a due date answer the record doesn't hold, or one for two or more cards,
+    which its page may have shown otherwise than the record holds it (``shared_due``): each may
+    move the effect its page signed (``types_moved``)."""
     names = unit.split("+")
     held = post.held or {}
     return any(
-        held.get((answer.kind, answer.subject)) != answer.value
+        (
+            shared_due(answer.kind, answer.subject)
+            or held.get((answer.kind, answer.subject)) != answer.value
+        )
         and (
             (
                 answer.kind == "kind"

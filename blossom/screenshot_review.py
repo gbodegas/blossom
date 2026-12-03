@@ -1027,11 +1027,28 @@ def offered_digest(values: Iterable[str]) -> str:
     return AMONG + hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
+def set_offered(question: DateQuestion) -> str:
+    """The digest of the answers a due-date question offers as it is asked: the one an answer
+    to it is kept with."""
+    return offered_digest(date_values(question))
+
+
 def chosen_among(digest: str, question: DateQuestion) -> bool:
     """Whether a due-date answer stored with this digest stands for the question as it is
-    offered: its digest is of exactly the answers the question offers. An answer stored
-    with a digest that names no set of answers stands while its value is offered."""
-    return not digest.startswith(AMONG) or digest == offered_digest(date_values(question))
+    offered: its digest is of exactly the answers the question offers. An answer stored with a
+    digest that names no set of answers, as one kept before the sets were recorded, stands for
+    none, so its question is asked."""
+    return digest == set_offered(question)
+
+
+def names_a_set(digest: str) -> bool:
+    """Whether a due-date answer's digest is of the answers it was chosen among."""
+    return digest.startswith(AMONG)
+
+
+def shared_due(kind: str, subject: str) -> bool:
+    """Whether an answer is the due date of a destination of two or more cards."""
+    return kind == "due" and len(answer_names(kind, subject)) > 1
 
 
 def date_questions(

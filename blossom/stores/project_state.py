@@ -2322,6 +2322,7 @@ class ProjectStateStore(
         for given in assignments:
             assignment = given
             instruction: tuple[str, object] | None = None
+            self._take_back_due_answers_locked(given.assignment_id, given.due_date)
             if school_note(given.note, given.origins):
                 origins = dict(given.origins)
                 mark = origins.pop("note", None)
@@ -2376,6 +2377,29 @@ class ProjectStateStore(
                 self._keep_note_as_instruction_locked(
                     given.assignment_id, instruction[0], instruction[1], initial=initial
                 )
+
+    def _take_back_due_answers_locked(self, assignment_id: str, due: date | None) -> None:
+        """Where a write moves a saved assignment's due date, delete each screenshot review's
+        due-date answer for that assignment, in the write's own transaction: it was chosen
+        beside the date that moves, so the review asks again, also where the date moves back
+        before the review is opened. No review's version or revision is raised."""
+        saved = self._connection.execute(
+            "SELECT due_date FROM assignments WHERE assignment_id = ?", (assignment_id,)
+        ).fetchone()
+        if saved is None or saved[0] == (None if due is None else due.isoformat()):
+            return
+        if not self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'import_draft_answers'"
+        ).fetchone():
+            # The reviews' store makes its tables when it is first opened on the file.
+            return
+        # A subject's start, as ``subject_for`` writes it: the destination, then its cards.
+        starts = json.dumps([["id", assignment_id]], separators=(",", ":"))[:-1] + ","
+        self._connection.execute(
+            "DELETE FROM import_draft_answers WHERE kind = 'due' "
+            "AND substr(subject, 1, length(?)) = ?",
+            (starts, starts),
+        )
 
     def is_empty(self) -> bool:
         """Whether nothing is on record yet: no assignment, and no claim about one."""

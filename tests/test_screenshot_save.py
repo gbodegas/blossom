@@ -60,6 +60,7 @@ from tests.support import (
     fixture_clock,
     homework_answer,
     homework_card,
+    kept_with,
     refused_in_the_grade_write,
     sqlite_failure,
 )
@@ -303,7 +304,7 @@ def two_row_review(house: House, *, answer_due: bool = True) -> str:
                 "due",
                 question.subject,
                 FRIDAY.isoformat(),
-                correction_digest_none(),
+                kept_with(state, "due", question.subject),
                 question.pieces,
             )
         ],
@@ -615,9 +616,11 @@ def test_a_full_save_writes_exactly_the_named_statements(house: House, shape: st
     assert seen == set(expected)
 
 
-WRITER_STATEMENTS: Final = 121
+WRITER_STATEMENTS: Final = 125
 """The statements a committed save of the two-row review runs in its writer transaction. Beside
-its writes, the record is read for each working out of the review, the date claims among it."""
+its writes, the record is read for each working out of the review, the date claims among it, and
+each assignment's saved due date before its write; the one that moves is followed by the look
+for the reviews' answers and the deletion of those it was chosen beside."""
 
 
 def test_a_committed_save_reads_nothing_more_to_raise_the_revision(house: House) -> None:
@@ -1789,14 +1792,15 @@ def quiet_lines(shown: screenshot_page.RowsShown) -> list[tuple[str, ...]]:
 
 
 def kept(house: House, draft_id: str, *answers: tuple[str, str, str]) -> None:
-    """Answers kept at the review's version, each bound to no correction: (kind, subject,
-    value)."""
+    """Answers kept at the review's version as a press keeps them, with no correction: (kind,
+    subject, value)."""
+    state = state_of(house, draft_id)
     version = house.drafts.snapshot(house.student, draft_id).version
     house.drafts.keep_answers(
         house.student,
         draft_id,
         version=version,
-        answers=[AnswerToKeep(k, s, v, correction_digest_none(), ()) for k, s, v in answers],
+        answers=[AnswerToKeep(k, s, v, kept_with(state, k, s), ()) for k, s, v in answers],
     )
 
 
@@ -2224,12 +2228,13 @@ def test_a_card_corrected_to_a_task_title_saves_as_a_task(house: House, case: st
     assert saved_kinds(house) == {"Permission slip": "TASK"}
 
 
-def test_a_new_slot_s_answers_stored_under_its_class_and_title_still_answer_it(
+def test_a_new_slot_s_type_stored_under_its_class_and_title_answers_it_and_its_due_date_is_asked(
     house: House,
 ) -> None:
-    """Date and kind answers of a joined new slot stored under its class and title answer its
-    questions through the review's state, as answers named by its slot do; where both forms
-    are stored, the slot's own form wins."""
+    """A joined new slot's Type stored under its class and title answers its question through
+    the review's state, as one named by its slot does; a due date stored so has no record of
+    the dates it was chosen among, so it is asked, and the answer given under the slot's own
+    form stands."""
     draft_id, a, b = joined_review(house)
     kept(house, draft_id, ("kind", a.key, "TASK"), ("kind", b.key, "HOMEWORK"))
     [dest] = state_of(house, draft_id).validation.destinations
@@ -2242,9 +2247,9 @@ def test_a_new_slot_s_answers_stored_under_its_class_and_title_still_answer_it(
     both = state_of(house, draft_id)
 
     assert old != new
-    assert [u.ready for u in stored_old.validation.units] == [True]
+    assert [u.ready for u in stored_old.validation.units] == [False]
     [entry] = stored_old.preview
-    assert (entry.due, entry.written_kind, entry.open_questions) == (MONDAY, "TASK", ())
+    assert (entry.due, entry.written_kind, entry.open_questions) == (None, "TASK", ("due",))
     [entry] = both.preview
     assert entry.due == FRIDAY
     outcome = save(house, press_of(house, draft_id))
@@ -2253,11 +2258,13 @@ def test_a_new_slot_s_answers_stored_under_its_class_and_title_still_answer_it(
     assert (row.due_date, row.kind.value) == (FRIDAY, "TASK")
 
 
-def test_old_answers_of_one_new_slot_that_disagree_ask_again(house: House) -> None:
+def test_due_dates_of_one_new_slot_stored_under_its_titles_are_asked_whether_or_not_they_agree(
+    house: House,
+) -> None:
     """Due answers of one new slot stored under its class and two titles, as a review kept
-    before its title was corrected can hold them: disagreeing, neither answers, so the due date
-    is asked again and the group isn't saved; agreeing, they answer; and an answer named by the
-    slot still wins over both."""
+    before its title was corrected can hold them: none has a record of the dates it was chosen
+    among, so disagreeing or agreeing the due date is asked and the group isn't saved, and an
+    answer named by the slot answers it."""
     draft_id, a, b = joined_review(house)
     [dest] = state_of(house, draft_id).validation.destinations
     names = sorted([a.name, b.name])
@@ -2285,7 +2292,7 @@ def test_old_answers_of_one_new_slot_that_disagree_ask_again(house: House) -> No
     assert refused.reason == "open"
     assert written == {}
     [entry] = agree.preview
-    assert (entry.due, entry.open_questions) == (FRIDAY, ())
+    assert (entry.due, entry.open_questions) == (None, ("due",))
     [entry] = named.preview
     assert entry.due == MONDAY
 
