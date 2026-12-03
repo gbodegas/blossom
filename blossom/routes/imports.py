@@ -2523,6 +2523,7 @@ async def rows_of(
     both: Sequence[str] = (),
     choices: Mapping[str, tuple[str, ...]] | None = None,
     conflicted: Mapping[str, tuple[str, ...]] | None = None,
+    among: Mapping[str, frozenset[str]] | None = None,
     revision: int | None = None,
     own: frozenset[str] = frozenset(),
     answers_read: list[tuple[Mapping[tuple[str, str], str], Corrections] | None] | None = None,
@@ -2616,6 +2617,7 @@ async def rows_of(
         href=f"{PREFIX}/{snapshot.draft_id}",
         both=frozenset(both),
         choices=choices,
+        among=among,
         conflicted=conflicted,
         own=own,
         progress=kept,
@@ -4283,6 +4285,7 @@ async def with_typing(
                 else None
             ),
             conflicted=post.conflicted if current else None,
+            among=post.among,
             revision=revision,
             own=took,
             answers_read=answers_read,

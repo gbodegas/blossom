@@ -139,6 +139,10 @@ class ReviewPost:
     choices: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
     """Each signed question's posted values, a checkbox left unticked among them as no values, for
     the page to show them as they were sent. A radio left empty isn't a choice, and isn't here."""
+    among: Mapping[str, frozenset[str]] = dataclasses.field(default_factory=dict)
+    """Each due-date question this post answers, by its field, with the answers its page signed
+    for it: the answer was chosen among those, and a page shows it chosen only while its
+    question offers exactly those."""
     unresolved: tuple[str, ...] = ()
     """Each instruction question, by its field, whose posted choice names a kept row that isn't on
     the record: the press is refused whole, as a conflict is, and its typing and the choices that
@@ -870,6 +874,7 @@ def read_review(
             **_posted_choices(offered, chosen, rest),
             **{name: () for name in (*twice, *left_open) if name.startswith("answer:")},
         },
+        among={name: offered[name] for name in chosen if name.startswith(DUE_ANSWER)},
         unresolved=tuple(unresolved),
         dropped=folded.dropped,
         sent_twice=sent_twice,
@@ -998,6 +1003,9 @@ def _posted_choices(
         },
     }
 
+
+DUE_ANSWER: Final = "answer:due:"
+"""How the field of a due-date answer begins (``answer_field``)."""
 
 BOX_PREFIXES: Final = ("correct:", "refused:", "none:")
 """The fields of the fold, by prefix: a box, a date Blossom couldn't read carried back beside

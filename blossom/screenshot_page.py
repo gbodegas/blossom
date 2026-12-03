@@ -2312,6 +2312,7 @@ def rows_shown(
     href: str = "",
     both: frozenset[str] = frozenset(),
     choices: Mapping[str, tuple[str, ...]] | None = None,
+    among: Mapping[str, frozenset[str]] | None = None,
     conflicted: Mapping[str, tuple[str, ...]] | None = None,
     own: frozenset[str] = frozenset(),
     progress: Corrections | None = None,
@@ -2726,7 +2727,7 @@ def rows_shown(
     marks = own | {state.by_name[name].key for name in own if name in state.by_name}
     again = frozenset(answer_field(kind, subject) for kind, subject in state.asked_again)
     names, splits, shown_units, not_carried, beyond_its_save = _carried(
-        names, splits, shown_units, choices or {}, conflicted or {}, marks, again
+        names, splits, shown_units, choices or {}, conflicted or {}, marks, again, among
     )
     asked_fields: list[tuple[str, Sequence[str]]] = [
         *((q.field, [o[0] for o in q.options]) for q in names),
@@ -3127,6 +3128,7 @@ def _carried(
     conflicted: Mapping[str, tuple[str, ...]],
     marks: frozenset[str] = frozenset(),
     asked_again: frozenset[str] = frozenset(),
+    among: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[list[NameQuestion], tuple[Question, ...], list[UnitShown], bool, bool]:
     """Everything on the page that asks, as a refused press sent it, for an instruction conflict or
     a kept row that isn't on the record: its choices checked as posted, "Not saved yet." on each
@@ -3140,7 +3142,9 @@ def _carried(
     no such note: they aren't answers the record holds, and beside "Save this assignment" it would
     read as about the homework. A due-date answer chosen among other dates than its question
     offers (``asked_again``, by field) is never checked as posted: the question is asked again
-    with nothing chosen."""
+    with nothing chosen. So is one posted from a page that signed other answers for its
+    question than the question offers here (``among``, by field, the answers that page signed),
+    whatever their order and whichever press brings the choices back."""
     if not choices:
         return list(names), tuple(splits), list(units), False, False
     seen: set[str] = set()
@@ -3172,7 +3176,9 @@ def _carried(
         if asked.field not in choices:
             return asked
         options = as_posted(asked.field, asked.options)
-        if asked.field in asked_again:
+        signed = (among or {}).get(asked.field)
+        offered = frozenset(value for value, _, _ in asked.options)
+        if asked.field in asked_again or (signed is not None and signed != offered):
             options = asked.options
         notes = ((SAID["conflict"], ""), *asked.notes) if asked.field in conflicted else asked.notes
         return dataclasses.replace(
