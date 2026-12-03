@@ -49,6 +49,7 @@ from blossom.screenshot_review import (
     KINDS,
     PIECE_DATES,
     Corrections,
+    DateQuestion,
     Destination,
     EarlierPick,
     ListEntry,
@@ -1138,6 +1139,16 @@ def _review_state(
     )
     joined_previews = tuple(shown_there for _, _, shown_there in joined_worked)
 
+    def signed_values(question: DateQuestion) -> tuple[str, ...]:
+        """The answers of a date question whose effects a page signs: each one it offers, so
+        an answer and a tick save in one press. A question that offers keeping no due date
+        signs only the answer held, where one is: its answer decides whether saving writes
+        anything, so a Save press carrying another answer is not what its page signed."""
+        held = dates.get((question.kind, question.subject))
+        if question.no_date and held in date_values(question):
+            return (held,)
+        return date_values(question)
+
     def ways(
         these: Sequence[Piece], checked: Validation, shown_there: tuple[PreviewEntry, ...]
     ) -> dict[str, tuple[list[tuple[PreviewEntry, ...]], bool, bool]]:
@@ -1162,7 +1173,7 @@ def _review_state(
             beside = checked_beside(unit.unit, these, checked, mapping, rows, saved)
             found: list[tuple[PreviewEntry, ...]] = []
             ready_each = True
-            for days in itertools.product(*(date_values(q) for q in unit.questions)):
+            for days in itertools.product(*(signed_values(q) for q in unit.questions)):
                 for kinds_given in itertools.product(*(KINDS for _ in unit.kind_questions)):
                     dated = {
                         (q.kind, q.subject): day

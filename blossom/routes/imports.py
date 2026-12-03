@@ -5326,14 +5326,24 @@ def cards_selected(review: ReviewState | None, post: ReviewPost) -> frozenset[st
 
 
 def type_answered(post: ReviewPost, unit: str) -> bool:
-    """Whether this press gives a card in the group a Type answer the record doesn't hold."""
+    """Whether this press gives a card in the group a Type answer the record doesn't hold, or
+    gives the group a due date answer the record doesn't hold: either may move the effect its
+    page signed (``types_moved``)."""
     names = unit.split("+")
     held = post.held or {}
     return any(
-        answer.kind == "kind"
-        and not answer.subject.startswith("[")
-        and held.get((answer.kind, answer.subject)) != answer.value
-        and answer_pieces(answer.kind, answer.subject, names)
+        held.get((answer.kind, answer.subject)) != answer.value
+        and (
+            (
+                answer.kind == "kind"
+                and not answer.subject.startswith("[")
+                and bool(answer_pieces(answer.kind, answer.subject, names))
+            )
+            or (
+                answer.kind == "due"
+                and bool(answer_pieces(answer.kind, answer.subject, names) & set(names))
+            )
+        )
         for answer in post.answers
     )
 

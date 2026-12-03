@@ -47157,6 +47157,56 @@ def test_a_due_date_answer_chosen_on_a_save_press_is_held_until_the_page_shows_i
     assert last == first, import_review_cases.page_text(resent)
 
 
+@pytest.mark.parametrize("answer", ["keep", "use"])
+def test_a_due_date_answer_changed_on_a_save_press_is_held_until_the_page_shows_it(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """A dated note chosen for the saved Essay with no due date, beside a ready Science card,
+    its due-date question answered one way and shown by Review changes. The other answer
+    chosen on that page and Save pressed at once: the Science card saves, nothing is written
+    for the note, the Save says an assignment was not saved and to press Review changes, and
+    the page it returns keeps the answer the press chose. Review changes then shows what
+    saving does and the Save applies it once."""
+    keep, use = NO_DUE_VALUE, NOTE_DUE.isoformat()
+    shown_first, value = (use, keep) if answer == "keep" else (keep, use)
+    with here(open_settings(tmp_path)) as browser:
+        saved = first_week_saved(browser, monkeypatch, DATED_ESSAY, "")
+        draft_id, again = later_week_read(browser, monkeypatch, DATED_ESSAY, lab_card())
+        choose = essay_choice(again, "existing")
+        sent = page_post(again, "review", choose=choose, tick=units_on(again))
+        asked = send(browser, draft_id, sent).text
+        field, _ = due_asked(asked)
+        sent = page_post(asked, "review", choose={field: shown_first}, tick=units_on(asked))
+        reviewed = send(browser, draft_id, sent).text
+        row_before = english_row(browser)
+        days_before = import_review_cases.every_row(browser)[REMEMBERED_DAYS]
+        sent = page_post(reviewed, "save", choose={field: value}, tick=units_on(reviewed))
+        held = followed(browser, send(browser, draft_id, sent))
+        labs = science(browser)
+        row_held = english_row(browser)
+        days_held = import_review_cases.every_row(browser)[REMEMBERED_DAYS]
+        sent = page_post(held, "review", tick=units_ticked(held))
+        shown_again = send(browser, draft_id, sent).text
+        sent = page_post(shown_again, "save", tick=units_ticked(shown_again))
+        done = followed(browser, send(browser, draft_id, sent))
+        after, _ = english_row(browser)
+
+    held_text = import_review_cases.page_text(held)
+    answered_as = [(keep, answer == "keep"), (use, answer == "use")]
+    assert actions_of(reviewed) == ["save"], import_review_cases.page_text(reviewed)
+    assert labs == ["Lab write-up"], held_text
+    assert row_held == row_before, held_text
+    assert days_held == days_before == [], held_text
+    assert says(held, imports.PRESS_SAID["held_back"]), held_text
+    assert due_asked(held) == (field, answered_as), held_text
+    assert actions_of(held) == ["review"], held_text
+    assert actions_of(shown_again) == ["save"], import_review_cases.page_text(shown_again)
+    assert after.assignment_id == saved
+    assert after.due_date == (None if answer == "keep" else NOTE_DUE)
+    counts = (0, 0, 1, 0) if answer == "keep" else (0, 1, 0, 0)
+    assert says(done, imports.counted(*counts)), import_review_cases.page_text(done)
+
+
 @pytest.mark.parametrize("kind", ["new", "existing"])
 def test_an_answer_kept_with_no_list_for_a_note_that_lists_homework_is_asked_once(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, kind: str
