@@ -1072,3 +1072,45 @@ def test_a_further_school_day_is_remembered_once_for_a_kept_instruction(
     assert (first, again, own, other) == (True, False, False, False)
     assert found.further == {name: frozenset({(A, later)})}
     assert [(item.text, item.card_day) for item in found.readable[name].kept] == [(A, TODAY)]
+
+
+def test_the_table_of_remembered_days_has_exactly_these_columns_all_of_them_its_key(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A remembered day is a kept instruction, a school day and the class the note was read
+    under, empty for the assignment's own: one row for each three, none of them null."""
+    store = practice_store(tmp_path / "record.sqlite3")
+    rows = store._connection.execute("PRAGMA table_info(school_instruction_days)").fetchall()
+
+    assert [(name, kind, notnull, key) for _, name, kind, notnull, _, key in rows] == [
+        ("instruction", "INTEGER", 1, 1),
+        ("card_day", "TEXT", 1, 2),
+        ("read_class", "TEXT", 1, 3),
+    ]
+
+
+def test_a_day_read_under_another_class_is_remembered_with_that_class_once(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A kept instruction's words listed in another class: the day is remembered with that
+    class, once for each class, also where it is the day the instruction was first read under
+    or one remembered for the assignment's own class. The assignment's own days stay apart."""
+    store = practice_store(tmp_path / "record.sqlite3")
+    name = target(store)
+    store.settle_school_instructions(
+        name, [seen(A)], None, authored_by="parent", now=NOW, today=TODAY
+    )
+    later = TODAY + timedelta(days=7)
+    asked = [(TODAY, "Art"), (TODAY, "Art"), (later, ""), (later, "Art"), (later, "Music")]
+
+    written = [store.remember_instruction_day(name, A, day, course) for day, course in asked]
+    none_kept = store.remember_instruction_day(name, B, later, "Art")
+    found = store.school_instruction_readings([name])
+
+    assert (written, none_kept) == ([True, False, True, True, True], False)
+    assert found.further == {name: frozenset({(A, later)})}
+    assert found.read_in == {
+        name: frozenset({(A, TODAY, "Art"), (A, later, "Art"), (A, later, "Music")})
+    }
+    assert store.assignments_read_in({"Art"}) == {name}
+    assert store.assignments_read_in({"", "History"}) == set()

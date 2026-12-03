@@ -2134,15 +2134,30 @@ def test_a_preview_names_every_day_a_save_remembers_where_it_adds_the_words_firs
     assert found(first, second, third) == (date(2026, 11, 9), NOV_16, NOV_23)
 
 
-@pytest.mark.parametrize("holds", [False, True], ids=["another-day", "the-note-s-own-day"])
-def test_a_preview_names_a_day_by_the_words_and_the_day_whatever_the_class(holds: bool) -> None:
+def test_a_saved_assignment_of_another_class_holds_a_note_only_where_it_was_read_there() -> None:
     """A saved assignment of another class that keeps the note's words: the preview names the
-    note's school day where the assignment keeps the words under another one, and names none
-    where it keeps them under that day, as the record remembers it."""
+    note's school day, also the one the words were first read under, until that day is
+    remembered with the note's class. Then the note is held, another week of it is an earlier
+    occurrence, and the same words and day in a third class are neither."""
     first, second = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ)
     history = dataclasses.replace(essay_holding(first, None), course="History 8")
+    linked = dataclasses.replace(
+        history, read_in=frozenset({(ESSAY_PLAIN, date(2026, 11, 9), "English 8")})
+    )
+    religion = note_piece(
+        "third", shot(note("Religion 8", title=ESSAY_PLAIN), day="Monday 11/9/2026")
+    )
 
-    assert review.linked_days([first if holds else second], history) == (() if holds else (NOV_16,))
+    assert review.linked_days([first], history) == (date(2026, 11, 9),)
+    assert review.linked_days([second], history) == (NOV_16,)
+    assert not review.holds_note(first, history)
+    assert not review.lists_row(first, history)
+    assert review.linked_days([first], linked) == ()
+    assert review.holds_note(first, linked)
+    assert review.earlier_occurrence(second, linked)
+    assert not review.holds_note(second, linked)
+    assert not review.lists_row(religion, linked)
+    assert review.linked_days([religion], linked) == (date(2026, 11, 9),)
 
 
 def ticked_card(words: str, day: str = MONDAY) -> Piece:

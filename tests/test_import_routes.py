@@ -46646,7 +46646,7 @@ def test_a_later_weeks_repeat_once_answered_is_already_saved_when_read_again(
 
     assert homework == essay_shown(*dues)
     assert remembered is not None
-    assert [day for _, day in remembered] == (["2026-11-16"] if kind == "existing" else [])
+    assert [day for _, day, _ in remembered] == (["2026-11-16"] if kind == "existing" else [])
 
 
 def rows_in(path: pathlib.Path) -> dict[str, list[tuple[Any, ...]]]:
@@ -46694,7 +46694,7 @@ def test_a_record_with_no_table_of_remembered_days_opens_intact_and_remembers_a_
     assert REMEMBERED_DAYS not in held
     assert held["assignments"]
     assert opened == {**held, REMEMBERED_DAYS: []}
-    assert [day for _, day in remembered] == ["2026-11-16"]
+    assert [day for _, day, _ in remembered] == ["2026-11-16"]
     assert homework == essay_shown(None)
 
 
@@ -47156,7 +47156,7 @@ def test_a_repeat_with_its_class_typed_over_answered_as_the_saved_assignment_is_
     assert link_line(WEEK_DAYS[1]) in import_review_cases.page_text(reviewed)
     assert screenshot_page.SAID["already"] not in import_review_cases.page_text(reviewed)
     assert says(done, imports.counted(0, 1, 0, 0)), import_review_cases.page_text(done)
-    assert [day for _, day in remembered] == ["2026-11-16"]
+    assert [day for _, day, _ in remembered] == ["2026-11-16"]
     assert ids == [saved]
     assert homework == essay_shown(None)
 
@@ -48681,11 +48681,19 @@ def notes_read(
 def week_read_again_as_saved(
     browser: TestClient, monkeypatch: pytest.MonkeyPatch, words: str, day: str
 ) -> None:
-    """The note's screenshot for this school day read alone once more: the note is "Already
-    saved" and selected under "Where it goes", with one destination chosen and no due date
-    asked, and its Save says one assignment is already up to date and changes no table of
-    the record (``record_tables``)."""
-    draft_id, fresh = read_again(browser, monkeypatch, note_under(day, words))
+    """The English 8 note's screenshot for this school day read alone once more is already
+    saved (``read_as_saved``)."""
+    read_as_saved(browser, monkeypatch, note_under(day, words), day)
+
+
+def read_as_saved(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, shot: dict[str, object], day: str
+) -> None:
+    """A screenshot of one note read once more: the note is "Already saved" and selected under
+    "Where it goes", with one destination chosen and no due date asked, and its Save says one
+    assignment is already up to date and changes no table of the record
+    (``record_tables``)."""
+    draft_id, fresh = read_again(browser, monkeypatch, shot)
     said = import_review_cases.page_text(fresh)
     assert screenshot_page.SAID["already"] in html.unescape(review_form(fresh)), (day, said)
     assert UNIT_TICK.findall(review_form(fresh)) == [" checked"], (day, said)
@@ -48760,7 +48768,7 @@ def test_two_later_weeks_sent_to_the_saved_essay_are_one_update_and_each_week_is
     assert screenshot_page.SAID["already"] not in text, text
     assert says(done, imports.counted(0, 1, 0, 0)), import_review_cases.page_text(done)
     assert remembered is not None
-    assert sorted(day for _, day in remembered) == ["2026-11-16", "2026-11-23"]
+    assert sorted(day for _, day, _ in remembered) == ["2026-11-16", "2026-11-23"]
     assert after == before
     assert after[0].assignment_id == saved
     assert homework == essay_shown(None)
@@ -63632,11 +63640,14 @@ def test_a_saved_due_date_not_chosen_is_named_by_its_recorded_source(
 LINKING: Final = re.compile(r"Saving will link the notes? for (.+?) to ([^.]+)\.")
 
 
-def noted_days(browser: TestClient, assignment_id: str) -> set[tuple[str, date | None]]:
+def noted_days(browser: TestClient, assignment_id: str) -> set[tuple[Any, ...]]:
     """The school's instructions a saved assignment keeps, each by its words and each school
-    day the record keeps or remembers them under."""
+    day the record keeps or remembers them under, with the class the note was read under where
+    that is not the assignment's own."""
     record = state_of(browser).project_state
-    return set(screenshot_save.saved_rows(record)[assignment_id].noted)
+    found = record.school_instruction_readings([assignment_id])
+    own = screenshot_save.saved_rows(record)[assignment_id].noted
+    return {*own, *getattr(found, "read_in", {}).get(assignment_id, ())}
 
 
 def chosen_by_search(browser: TestClient, draft_id: str, page: str, target: str) -> str:
@@ -63686,7 +63697,7 @@ def saved_as_it_said(
         for a in state_of(browser).project_state.all_assignments()
         if str(a.assignment_id) == target
     ]
-    gained = {day for _, day in noted_after - noted if day is not None}
+    gained = {item[1] for item in noted_after - noted if item[1] is not None}
     said = LINKING.findall(text)
     expected = [f"{day:%A, %B} {day.day}" for day in sorted(gained)]
     named = [re.split(r", (?=[A-Z][a-z]+day)| and ", days) for days, _ in said]
@@ -63726,19 +63737,24 @@ def test_a_note_found_in_another_class_says_what_its_save_records_and_records_no
     assert [a.assignment_id for a in essays if a.title == "Essay"] == [target]
 
 
-def test_a_held_week_found_in_another_class_is_already_saved_and_records_no_rename(
+def test_the_held_week_found_in_another_class_links_its_class_once_and_records_no_rename(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The very week the saved Essay holds, the Essay now in another class, sent to it with
-    Find under another name: already saved, and no table of the record changes."""
+    """The very day the saved Essay was first read under, the Essay now in another class, sent
+    to it with Find under another name: the page names the day and the Save remembers it with
+    the note's class. Read again, it is already saved, and no table of the record changes."""
     with here(open_settings(tmp_path)) as browser:
         target = first_week_saved(browser, monkeypatch, DATED_ESSAY)
         moved_to_another_class(browser, target)
-        draft_id, page = read_again(browser, monkeypatch, note_under(THREE_WEEKS[0], DATED_ESSAY))
-        shown = chosen_by_search(browser, draft_id, page, target)
-        turn = saved_as_it_said(browser, draft_id, shown, target)
+        turns = []
+        for _ in range(2):
+            draft_id, page = read_again(
+                browser, monkeypatch, note_under(THREE_WEEKS[0], DATED_ESSAY)
+            )
+            shown = chosen_by_search(browser, draft_id, page, target)
+            turns.append(saved_as_it_said(browser, draft_id, shown, target))
 
-    assert turn == (set(), 0)
+    assert turns == [({WEEK_DAYS[0]}, 0), (set(), 0)]
 
 
 @pytest.mark.parametrize("linked", [False, True], ids=["first-link", "linked-already"])
@@ -64211,3 +64227,254 @@ def test_a_ticked_note_joined_to_a_school_card_has_its_school_day_remembered(
     assert (screenshot_page.SAID["already"] in import_review_cases.page_text(alone)) is ticked, (
         import_review_cases.page_text(alone)
     )
+
+
+# ------------------------------------------------------------------ the class a link was read in
+
+
+CLASS_WORDS: Final = pytest.mark.parametrize(
+    "words", [DATED_ESSAY, UNDATED_ESSAY], ids=["dated", "undated"]
+)
+LINKED_WEEK: Final = pytest.mark.parametrize("week", [0, 1], ids=["its-first-day", "a-further-day"])
+"""The week linked from another class: the school day the kept words were first read under, or
+the next week's."""
+
+
+def note_of_class(course: str, day: str, words: str) -> dict[str, object]:
+    """A teacher's note of this class alone under one day heading."""
+    heading = {"text": day, "y": 150, "uncertain": None}
+    return homework_answer(headings=[heading], cards=[note_card(course, words, 200)])
+
+
+def linked_from_english(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, words: str, *days: str
+) -> str:
+    """The Essay saved under the first Monday and now in History 8, with the English 8 notes of
+    these days sent to it with Find under another name and saved: its id. The page says what
+    the Save records (``saved_as_it_said``), and no rename is recorded."""
+    target = first_week_saved(browser, monkeypatch, words)
+    moved_to_another_class(browser, target)
+    draft_id, page = notes_read(browser, monkeypatch, words, days, False)
+    shown = chosen_by_search(browser, draft_id, page, target)
+    gained, renames = saved_as_it_said(browser, draft_id, shown, target)
+    assert (gained, renames) == ({WEEK_DAYS[THREE_WEEKS.index(day)] for day in days}, 0)
+    return target
+
+
+def essays_by_class(browser: TestClient) -> list[str]:
+    """The class of each saved "Essay", as the record has it, each with a page of its own that
+    names the class and the title."""
+    found = []
+    for row in state_of(browser).project_state.all_assignments():
+        if row.title == "Essay":
+            says_own = source_on_its_page(browser, str(row.assignment_id))
+            assert row.course in says_own, says_own
+            assert "Essay" in says_own, says_own
+            found.append(row.course)
+    return sorted(found)
+
+
+@CLASS_WORDS
+@LINKED_WEEK
+def test_a_week_linked_from_another_class_is_already_saved_when_its_screenshot_is_read_again(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, week: int, words: str
+) -> None:
+    """An English 8 note sent to the History 8 Essay that keeps its words: the identical
+    screenshot read again is already saved and selected, asks nothing, and its Save changes no
+    table, so there is one Essay."""
+    with here(open_settings(tmp_path)) as browser:
+        linked_from_english(browser, monkeypatch, words, THREE_WEEKS[week])
+        read_as_saved(browser, monkeypatch, note_under(THREE_WEEKS[week], words), "linked")
+        essays = essays_by_class(browser)
+
+    assert essays == ["History 8"]
+
+
+def test_two_weeks_linked_from_another_class_are_each_already_saved_when_read_again(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two English 8 weeks sent together to the History 8 Essay: each week's screenshot read
+    again is already saved."""
+    with here(open_settings(tmp_path)) as browser:
+        linked_from_english(browser, monkeypatch, UNDATED_ESSAY, *THREE_WEEKS[:2])
+        for day in THREE_WEEKS[:2]:
+            week_read_again_as_saved(browser, monkeypatch, UNDATED_ESSAY, day)
+        essays = essays_by_class(browser)
+
+    assert essays == ["History 8"]
+
+
+@CLASS_WORDS
+@LINKED_WEEK
+def test_the_same_words_and_day_in_a_third_class_are_new_work(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, week: int, words: str
+) -> None:
+    """With an English 8 week linked to the History 8 Essay, a Religion 8 note with the same
+    words under the same day is another teacher's: it starts on new work alone, is asked
+    nothing, and saves as its own assignment."""
+    shot = note_of_class("Religion 8", THREE_WEEKS[week], words)
+    with here(open_settings(tmp_path)) as browser:
+        linked_from_english(browser, monkeypatch, words, THREE_WEEKS[week])
+        draft_id, page = read_again(browser, monkeypatch, shot)
+        done = saved_once(browser, draft_id, page)
+        essays = essays_by_class(browser)
+
+    said = import_review_cases.page_text(page)
+    assert destinations_offered(page) == [({"new": 1}, True)], said
+    assert destination_legends(page) == [screenshot_page.SAID["where"]], said
+    assert UNIT_TICK.findall(review_form(page)) == [""], said
+    assert screenshot_page.SAID["already"] not in said
+    assert says(done, imports.counted(1, 0, 0, 0)), import_review_cases.page_text(done)
+    assert essays == ["History 8", "Religion 8"]
+
+
+@pytest.mark.parametrize("kind", ["existing", "new"])
+@LINKED_WEEK
+def test_another_week_of_a_linked_class_asks_if_it_is_the_same_homework(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, week: int, kind: str
+) -> None:
+    """With an English 8 week linked to the History 8 Essay, the same note under another Monday
+    lists that Essay beside new work with neither chosen and asks if it is the same homework.
+    Answered as the Essay, that week is linked too and is then already saved; answered as new
+    work, it saves as an English 8 Essay of its own."""
+    with here(open_settings(tmp_path)) as browser:
+        target = linked_from_english(browser, monkeypatch, UNDATED_ESSAY, THREE_WEEKS[week])
+        draft_id, page = read_again(browser, monkeypatch, note_under(THREE_WEEKS[2], UNDATED_ESSAY))
+        pick = repeat_choice(page, kind)
+        sent = page_post(page, "review", choose=pick, tick=units_on(page))
+        shown = page_after(browser, draft_id, send(browser, draft_id, sent))
+        if kind == "existing":
+            turn = saved_as_it_said(browser, draft_id, shown, target)
+            week_read_again_as_saved(browser, monkeypatch, UNDATED_ESSAY, THREE_WEEKS[2])
+        else:
+            done = saved_once(browser, draft_id, shown)
+            assert says(done, imports.counted(1, 0, 0, 0)), import_review_cases.page_text(done)
+            turn = ({WEEK_DAYS[2]}, 0)
+        essays = essays_by_class(browser)
+
+    said = import_review_cases.page_text(page)
+    assert destinations_offered(page) == asked_beside(target), said
+    assert destination_legends(page) == [SAME_HOMEWORK], said
+    assert UNIT_TICK.findall(review_form(page)) == [""], said
+    assert turn == ({WEEK_DAYS[2]}, 0)
+    assert essays == (["History 8"] if kind == "existing" else ["English 8", "History 8"])
+
+
+@CLASS_WORDS
+@pytest.mark.parametrize(
+    ("read", "typed", "onto"),
+    [
+        pytest.param("English 9", "English 8", "new", id="corrected-then-new"),
+        pytest.param("English 9", "English 8", "existing", id="corrected-to-the-saved-class"),
+        pytest.param("English 8", "History 8", "existing", id="corrected-away-from-it"),
+    ],
+)
+def test_a_note_saved_with_its_class_corrected_is_already_saved_when_read_again(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    typed: str,
+    onto: str,
+    words: str,
+) -> None:
+    """The later week's note read under one class, another typed on its card before the Save,
+    and saved as a new assignment or on the saved English 8 Essay: the link, the count and the
+    record agree, and the identical screenshot, read again with the class as before, is already
+    saved. Pasted into School text under the class it was read in, it is too."""
+    shot = note_of_class(read, LATER_WEEK[1], words)
+    with here(open_settings(tmp_path)) as browser:
+        target = first_week_saved(browser, monkeypatch, words) if onto == "existing" else ""
+        draft_id, page = read_again(browser, monkeypatch, shot)
+        box = {f"correct:{box_subject(page, 'course')}": typed}
+        opened = opened_for_typing(browser, draft_id, page, box)
+        sent = page_post(opened, "review", typed=box, tick=units_on(opened))
+        page = page_after(browser, draft_id, send(browser, draft_id, sent))
+        if target:
+            shown = chosen_by_search(browser, draft_id, page, target)
+            assert saved_as_it_said(browser, draft_id, shown, target) == ({WEEK_DAYS[1]}, 0)
+        else:
+            done = saved_once(browser, draft_id, page)
+            assert says(done, imports.counted(1, 0, 0, 0)), import_review_cases.page_text(done)
+        saved = essays_by_class(browser)
+        read_as_saved(browser, monkeypatch, shot, "corrected")
+        pasted_as_saved(browser, read, "11/16/2026", words)
+        essays = essays_by_class(browser)
+
+    assert saved == essays == ["English 8"]
+
+
+def class_paste(course: str, day: str, words: str) -> str:
+    """A note of this class alone under this month/day/year, as School text."""
+    return f"Homework for Wren\n{day} - Monday\n{course} -\n{words}\n"
+
+
+def pasted_as_saved(browser: TestClient, course: str, day: str, words: str) -> None:
+    """The note pasted into School text under this class and day is a card saved already,
+    selected, asking nothing, and its Save changes no table of the record."""
+    pasted = browser.post("/parent/inbox/read", data={"text": class_paste(course, day, words)}).text
+    said = import_review_cases.page_text(pasted)
+    assert '<span class="pill">Already saved</span>' in pasted, said
+    assert NEEDS_ANSWER not in pasted, said
+    assert SAME_OR_NEW not in pasted, said
+    ticked = re.findall(r'<input type="checkbox" name="take-\d+" value="1" checked>', pasted)
+    assert len(ticked) == 1, said
+    before = record_tables(browser)
+    kept = browser.post("/parent/inbox/keep", data=every_offer(pasted))
+    assert kept.status_code in (200, 303), kept.text[:600]
+    assert record_tables(browser) == before
+
+
+@CLASS_WORDS
+@LINKED_WEEK
+def test_a_week_linked_from_another_class_is_already_saved_in_school_text_for_that_class_alone(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, week: int, words: str
+) -> None:
+    """An English 8 week linked to the History 8 Essay from a screenshot, then pasted into
+    School text: under English 8 it is already saved and its Save changes no table; under
+    Religion 8, the same words and day are new work and save as an assignment of their own."""
+    day = f"{WEEK_DAYS[week]:%m/%d/%Y}"
+    with here(open_settings(tmp_path)) as browser:
+        linked_from_english(browser, monkeypatch, words, THREE_WEEKS[week])
+        pasted_as_saved(browser, "English 8", day, words)
+        linked = essays_by_class(browser)
+        other = pasted_and_selected(browser, class_paste("Religion 8", day, words))
+        kept = browser.post("/parent/inbox/keep", data=every_offer(other))
+        essays = essays_by_class(browser)
+
+    assert linked == ["History 8"]
+    assert NEEDS_ANSWER not in other, import_review_cases.page_text(other)
+    assert kept.status_code == 303, import_review_cases.page_text(kept.text)
+    assert essays == ["History 8", "Religion 8"]
+
+
+def test_a_ticked_note_joined_to_a_card_sent_to_another_class_is_already_saved_when_read_again(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The school's English 8 Essay card with its teacher's note ticked, sent to the History 8
+    Essay that keeps the note's words: the note's day is remembered with its class. The
+    identical screenshot read again shows the card already saved and the note ticked, its Save
+    changes no table, and the note read alone under that day is already saved."""
+    shot = essay_listed(DATED_ESSAY)
+    with here(open_settings(tmp_path)) as browser:
+        target = first_week_saved(browser, monkeypatch, DATED_ESSAY)
+        moved_to_another_class(browser, target)
+        draft_id, page = read_again(browser, monkeypatch, shot)
+        choose = {joined_tick_of(page, DATED_ESSAY): "1"}
+        sent = page_post(page, "keep", choose=choose, tick=units_on(page))
+        page = page_after(browser, draft_id, send(browser, draft_id, sent))
+        shown = chosen_by_search(browser, draft_id, page, target)
+        gained, _ = saved_as_it_said(browser, draft_id, shown, target)
+        again_id, again = read_again(browser, monkeypatch, shot)
+        before = record_tables(browser)
+        sent = page_post(again, "save", tick=units_on(again))
+        resaved = followed(browser, send(browser, again_id, sent))
+        after = record_tables(browser)
+        week_read_again_as_saved(browser, monkeypatch, DATED_ESSAY, LATER_WEEK[1])
+        essays = essays_by_class(browser)
+
+    assert gained == {WEEK_DAYS[1]}
+    assert screenshot_page.SAID["already"] in import_review_cases.page_text(again)
+    assert list(joined_ticks(again).values()) == [True]
+    assert says(resaved, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(resaved)
+    assert after == before
+    assert essays == ["History 8"]

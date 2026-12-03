@@ -1369,6 +1369,11 @@ def _says_more(task: NoteTask) -> bool:
     return IS_OR_ARE.sub("", rest).rstrip(STATEMENT_END) != task.name
 
 
+def class_read(task: NoteTask) -> str:
+    """The class a teacher's note was read under, as the record matches classes."""
+    return pair(task.subject, task.name)[0]
+
+
 def _read_under(card: Reading, days: Collection[date]) -> bool:
     """Whether a card's reading was read under one of the school days: assigned on it, or
     due on it by the day's header."""
@@ -1451,7 +1456,8 @@ def saved_joined_notes(
         name = row.assignment_id
         claimed = {(said.channel, said.asserted_value, said.seen_in) for said in saved.claims(name)}
         for place, task in enumerate(items[key].joined_notes):
-            if (" ".join(task.words.split()), task.first_day) not in saved.noted(name):
+            noted = saved.noted(name, class_read(task))
+            if (" ".join(task.words.split()), task.first_day) not in noted:
                 continue
             if task.deadline is not None and (
                 (SourceChannel.LMS, task.deadline.isoformat(), TEACHER_NOTE) not in claimed
@@ -2543,11 +2549,20 @@ class _OnRecord:
         standing = self._kept[2].readable.get(assignment_id)
         return set() if standing is None else {item.text for item in standing.kept}
 
-    def noted(self, assignment_id: str) -> set[tuple[str, date | None]]:
+    def read_in(self, assignment_id: str, course: str) -> set[tuple[str, date | None]]:
+        """The notes of this class a row of another one remembers, each by its words,
+        single-spaced, and the school day it was read under."""
+        return {
+            (" ".join(text.split()), day)
+            for text, day, under in self._kept[2].read_in.get(assignment_id, ())
+            if under == course
+        }
+
+    def noted(self, assignment_id: str, course: str) -> set[tuple[str, date | None]]:
         """The school's instructions kept under a row, each by its words, single-spaced,
         and the day it was first read under, and again with each further school day
-        remembered for it; none where they can't be read, so nothing is taken as saved
-        there."""
+        remembered for it, in its own class or for a note read under ``course``; none where
+        they can't be read, so nothing is taken as saved there."""
         standing = self._kept[2].readable.get(assignment_id)
         if standing is None:
             return set()
@@ -2555,7 +2570,8 @@ class _OnRecord:
             (" ".join(item.text.split()), item.card_day) for item in standing.kept
         }
         further = self._kept[2].further.get(assignment_id, frozenset())
-        return first | {(" ".join(text.split()), day) for text, day in further}
+        own = first | {(" ".join(text.split()), day) for text, day in further}
+        return own | self.read_in(assignment_id, course)
 
 
 def changes_for(
@@ -2626,7 +2642,8 @@ def changes_for(
 
     A reading made from a teacher's note meets the record by rules of its own.
     It is the note saved before on the one row of its class that keeps the
-    note's words under the school day the note was first listed under,
+    note's words under the school day the note was first listed under, or of
+    another class that remembers that day for a note read under this one,
     whatever that row's title or due date: there it brings no instruction, and
     the row's due date stands with no claim beside it, unless the family gave
     the date the reading carries. Where two or more rows keep them under that
@@ -2679,6 +2696,14 @@ def changes_for(
             if course in noted_classes:
                 of_class.setdefault(course, []).append(item)
                 compared.setdefault(item.assignment_id, item)
+    # One saved from a note of another class can stand there too, and is the note where it
+    # remembers the note's class with the day.
+    linked: list[Assignment] = []
+    if noted_classes and len(compared) < len(by_id):
+        read_in = store.assignments_read_in(noted_classes)
+        linked = [item for name, item in by_id.items() if name in read_in]
+        for item in linked:
+            compared.setdefault(item.assignment_id, item)
     saved = _OnRecord(store, list(compared.values()), decided)
 
     def writes_nothing(item: Assignment, reading: Reading, kind: AssignmentKind | None) -> bool:
@@ -2715,7 +2740,7 @@ def changes_for(
         note = reading.teacher_note
         if note is not None:
             words = " ".join(note.words.split())
-            return (words, note.first_day) in saved.noted(item.assignment_id)
+            return (words, note.first_day) in saved.noted(item.assignment_id, class_read(note))
         return bool(reading.claims or reading.reports) and writes_nothing(item, reading, kind)
 
     def noted_elsewhen(item: Assignment, reading: Reading) -> bool:
@@ -2725,7 +2750,8 @@ def changes_for(
         if note is None:
             return False
         words = " ".join(note.words.split())
-        days = {day for text, day in saved.noted(item.assignment_id) if text == words}
+        noted = saved.noted(item.assignment_id, class_read(note))
+        days = {day for text, day in noted if text == words}
         return bool(days) and note.first_day not in days
 
     seen = _Seen(saved)
@@ -2754,9 +2780,14 @@ def changes_for(
             remembered.append(chosen_here[reading.pair])
         if reading.teacher_note is not None:
             # The rows of the note's class that keep its words under its first day,
-            # whatever their title.
+            # whatever their title, and those of another that remember it for the note's class.
+            sought = (" ".join(reading.teacher_note.words.split()), reading.teacher_note.first_day)
+            read_under = class_read(reading.teacher_note)
             remembered.extend(
                 row for row in of_class.get(reading.pair[0], ()) if holds(row, reading, kind)
+            )
+            remembered.extend(
+                row for row in linked if sought in saved.read_in(row.assignment_id, read_under)
             )
         where = _where(
             reading,

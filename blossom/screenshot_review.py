@@ -80,15 +80,25 @@ class SavedRow:
     noted: frozenset[tuple[str, date | None]] = frozenset()
     """Every school instruction kept under it, by its words, single-spaced, and the school
     day it was first read under, as the record recognizes a teacher's note; and again with
-    each further school day the record remembers for those words."""
+    each further school day the record remembers for those words in its own class."""
     claims: frozenset[tuple[SourceChannel, str, str | None]] = frozenset()
     """Every due-date claim the record keeps under it, by its channel, the date it asserts and
     where it was seen."""
+    read_in: frozenset[tuple[str, date, str]] = frozenset()
+    """Each school day the record remembers for a note read under another class: the note's
+    words, single-spaced, the day and that class."""
 
     @property
     def pair(self) -> tuple[str, str]:
         """The class and title, folded as the record matches names."""
         return intake.pair(self.course, self.title)
+
+    def noted_in(self, course: str) -> frozenset[tuple[str, date | None]]:
+        """The words and school days the record recognizes a teacher's note of this class by
+        here: for its own class, those it keeps (``noted``), and for any class, those
+        remembered for a note read under that class."""
+        read = frozenset((words, day) for words, day, under in self.read_in if under == course)
+        return self.noted | read if course == self.pair[0] else read
 
 
 @dataclasses.dataclass(frozen=True)
@@ -319,23 +329,23 @@ def note_of(piece: Piece) -> tuple[str, date | None] | None:
 
 
 def holds_note(piece: Piece, row: SavedRow) -> bool:
-    """Whether a saved assignment of the piece's class holds the words of the teacher's note
-    task it was read from, kept under the school day the task was first listed under,
-    whatever the assignment's title or due date."""
+    """Whether a saved assignment holds the words of the teacher's note task the piece was read
+    from, kept for the piece's class under the school day the task was first listed under
+    (``SavedRow.noted_in``), whatever the assignment's title or due date."""
     noted = note_of(piece)
-    return noted is not None and row.pair[0] == piece.pair[0] and noted in row.noted
+    return noted is not None and noted in row.noted_in(piece.pair[0])
 
 
 def earlier_occurrence(piece: Piece, row: SavedRow) -> bool:
-    """Whether a saved assignment of the piece's class keeps the words of the teacher's note
-    task the piece was read from under a school day other than the one the task was first
-    listed under: another occurrence of the same words, which may be the same homework or new
-    work, so the family is asked, whatever the two titles and due dates."""
+    """Whether a saved assignment keeps the words of the teacher's note task the piece was read
+    from, for the piece's class (``SavedRow.noted_in``), under a school day other than the one
+    the task was first listed under: another occurrence of the same words, which may be the same
+    homework or new work, so the family is asked, whatever the two titles and due dates."""
     noted = note_of(piece)
-    if noted is None or row.pair[0] != piece.pair[0]:
+    if noted is None:
         return False
     words, first_day = noted
-    return any(text == words and day != first_day for text, day in row.noted)
+    return any(text == words and day != first_day for text, day in row.noted_in(piece.pair[0]))
 
 
 def same_name_in_window(piece: Piece, row: SavedRow) -> bool:
@@ -1659,34 +1669,35 @@ class PreviewEntry:
         return self.nothing_new and not self.links
 
 
-def notes_landing(piece: Piece) -> tuple[tuple[str, date], ...]:
-    """Each teacher's note a card lands with, by its words, single-spaced, and the first school
-    day it is listed under: the note it was read from, and each joined note the family
-    selected. Both what a page says saving links (``linked_days``) and what a save remembers
-    read it."""
-    noted = note_of(piece)
-    own = () if noted is None or noted[1] is None else ((noted[0], noted[1]),)
-    if piece.reading is None or not piece.noted:
-        return own
+def notes_landing(piece: Piece) -> tuple[tuple[str, date, str], ...]:
+    """Each teacher's note a card lands with, by its words, single-spaced, the first school
+    day it is listed under and the class it was read under, whatever class the family typed:
+    the note it was read from, and each joined note the family selected. Both what a page says
+    saving links (``linked_days``) and what a save remembers read it."""
+    if piece.reading is None:
+        return ()
+    own = piece.reading.teacher_note
     selected = {source.tag for source in piece.noted}
-    return own + tuple(
-        (" ".join(task.words.split()), task.first_day)
-        for task in piece.reading.joined_notes
-        if note_tag(task) in selected
+    joined = [task for task in piece.reading.joined_notes if note_tag(task) in selected]
+    return tuple(
+        (" ".join(task.words.split()), task.first_day, intake.class_read(task))
+        for task in (*(() if own is None else (own,)), *joined)
     )
 
 
 def linked_days(members: Sequence[Piece], row: SavedRow | None) -> tuple[date, ...]:
     """The school days saving links to a saved assignment, in date order: the day of each
     teacher's note the cards land with (``notes_landing``) that the assignment does not keep
-    the note's words under. Saving leaves each of those days on the assignment, with the words
-    where it keeps them for the first time and remembered beside them otherwise. Words and
-    days alone are compared, as the record compares them, whatever the class and title. Empty
-    for a new assignment and for cards that land with no note."""
+    the note's words under for the class it was read in (``SavedRow.noted_in``). Saving leaves
+    each of those days on the assignment, with the words where it keeps them for the first time
+    and remembered beside them otherwise, with the class where that is not the assignment's own.
+    Empty for a new assignment and for cards that land with no note."""
     if row is None:
         return ()
     landing = {noted for piece in members for noted in notes_landing(piece)}
-    return tuple(sorted({noted[1] for noted in landing if noted not in row.noted}))
+    return tuple(
+        sorted({day for words, day, course in landing if (words, day) not in row.noted_in(course)})
+    )
 
 
 def keeps_note_words(piece: Piece, row: SavedRow) -> bool:
@@ -2382,7 +2393,8 @@ def saved_notes(tasks: Iterable[NoteTask], row: SavedRow) -> frozenset[str]:
     shown: set[str] = set()
     unproven: set[str] = set()
     for task in tasks:
-        held = (" ".join(task.words.split()), task.first_day) in row.noted and (
+        noted = row.noted | row.noted_in(intake.class_read(task))
+        held = (" ".join(task.words.split()), task.first_day) in noted and (
             task.deadline is None
             or (SourceChannel.LMS, task.deadline.isoformat(), intake.TEACHER_NOTE) in row.claims
         )

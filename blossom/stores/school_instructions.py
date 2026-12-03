@@ -72,7 +72,8 @@ INSTRUCTIONS_NAMED: Final = """
     SELECT sequence, assignment_id, text, channel, card, card_day, first_seen_at_utc,
         first_seen_on, imported_by, state, settled_by, settled_at_utc, settled_on, revision,
         (
-            SELECT json_group_array(further.card_day) FROM school_instruction_days AS further
+            SELECT json_group_array(json_array(further.card_day, further.read_class))
+            FROM school_instruction_days AS further
             WHERE further.instruction = school_instructions.sequence
         )
     FROM school_instructions
@@ -89,9 +90,12 @@ CREATE_INSTRUCTION_DAYS: Final = """
     CREATE TABLE IF NOT EXISTS school_instruction_days (
         instruction INTEGER NOT NULL REFERENCES school_instructions (sequence),
         card_day TEXT NOT NULL,
-        PRIMARY KEY (instruction, card_day)
+        read_class TEXT NOT NULL,
+        PRIMARY KEY (instruction, card_day, read_class)
     )
 """
+"""The school days a kept instruction was listed under beside its own, each with the class the
+note was read under, empty for the assignment's own."""
 INSERT_INSTRUCTION: Final = """
     INSERT INTO school_instructions (
         assignment_id, text, channel, card, card_day, first_seen_at_utc, first_seen_on,
@@ -159,8 +163,12 @@ class InstructionReadings:
     readable: dict[str, InstructionsStanding]
     unreadable: frozenset[str]
     further: dict[str, frozenset[tuple[str, date]]] = field(default_factory=dict)
-    """By assignment, each kept text with a further school day it was listed under: a day
-    remembered beside the one its row was first read under (``remember_instruction_day``)."""
+    """By assignment, each kept text with a further school day it was listed under in the
+    assignment's own class: a day remembered beside the one its row was first read under
+    (``remember_instruction_day``)."""
+    read_in: dict[str, frozenset[tuple[str, date, str]]] = field(default_factory=dict)
+    """By assignment, each kept text with a school day it was listed under in another class,
+    and that class as read."""
 
 
 def written_moment(moment: datetime) -> str:
@@ -299,7 +307,7 @@ class SchoolInstructionRecords:
     def _create_instruction_table(self) -> None:
         """The table, in the caller's transaction. One row per text for each assignment, so
         the same words read again are the same row. Beside it, the further school days a
-        kept row was listed under: one row per kept instruction and day."""
+        kept row was listed under: one row per kept instruction, day and class."""
         self._connection.execute(CREATE_SCHOOL_INSTRUCTIONS)
         self._connection.execute(CREATE_INSTRUCTION_DAYS)
 
@@ -420,6 +428,7 @@ class SchoolInstructionRecords:
         kept: dict[str, list[SchoolInstruction]] = {}
         unreadable: set[str] = set()
         further: dict[str, set[tuple[str, date]]] = {}
+        read_in: dict[str, set[tuple[str, date, str]]] = {}
         for row in rows:
             # The statement names the assignments asked about, so every row is one of them.
             name = cast(str, row[1])
@@ -428,24 +437,46 @@ class SchoolInstructionRecords:
             except UnreadableInstruction:
                 unreadable.add(name)
                 continue
-            for written in json.loads(row[-1]):
+            text = cast(str, row[2])
+            for written, course in json.loads(row[-1]):
                 day = _day(written)
-                if day is not None:
-                    further.setdefault(name, set()).add((cast(str, row[2]), day))
+                if day is None or type(course) is not str:
+                    continue
+                if course:
+                    read_in.setdefault(name, set()).add((text, day, course))
+                else:
+                    further.setdefault(name, set()).add((text, day))
         return InstructionReadings(
             {name: standing_of(items) for name, items in kept.items() if name not in unreadable},
             frozenset(unreadable),
             {name: frozenset(found) for name, found in further.items() if name not in unreadable},
+            {name: frozenset(found) for name, found in read_in.items() if name not in unreadable},
         )
 
-    def remember_instruction_day(self, assignment_id: str, words: str, day: date) -> bool:
+    def assignments_read_in(self, courses: Iterable[str]) -> set[str]:
+        """The assignments that remember a school day for a note read under one of these
+        classes, where that class is not their own."""
+        wanted = sorted({course for course in courses if course})
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT DISTINCT kept.assignment_id FROM school_instruction_days AS days"
+                " JOIN school_instructions AS kept ON kept.sequence = days.instruction"
+                " WHERE days.read_class IN (SELECT value FROM json_each(?))",
+                (json.dumps(wanted),),
+            ).fetchall()
+        return {str(row[0]) for row in rows}
+
+    def remember_instruction_day(
+        self, assignment_id: str, words: str, day: date, read_class: str = ""
+    ) -> bool:
         """Remember that the kept instruction of this assignment with these words, compared
         single-spaced, was listed under ``day`` as well, and say whether a day was written.
-        Nothing is written where no kept instruction has the words, where one was first read
-        under ``day``, where ``day`` is remembered for one already, or where a kept row of the
-        assignment cannot be read. The write joins a
-        transaction the store has open, so a Save's remembered day is kept or undone with the
-        rest of that Save."""
+        ``read_class`` is the class the note was read under where that is not the
+        assignment's own, and empty where it is. Nothing is written where no kept instruction
+        has the words, where the class is the assignment's own and one was first read under
+        ``day``, where ``day`` is remembered for one with the same class already, or where a
+        kept row of the assignment cannot be read. The write joins a transaction the store has
+        open, so a Save's remembered day is kept or undone with the rest of that Save."""
         if not isinstance(day, date) or isinstance(day, datetime):
             msg = "a school instruction is remembered under a school day"
             raise ValueError(msg)
@@ -456,19 +487,20 @@ class SchoolInstructionRecords:
             except UnreadableInstruction:
                 return False
             kept = [item for item in rows if " ".join(item.text.split()) == sought]
-            if not kept or any(item.card_day == day for item in kept):
+            if not kept or (not read_class and any(item.card_day == day for item in kept)):
                 return False
             written = day.isoformat()
             held = self._connection.execute(
-                "SELECT COUNT(*) FROM school_instruction_days WHERE card_day = ? AND instruction"
-                " IN (SELECT value FROM json_each(?))",
-                (written, json.dumps([item.sequence for item in kept])),
+                "SELECT COUNT(*) FROM school_instruction_days WHERE card_day = ? AND read_class = ?"
+                " AND instruction IN (SELECT value FROM json_each(?))",
+                (written, read_class, json.dumps([item.sequence for item in kept])),
             ).fetchone()[0]
             if held:
                 return False
             self._connection.execute(
-                "INSERT INTO school_instruction_days (instruction, card_day) VALUES (?, ?)",
-                (kept[0].sequence, written),
+                "INSERT INTO school_instruction_days (instruction, card_day, read_class)"
+                " VALUES (?, ?, ?)",
+                (kept[0].sequence, written, read_class),
             )
             return True
 

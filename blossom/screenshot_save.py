@@ -407,6 +407,10 @@ def rows_and_due_origins(
                 (said.channel, said.asserted_value, said.seen_in)
                 for said in claimed.get(item.assignment_id, [])
             ),
+            frozenset(
+                (" ".join(text.split()), day, course)
+                for text, day, course in found.read_in.get(item.assignment_id, ())
+            ),
         )
     return out, origins
 
@@ -1955,16 +1959,21 @@ def _identity(
 
 
 def _landed(
-    record: ProjectStateStore, members: Sequence[Piece], target: str, hooks: SaveHooks
+    record: ProjectStateStore,
+    members: Sequence[Piece],
+    target: str,
+    course: str,
+    hooks: SaveHooks,
 ) -> None:
     """The one tail of a destination's write, for a new row and a saved one: every teacher's
     note the cards land with (``notes_landing``), a joined one the family selected among them,
-    has its school day remembered on the row it landed on, then the after-keep step runs. The
-    store writes nothing for the day the kept instruction itself carries or a day it holds
-    already (``remember_instruction_day``), and joins the save's transaction."""
+    has its school day remembered on the row it landed on, with the class it was read under
+    where that is not the row's own (``course``), then the after-keep step runs. The store
+    writes nothing for a day it holds already (``remember_instruction_day``), and joins the
+    save's transaction."""
     for piece in members:
-        for words, day in notes_landing(piece):
-            record.remember_instruction_day(target, words, day)
+        for words, day, read in notes_landing(piece):
+            record.remember_instruction_day(target, words, day, "" if read == course else read)
     hooks.after_keep(target)
 
 
@@ -2015,7 +2024,7 @@ def _write(
             dates = dict.fromkeys(range(len(readings)), (due, assigned))
             _keep(record, target, readings, None, dates, kinds(len(readings)), now, today)
         _due_source(record, target, members, due, None, None)
-        _landed(record, members, target, hooks)
+        _landed(record, members, target, lead.pair[0], hooks)
         return target
     target = dest[1]
     choice = None
@@ -2038,7 +2047,7 @@ def _write(
     new_title = proposed_title(members, row, state.rows)
     if new_title is not None:
         _titled(record, target, new_title)
-    _landed(record, members, target, hooks)
+    _landed(record, members, target, members[0].pair[0] if row is None else row.pair[0], hooks)
     named = {
         p.pair: p
         for p in members
