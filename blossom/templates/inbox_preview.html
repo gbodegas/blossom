@@ -221,8 +221,9 @@
                 {#
                   Which homework this is about, asked because the record cannot tell:
                   each homework it could be, with what the record says of it, and
-                  different homework with the same title. Nothing is chosen for the
-                  parent, and ids come last in each choice.
+                  different homework with the same title. One homework alone is named by
+                  its title and class where either differs from the card's. Nothing is
+                  chosen for the parent, and ids come last in each choice.
                 #}
                 {% set report = reading.reports[-1] if reading.reports else none %}
                 <input type="hidden" name="creation-{{ change.key }}" value="{{ creations[change.key] }}">
@@ -236,7 +237,7 @@
                   {# An answer sent twice with different answers, unanswered: every choice offered, none chosen, marked until one is. #}
                   <input type="hidden" name="unresolved-{{ name }}" value="{{ value }}">{% endfor %}
                   {% for candidate in change.candidates %}
-                    <label><input type="radio" name="identity-{{ change.key }}" value="{{ same_as(candidate.assignment_id) }}"> <span>{% if change.candidates|length == 1 %}Same homework{% else %}<span class="authored-text">{{ candidate.title }}</span>, {{ candidate.course }}{% endif %} <span class="source">{% if candidate.due_date %}Due {{ spoken_day(candidate.due_date) }}{% else %}No due date yet{% endif %}. {% if candidate.assignment_id in change.identity_hers %}From her note{% if candidate.note_by == "student" %}: <q class="authored-text">{{ candidate.note }}</q>{% else %}.{% endif %}{% elif came_from(candidate) %}{{ came_from(candidate) }}{% endif %} {% if change.candidates|length == 1 and change.identity_question == "hers" %}{% if reading.origin == "PARENT_ENTRY" %}The dates entered here go to her assignment.{% else %}The school's dates, reports, and instructions go to her assignment.{% endif %} Her note stays hers. {% endif %}Id {{ candidate.assignment_id }}.</span></span></label>
+                    <label><input type="radio" name="identity-{{ change.key }}" value="{{ same_as(candidate.assignment_id) }}"> <span>{% if change.candidates|length == 1 and reads_the_same((candidate.course, candidate.title), reading.pair) %}Same homework{% else %}<span class="authored-text">{{ candidate.title }}</span>, {{ candidate.course }}{% endif %} <span class="source">{% if candidate.due_date %}Due {{ spoken_day(candidate.due_date) }}{% else %}No due date yet{% endif %}. {% if candidate.assignment_id in change.identity_hers %}From her note{% if candidate.note_by == "student" %}: <q class="authored-text">{{ candidate.note }}</q>{% else %}.{% endif %}{% elif came_from(candidate) %}{{ came_from(candidate) }}{% endif %} {% if change.candidates|length == 1 and change.identity_question == "hers" %}{% if reading.origin == "PARENT_ENTRY" %}The dates entered here go to her assignment.{% else %}The school's dates, reports, and instructions go to her assignment.{% endif %} Her note stays hers. {% endif %}Id {{ candidate.assignment_id }}.</span></span></label>
                   {% endfor %}
                   <label><input type="radio" name="identity-{{ change.key }}" value="different"> <span>Different homework with the same title <span class="source">{% if reading.origin == "PARENT_ENTRY" %}This entry is saved as its own assignment.{% else %}The school's is saved as its own assignment.{% endif %}</span></span></label>
                 </fieldset>

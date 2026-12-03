@@ -23,6 +23,7 @@ from typing import Final
 
 from blossom.grades.draft import folded
 from blossom.intake import TEACHER_NOTE, spoken_day
+from blossom.pairing import reads_the_same
 from blossom.reconciliation import SourceChannel
 from blossom.school_instructions import to_wire
 from blossom.screenshot_review import (
@@ -1765,7 +1766,15 @@ def _choices(
     state: ReviewState, piece: Piece, defaulted: bool, labels: Mapping[str, str]
 ) -> tuple[Choice, ...]:
     """A piece's radios in its list's order, each assignment named as the whole page names
-    it."""
+    it. On a teacher's note's card, one whose title or class differs from the card's is named
+    by both, its title and then its class."""
+
+    def named(row: SavedRow) -> str:
+        label = labels[row.assignment_id]
+        if not _from_a_note(piece) or reads_the_same(row.pair, piece.pair):
+            return label
+        return f"{row.title}, {row.course}{label.removeprefix(row.title)}"
+
     chosen = state.mapping.get(piece.name)
     picked = None if chosen is None else value_json(chosen)
     entries = state.entries.get(piece.name, [])
@@ -1778,7 +1787,7 @@ def _choices(
             out.append(Choice(entry.value, label, (), entry.value == picked))
             continue
         row = state.rows[str(entry.stands_for)]
-        label = labels[row.assignment_id]
+        label = named(row)
         if entry.kind == "linked":
             label = f"Saved before as {label}"
         elif entry.kind == "found_for_another":
@@ -1823,7 +1832,7 @@ def _choices(
             stands = stands_beside(piece, chosen, state.rows, state.picks)
             as_listed = value_json(beside_listed(piece, {"found": target}, state.rows, state.picks))
             drawn = picked if stands else as_listed
-            label = f"Found under another name: {labels[target]}"
+            label = f"Found under another name: {named(row)}"
             out.append(Choice(drawn, label, shown, stands))
     return tuple(out)
 

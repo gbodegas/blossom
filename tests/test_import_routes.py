@@ -61,6 +61,7 @@ from blossom.household import UnreadableHouseholdSecret
 from blossom.intake import EMAIL_DATE_LINE, PASTE_DAY
 from blossom.reconciliation import SourceChannel
 from blossom.routes import imports, navigation, store_refusals
+from blossom.school_instructions import InstructionSeen
 from blossom.screenshot_page import ListTooLarge
 from blossom.screenshot_posts import rows_of_units, selection_text
 from blossom.screenshot_save import (
@@ -68362,3 +68363,324 @@ def test_a_typed_date_is_the_family_s_beside_a_saved_note_of_that_date_left_as_i
 
     said = import_review_cases.page_text(shown)
     assert "The date you entered, Fri 11/20, will also be kept with this assignment." in said, said
+
+
+# --------------------------------------------- a saved assignment named where it differs
+
+ESSAY_NOTE_WORDS: Final = f"“{UNDATED_ESSAY}”"
+"""The undated Essay note's words as a choice quotes them."""
+DESTINATION_LABEL: Final = re.compile(
+    r'<label><input type="radio" name="answer:destination:[^"]+" value="([^"]*)"[^>]*>'
+    r"(.*?)</label>",
+    re.S,
+)
+"""One destination choice, from its label element's start to its end: its value and what the
+label holds, which is the choice's accessible name."""
+
+
+def choices_named(page: str) -> list[tuple[str, str]]:
+    """Each destination of the review form: the saved assignment it stands for, or "new", and
+    the whole text of its label element, single-spaced."""
+    return [
+        (
+            str(screenshot_review.assignment_of(json.loads(html.unescape(value))) or "new"),
+            " ".join(html.unescape(re.sub(r"<[^>]+>", "", held)).split()),
+        )
+        for value, held in DESTINATION_LABEL.findall(review_form(page))
+    ]
+
+
+def choice_named(page: str, target: str) -> str:
+    """The one choice on the page that stands for this saved assignment, as its label reads."""
+    [said] = [said for found, said in choices_named(page) if found == target]
+    return said
+
+
+def saved_as(
+    browser: TestClient,
+    target: str,
+    course: str,
+    title: str,
+    *,
+    days: Mapping[date, str] | None = None,
+) -> None:
+    """A saved assignment given this class and title on the record, outside any review, with its
+    note's words remembered for further school days, each for the class the note was read in."""
+    record = state_of(browser).project_state
+    [row] = [a for a in record.all_assignments() if str(a.assignment_id) == target]
+    record.upsert_assignments([row.model_copy(update={"course": course, "title": title})])
+    for day, read_in in (days or {}).items():
+        assert record.remember_instruction_day(target, UNDATED_ESSAY, day, read_in)
+
+
+SAVED_NAMES: Final = pytest.mark.parametrize(
+    ("course", "title", "named"),
+    [
+        pytest.param("History 8", "Essay", "Essay, History 8", id="class"),
+        pytest.param("English 8", "Book report", "Book report, English 8", id="title"),
+        pytest.param("History 8", "Book report", "Book report, History 8", id="class-and-title"),
+        pytest.param("English 8", "Essay", "Essay", id="exact"),
+        pytest.param("ENGLISH 8", "essay", "essay", id="case-alone"),
+        pytest.param("English  8", "Essay", "Essay", id="spacing-alone"),
+    ],
+)
+"""A saved assignment's class and title beside an English 8 "Essay" note, and how a choice that
+stands for it begins: by its title and its class where either is another."""
+
+
+@SAVED_NAMES
+def test_a_note_s_choice_names_the_saved_title_and_class_where_either_differs(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, course: str, title: str, named: str
+) -> None:
+    """The English 8 Essay note read under a third Monday, where a saved assignment keeps its words
+    for two weeks before: the choice's label begins with the saved title and class where either
+    is not the note's, and with the title alone where they are the same apart from spacing and
+    case, then the dates and the words. The question and the choice for new homework are the
+    same for each. The second week's note, read again, is already saved, and its choice names
+    the assignment the same way."""
+    with here(open_settings(tmp_path)) as browser:
+        target = first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
+        saved_as(browser, target, course, title, days={WEEK_DAYS[1]: "English 8"})
+        _, page = third_week_read(browser, monkeypatch, UNDATED_ESSAY)
+        _, same = read_again(browser, monkeypatch, note_under(THREE_WEEKS[1], UNDATED_ESSAY))
+
+    details = f"no due date, no assigned date, {ESSAY_NOTE_WORDS}"
+    said = choice_named(page, target)
+    assert said == f"{named}, {details}" or said.startswith(f"{named}, {details} "), said
+    assert [found for found, _ in choices_named(page)] == [target, "new"]
+    assert dict(choices_named(page))["new"] == "A new Essay (1)"
+    assert destination_legends(page) == [SAME_HOMEWORK]
+    assert choice_named(same, target).startswith(f"Already saved in {named}, {details}.")
+
+
+@SAVED_NAMES
+def test_an_assignment_found_for_a_note_keeps_its_lead_in_and_is_named_by_the_same_rule(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, course: str, title: str, named: str
+) -> None:
+    """The same assignments, each found for a note of other words by Find under another name,
+    since its card lists none of them: "Found under another name: " and then the same
+    wording."""
+    with here(open_settings(tmp_path)) as browser:
+        target = first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
+        saved_as(browser, target, course, title)
+        draft_id, page = read_again(
+            browser, monkeypatch, note_under(THREE_WEEKS[1], "Essay. Write about a trip.")
+        )
+        listed = choices_named(page)
+        [piece] = fields_named(review_form(page), "answer:destination:")
+        _, fields = outside(page, find_button(page, piece))
+        finding = browser.post(
+            f"/parent/imports/{draft_id}/find", data={**dict(fields), "words": title.split()[0]}
+        )
+        forms = re.findall(
+            r'<form method="post" action="[^"]+/review" class="choice">.*?</form>',
+            finding.text,
+            re.S,
+        )
+        [form] = [form for form in forms if target in html.unescape(form)]
+        chosen = import_review_cases.small_form_fields(form)
+        shown = page_after(browser, draft_id, send(browser, draft_id, chosen))
+
+    details = f"no due date, no assigned date, {ESSAY_NOTE_WORDS}"
+    assert listed == [("new", "A new Essay (1)")]
+    assert choice_named(shown, target).startswith(f"Found under another name: {named}, {details}")
+
+
+@pytest.mark.parametrize(
+    ("saved", "field", "typed", "before", "after"),
+    [
+        pytest.param(
+            ("English 8", "Essay"),
+            "course",
+            "History 8",
+            "Essay",
+            "Essay, English 8",
+            id="class-begins-to-differ",
+        ),
+        pytest.param(
+            ("History 8", "Essay"),
+            "course",
+            "History 8",
+            "Essay, History 8",
+            "Essay",
+            id="class-stops",
+        ),
+        pytest.param(
+            ("History 8", "Essay"),
+            "course",
+            "history  8",
+            "Essay, History 8",
+            "Essay",
+            id="class-stops-but-for-case",
+        ),
+        pytest.param(
+            ("English 8", "Essay"),
+            "title",
+            "Book report",
+            "Essay",
+            "Essay, English 8",
+            id="title-begins-to-differ",
+        ),
+        pytest.param(
+            ("English 8", "Book report"),
+            "title",
+            "Book report",
+            "Book report, English 8",
+            "Book report",
+            id="title-stops",
+        ),
+    ],
+)
+def test_a_class_or_title_typed_on_a_note_s_card_is_what_its_choices_are_compared_with(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    saved: tuple[str, str],
+    field: str,
+    typed: str,
+    before: str,
+    after: str,
+) -> None:
+    """The English 8 Essay note with a class or a title typed on its card and Review changes
+    pressed: its choice names the saved title and class where they differ from the card as it
+    reads with the typing, and not from the note as it was read."""
+    other = "History 8" if field == "course" else "English 8"
+    with here(open_settings(tmp_path)) as browser:
+        target = first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
+        days = {WEEK_DAYS[0]: "English 8", WEEK_DAYS[1]: other}
+        mine = {day: read_in for day, read_in in days.items() if read_in != saved[0]}
+        saved_as(browser, target, *saved, days=mine)
+        draft_id, page = third_week_read(browser, monkeypatch, UNDATED_ESSAY)
+        shown = typed_with(browser, draft_id, page, {f"correct:{box_subject(page, field)}": typed})
+
+    details = f"no due date, no assigned date, {ESSAY_NOTE_WORDS}"
+    assert choice_named(page, target).startswith(f"{before}, {details}")
+    assert choice_named(shown, target).startswith(f"{after}, {details}")
+
+
+def test_each_choice_of_one_note_is_named_by_its_own_difference_and_twins_keep_a_reference(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Four saved assignments listed for one English 8 Essay note: the one of its own name by its
+    title, and three of another class or title by both. The two History 8 Essays read the
+    same, so each keeps its reference, as does the English 8 one, whose dates and words are
+    theirs."""
+    names = {
+        "assignment-essay-own-aaaa1111": ("English 8", "Essay"),
+        "assignment-essay-his-bbbb2222": ("History 8", "Essay"),
+        "assignment-essay-his-cccc3333": ("History 8", "Essay"),
+        "assignment-essay-rep-dddd4444": ("English 8", "Book report"),
+    }
+    with here(open_settings(tmp_path)) as browser:
+        first = first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
+        record = state_of(browser).project_state
+        [row] = [a for a in record.all_assignments() if str(a.assignment_id) == first]
+        record.upsert_assignments([row.model_copy(update={"course": "Art 8", "title": "Mural"})])
+        for target, (course, title) in names.items():
+            record.upsert_assignments(
+                [row.model_copy(update={"assignment_id": target, "course": course, "title": title})]
+            )
+            seen = InstructionSeen(UNDATED_ESSAY, SourceChannel.LMS, None, WEEK_DAYS[0])
+            now = datetime(2026, 11, 9, 12, tzinfo=UTC)
+            record.settle_school_instructions(
+                target, (seen,), None, authored_by="parent", now=now, today=WEEK_DAYS[0]
+            )
+            if course != "English 8":
+                assert record.remember_instruction_day(
+                    target, UNDATED_ESSAY, WEEK_DAYS[0], "English 8"
+                )
+        _, page = third_week_read(browser, monkeypatch, UNDATED_ESSAY)
+
+    details = f"no due date, no assigned date, {ESSAY_NOTE_WORDS}"
+    said = dict(choices_named(page))
+    assert len(said) == len(names) + 1, said
+    for target, start in (
+        ("assignment-essay-own-aaaa1111", f"Essay, {details}, ref 1111"),
+        ("assignment-essay-his-bbbb2222", f"Essay, History 8, {details}, ref 2222"),
+        ("assignment-essay-his-cccc3333", f"Essay, History 8, {details}, ref 3333"),
+        ("assignment-essay-rep-dddd4444", f"Book report, English 8, {details}"),
+    ):
+        assert said[target].startswith(start), said
+    assert "ref" not in said["assignment-essay-rep-dddd4444"]
+    assert destination_legends(page) == [WHICH_HOMEWORK]
+
+
+def test_a_school_list_card_s_choice_keeps_its_wording_and_a_note_s_linked_one_names_the_class(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The school's own English 8 Essay card sent to a History 8 Essay by Find under another name:
+    the choice reads "Found under another name: Essay, " and its dates, with no class, and, read
+    again, "Already saved in Essay, " or "Saved before as Essay, " the same way. A teacher's note
+    of that class and title lists the assignment by the same link, and its choice names the
+    class after the lead-in."""
+    with here(open_settings(tmp_path)) as browser:
+        target = first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
+        moved_to_another_class(browser, target)
+        draft_id, page = read_again(browser, monkeypatch, essay_listed())
+        found = chosen_by_search(browser, draft_id, page, target)
+        saved_once(browser, draft_id, found)
+        _, listed = read_again(browser, monkeypatch, essay_listed())
+        _, note = read_again(
+            browser, monkeypatch, note_under(THREE_WEEKS[2], "Essay. Write about a trip.")
+        )
+
+    assert choice_named(found, target).startswith("Found under another name: Essay, no due date,")
+    assert re.match(r"(Already saved in|Saved before as) Essay, due ", choice_named(listed, target))
+    assert choice_named(note, target).startswith("Saved before as Essay, History 8, due ")
+
+
+def test_the_preview_the_due_date_question_and_the_saved_message_name_no_class_in_a_label(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two weeks' dated notes of English 8 sent to the History 8 Essay: each card's choice names
+    the class. Nothing else on the page does so in that form: the due-date question is for
+    "Essay" and its dates, and no line of the card adds the class to it. One week's note
+    sent there and saved: the line of what saving links says "Essay", and the Save's page counts
+    one update and names no class that way."""
+    with here(open_settings(tmp_path)) as browser:
+        target = first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
+        moved_to_another_class(browser, target)
+        shots = [
+            (RED, note_under(THREE_WEEKS[1], DATED_ESSAY)),
+            (BLUE, note_under(THREE_WEEKS[2], NOTE_24)),
+        ]
+        draft_id, page = read_review(browser, monkeypatch, *shots)
+        shown = chosen_by_search(browser, draft_id, answered(browser, draft_id, page), target)
+        answer = due_answered(browser, draft_id, shown, NOV_24)
+        draft_id, page = read_again(browser, monkeypatch, note_under(THREE_WEEKS[1], UNDATED_ESSAY))
+        linked = chosen_by_search(browser, draft_id, page, target)
+        done = saved_once(browser, draft_id, linked)
+
+    legend = "Found under another name: Essay"
+    for each in (shown, answer):
+        named = [said for found, said in choices_named(each) if found == target]
+        assert len(named) == 2, named
+        for said in named:
+            assert "Essay, History 8, no due date, " in said, named
+        rest = import_review_cases.page_text(DESTINATION_LABEL.sub("", each))
+        assert "Essay, History 8" not in rest, rest
+        assert f"Due date for {legend}, no due date, no assigned date, " in rest, rest
+    assert link_line(WEEK_DAYS[1]) in import_review_cases.page_text(linked)
+    assert says(done, imports.counted(0, 1, 0, 0)), import_review_cases.page_text(done)
+    assert "Essay, History 8" not in import_review_cases.page_text(done)
+
+
+def test_a_line_that_quotes_a_note_s_choice_quotes_it_as_its_label_reads(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The saved History 8 Essay and new work both sent as the answer for one English 8 note: the
+    line that says so quotes each choice by the name the page's own choices have."""
+    with here(open_settings(tmp_path)) as browser:
+        target = first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
+        saved_as(browser, target, "History 8", "Essay", days={WEEK_DAYS[1]: "English 8"})
+        draft_id, page = third_week_read(browser, monkeypatch, UNDATED_ESSAY)
+        both = [(field, value) for field, value, _, _ in destinations_drawn(page)]
+        sent = import_review_cases.raw_post(
+            page_post(page, "review", tick=units_on(page)), added=both
+        )
+        shown = send(browser, draft_id, sent).text
+
+    named = f"Essay, History 8, no due date, no assigned date, {ESSAY_NOTE_WORDS}"
+    assert choice_named(shown, target).startswith(named)
+    rest = import_review_cases.page_text(DESTINATION_LABEL.sub("", shown))
+    assert named in rest, rest
+    assert "A new Essay (1)" in rest, rest

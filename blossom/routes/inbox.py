@@ -89,7 +89,7 @@ from blossom.intake import (
     with_notes,
     within_a_school_year,
 )
-from blossom.pairing import pair
+from blossom.pairing import pair, reads_the_same
 from blossom.reconciliation import CHANNEL_NAMES, SourceChannel
 from blossom.routes.forms import form_of
 from blossom.routes.instruction_answers import (
@@ -2228,6 +2228,7 @@ def preview_page(
             },
             "same_as": choice_value,
             "came_from": came_from,
+            "reads_the_same": reads_the_same,
             "kept_note": any(change.note_change == "kept" for change in shown),
             "waiting": any(change.waiting for change in shown),
             "links_ticked": {
