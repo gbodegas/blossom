@@ -67118,23 +67118,29 @@ def test_a_date_not_chosen_is_named_by_the_cards_that_give_it_as_read(
         assert seen_in in seen, claims
 
 
+@pytest.mark.parametrize("count", [1, 2], ids=["alone", "beside-another-week"])
 @pytest.mark.parametrize(
     "source", [SourceChannel.LMS, SourceChannel.STUDENT_REPORT, SourceChannel.PARENT_ENTRY, None]
 )
 def test_the_saved_due_date_typed_again_on_a_card_keeps_the_source_it_had(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, source: SourceChannel | None
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: SourceChannel | None,
+    count: int,
 ) -> None:
     """The saved Essay due 11/25 from the school, the student, the family or no recorded
-    source. A later week's note is sent there with that same date typed on its card: the Save
-    moves no date, so the recorded source stays as it was."""
+    source. A later week's note is sent there, alone or beside another week's, with that same
+    date typed on its card: the Save moves no date, so the recorded source stays as it was."""
     with here(open_settings(tmp_path)) as browser:
         saved = first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
         due_from(browser, saved, NOV_25, source)
-        draft_id, page = later_week_read(browser, monkeypatch, UNDATED_ESSAY)
+        days = THREE_WEEKS[1 : 1 + count]
+        draft_id, page = notes_read(browser, monkeypatch, UNDATED_ESSAY, days, False)
         page = dates_typed(browser, draft_id, page, {due_boxes(page)[0][0]: NOV_25.isoformat()})
-        shown = sent_to(browser, draft_id, page, saved)
-        saved_once(browser, draft_id, shown)
+        shown = chosen_by_search(browser, draft_id, page, saved)
+        done = saved_once(browser, draft_id, shown)
         row, _ = english_row(browser)
 
     assert due_asked(shown) == ("", [])
+    assert says(done, imports.counted(0, 1, 0, 0)), import_review_cases.page_text(done)
     assert (row.due_date, row.origins.get("due_date")) == (NOV_25, source)
