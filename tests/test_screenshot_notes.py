@@ -2201,3 +2201,23 @@ def test_a_note_card_s_choices_name_the_linked_assignments_beside_the_listed_one
     listed = note_piece("essay-card", shot(formal("English 8", "Essay", 200)))
     assert review.beside_listed(listed, {"new": 1}, rows, picks) == {"new": 1}
     assert review.stands_beside(listed, {"new": 1}, rows, picks)
+
+
+def test_a_new_slot_is_numbered_after_a_choice_made_beside_a_linked_assignment() -> None:
+    """Two weeks of the note with Grammar Practice linked to their name, one of them sent to the
+    first new assignment as its card offers it: that choice stands, so the next new slot is the
+    second. One made before Grammar Practice was linked uses no slot."""
+    second, third = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ)
+    grammar = SavedRow(
+        "assignment-grammar", "English 8", "Grammar Practice", NOV_20, None, frozenset()
+    )
+    rows = {grammar.assignment_id: grammar}
+    picks = [review.EarlierPick("English 8", "Essay", grammar.assignment_id, 1)]
+    stands = {second.name: review.beside_listed(second, {"new": 1}, rows, picks)}
+    before = {second.name: review.beside_listed(second, {"new": 1}, rows)}
+    both = [second, third]
+
+    assert review.fresh_slots(both, stands, third.pair, 1, rows, picks) == [2]
+    assert review.fresh_slots(both, before, third.pair, 1, rows, picks) == [1]
+    assert review.slots_shown(both, stands, rows, picks) == [1, 2, 3]
+    assert review.slots_shown(both, before, rows, picks) == [1, 2]
