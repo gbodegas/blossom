@@ -3604,9 +3604,6 @@ async def due_answers_settled(
         held={key: value for key, value in (post.held or {}).items() if key not in gone},
         taken_back=taken,
         dates_moved=frozenset(unsent | {key for key in gone if names_a_set(kept[key])}),
-        asked_anew=frozenset(
-            name for key in taken if key in review.due_offered for name in answer_names(*key)
-        ),
     )
 
 
@@ -5437,7 +5434,7 @@ async def units_written(
         if unit not in moved
         and (post.ready_shown.get(unit) == READY_WHOLE or (unit in asking and unit in answered))
     )
-    still_asked = post.asked_anew | frozenset(
+    still_asked = frozenset(
         name
         for unit in asking
         if unit not in moved and unit not in answered

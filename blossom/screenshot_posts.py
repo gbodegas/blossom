@@ -129,8 +129,6 @@ class ReviewPost:
     dates_moved: frozenset[tuple[str, str]] = frozenset()
     """Those of them kept with the dates they were chosen among, which differ from those offered.
     One kept with no record of its dates is asked again without saying that they changed."""
-    asked_anew: frozenset[str] = frozenset()
-    """The cards of the questions in ``taken_back`` still asked, with nothing chosen."""
     ticked: bool = True
     """Whether the press posted the page's ticks; an offer or a found row posts none."""
     too_long: tuple[tuple[str, str], ...] = ()

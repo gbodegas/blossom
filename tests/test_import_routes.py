@@ -48867,6 +48867,33 @@ def test_a_save_sent_again_and_a_page_behind_the_review_leave_a_due_answer_alone
     assert after_receipt == after_older == held
 
 
+def test_a_page_behind_the_saved_progress_alone_leaves_a_due_answer_alone(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """November 25 kept and two pages of the review opened; Save review for later pressed on one
+    with nothing changed, which moves the saved progress and not the review's version; then
+    11/27 typed on the other and Review changes pressed: that page is out of date, and the
+    answer stays kept."""
+    with here(open_settings(tmp_path)) as browser:
+        group = due_group(browser, monkeypatch, "two-saved")
+        page = due_answer_held(browser, group, NOV_25)
+        older = dates_typed_post(browser, group, page)
+        [(_, version, revision)] = [
+            row for row in drafts_kept(browser)[1] if row[0] == group.draft_id
+        ]
+        send(browser, group.draft_id, page_post(page, "later", tick=units_on(page)))
+        [moved] = [row for row in drafts_kept(browser)[1] if row[0] == group.draft_id]
+        held = stored_answers(browser, group.draft_id)
+        answer = send(browser, group.draft_id, older)
+        after = stored_answers(browser, group.draft_id)
+        again = loaded(browser, group.draft_id)
+
+    assert moved == (group.draft_id, version, revision + 1)
+    assert imports.OUT_OF_DATE in import_review_cases.page_text(answer.text)
+    assert after == held
+    assert chosen_due(again) == offered_with(group.offered, NOV_25)
+
+
 def dates_typed_post(browser: TestClient, group: DueGroup, page: str) -> list[tuple[str, str]]:
     """Review changes with 11/27 typed in the group's box, as a post not sent yet."""
     typed = {group.box: NOV_27.isoformat()}
@@ -48908,17 +48935,19 @@ def test_a_due_answer_taken_back_on_save_holds_its_group_and_the_ready_card_save
     """November 25 chosen and shown by Review changes beside a ready Science card, with the
     family's date kept or only posted; another write then gives the saved Essay November 27,
     and Save is pressed on the page as it was: the Science card saves, nothing is written for
-    the Essay, and its question comes back with none chosen and only that the available dates
-    changed."""
+    the Essay or kept about its cards, and its question comes back with none chosen, to answer
+    first, with only that the available dates changed."""
     with here(open_settings(tmp_path)) as browser:
         group = asked_beside_a_ready_card(browser, monkeypatch, "two-saved", typing)
         shown = due_answered(browser, group.draft_id, group.asked, NOV_25)
         saved_date_written(browser, NOV_27)
         before = english_row(browser)
+        kept = set(stored_answers(browser, group.draft_id))
         sent = page_post(shown, "save", tick=units_on(shown))
         held = followed(browser, send(browser, group.draft_id, sent))
         labs = science(browser)
         after = english_row(browser)
+        assert set(stored_answers(browser, group.draft_id)) <= kept
         answered_afresh_and_saved_once(browser, group.draft_id, held, NOTE_DUE)
 
     text = import_review_cases.page_text(held)
@@ -48926,8 +48955,43 @@ def test_a_due_answer_taken_back_on_save_holds_its_group_and_the_ready_card_save
     assert after == before, text
     assert none_chosen(held), text
     assert len(chosen_due(held)) == 3, text
+    assert ANSWER_DUE_FIRST in text, text
     assert DATES_CHANGED in text, text
     assert NOT_CARRIED not in text, text
+
+
+def test_a_due_answer_whose_question_went_before_save_holds_its_group_for_review_changes(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """November 20 chosen against the saved November 25 for the Essay's two cards and shown by
+    Review changes beside a ready Science card; another write then gives the Essay November
+    20, so one date is left, and Save is pressed on the page as it was: the Science card saves,
+    nothing is written for the Essay or kept about its cards, and only Review changes is
+    offered, which leads to a Save that links the week and leaves November 20."""
+    with here(open_settings(tmp_path)) as browser:
+        first_week_saved(browser, monkeypatch, DATED_ESSAY, NOV_25.isoformat())
+        draft_id, page = weeks_read(browser, monkeypatch, DATED_ESSAY, False, beside=[lab_card()])
+        asked = essay_cards_sent(browser, draft_id, page, "existing")
+        shown = due_answered(browser, draft_id, asked, NOTE_DUE)
+        saved_date_written(browser, NOTE_DUE)
+        before = english_row(browser)
+        sent = page_post(shown, "save", tick=units_on(shown))
+        held = followed(browser, send(browser, draft_id, sent))
+        labs, after = science(browser), english_row(browser)
+        kept = [kind for kind, _ in stored_answers(browser, draft_id)]
+        sent = page_post(held, "review", tick=units_on(held))
+        reviewed = page_after(browser, draft_id, send(browser, draft_id, sent))
+        saved_once(browser, draft_id, reviewed)
+        homework = english_homework(browser)
+
+    text = import_review_cases.page_text(held)
+    assert labs == ["Lab write-up"], text
+    assert after == before, text
+    assert kept == []
+    assert due_asked(held) == ("", []), text
+    assert says(held, imports.PRESS_SAID["held_back"]), text
+    assert actions_of(held) == ["review"], text
+    assert essay_page_shows(homework, NOTE_DUE), homework
 
 
 # ------------------------------------------ the screenshots change under a due date answer
