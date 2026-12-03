@@ -53,8 +53,8 @@ KINDS: Final = ("HOMEWORK", "TASK")
 
 Destination = Mapping[str, Any]
 """A stored destination: ``{"existing": id}``, ``{"linked": id}``, ``{"found": id, "offer":
-basis}`` or ``{"new": slot}``. On a teacher's note card that lists saved assignments it also
-names them, ``"beside": [ids]``, and those of them that hold the note under the card's own
+basis}`` or ``{"new": slot}``. On a teacher's note card that lists or links saved assignments it
+also names them, ``"beside": [ids]``, and those of them that hold the note under the card's own
 school day, ``"held": [ids]`` (``beside_listed``)."""
 LIST_KEYS: Final = frozenset({"beside", "held"})
 """The keys of a destination that tell what its card listed, apart from where it goes."""
@@ -538,12 +538,15 @@ def linked(
     return out
 
 
-def listed_for_note(piece: Piece, rows: Mapping[str, SavedRow]) -> list[str] | None:
-    """The saved assignments listed for a teacher's note card (``listed``), by id in order;
-    ``None`` for a piece read from the school's own cards, whose destinations name no list."""
+def listed_for_note(
+    piece: Piece, rows: Mapping[str, SavedRow], picks: Iterable[EarlierPick] = ()
+) -> list[str] | None:
+    """The saved assignments a teacher's note card offers, by id in order: those listed for it
+    (``listed``) and those an earlier pick linked to its name (``linked``); ``None`` for a
+    piece read from the school's own cards, whose destinations name no list."""
     if note_of(piece) is None:
         return None
-    return sorted(row.assignment_id for row in listed(piece, rows.values()))
+    return [row.assignment_id for row in in_list(piece, rows, picks)]
 
 
 def holding_for_note(piece: Piece, rows: Mapping[str, SavedRow]) -> list[str]:
@@ -559,14 +562,19 @@ def holding_for_note(piece: Piece, rows: Mapping[str, SavedRow]) -> list[str]:
     )
 
 
-def beside_listed(piece: Piece, value: Destination, rows: Mapping[str, SavedRow]) -> dict[str, Any]:
+def beside_listed(
+    piece: Piece,
+    value: Destination,
+    rows: Mapping[str, SavedRow],
+    picks: Iterable[EarlierPick] = (),
+) -> dict[str, Any]:
     """A destination as the piece's card offers it, the one place such a value is made: for a
-    teacher's note card it names the saved assignments listed for the card (``beside``) and,
-    where there are any, those of them that hold the note under the card's own school day
-    (``held``, ``holding_for_note``), so the choice stands only beside that list with each
-    assignment standing as it does (``stands_beside``); with nothing listed it names none. A
-    piece read from the school's own cards keeps the value as it is."""
-    names = listed_for_note(piece, rows)
+    teacher's note card it names the saved assignments the card lists or links (``beside``,
+    ``listed_for_note``) and, where there are any, those of them that hold the note under the
+    card's own school day (``held``, ``holding_for_note``), so the choice stands only beside that
+    list with each assignment standing as it does (``stands_beside``); with nothing listed or
+    linked it names none. A piece read from the school's own cards keeps the value as it is."""
+    names = listed_for_note(piece, rows, picks)
     if names is None:
         return dict(value)
     out = {key: kept for key, kept in value.items() if key not in LIST_KEYS}
@@ -578,16 +586,21 @@ def beside_listed(piece: Piece, value: Destination, rows: Mapping[str, SavedRow]
     return out
 
 
-def stands_beside(piece: Piece, value: Destination, rows: Mapping[str, SavedRow]) -> bool:
-    """Whether a destination names exactly the saved assignments listed for the piece's card
-    as it is, and exactly those of them that hold the note under the card's own school day
+def stands_beside(
+    piece: Piece,
+    value: Destination,
+    rows: Mapping[str, SavedRow],
+    picks: Iterable[EarlierPick] = (),
+) -> bool:
+    """Whether a destination names exactly the saved assignments the piece's card lists or
+    links as it is, and exactly those of them that hold the note under the card's own school day
     (``beside_listed``): a choice made beside another list, kept with none where the card
     lists any, or made while a listed assignment was an earlier occurrence that holds this
     one since, does not stand and is asked again. Anything that is no list is unequal. Always
     true for a piece read from the school's own cards."""
-    if listed_for_note(piece, rows) is None:
+    if note_of(piece) is None:
         return True
-    as_it_is = beside_listed(piece, {}, rows)
+    as_it_is = beside_listed(piece, {}, rows, picks)
     given = {key: value.get(key, []) for key in LIST_KEYS}
     return all(
         isinstance(names, list) and names == as_it_is.get(key, []) for key, names in given.items()
@@ -598,17 +611,19 @@ def slots_shown(
     group: Sequence[Piece],
     mapping: Mapping[str, Destination],
     rows: Mapping[str, SavedRow] | None = None,
+    picks: Iterable[EarlierPick] = (),
 ) -> list[int]:
     """The slots the group's stored answers use, then one fresh slot per open piece after them.
     With ``rows``, an answer that does not stand beside its card's list (``stands_beside``)
     uses no slot."""
+    picks = list(picks)
     used = sorted(
         {
             int(mapping[p.name]["new"])
             for p in group
             if p.name in mapping
             and "new" in mapping[p.name]
-            and (rows is None or stands_beside(p, mapping[p.name], rows))
+            and (rows is None or stands_beside(p, mapping[p.name], rows, picks))
         }
     )
     top = max(used, default=0)
@@ -625,9 +640,10 @@ def entries(
     """The destination list: listed rows, linked rows, rows found for another piece of the
     group, "Find under another name", and the new slots, each value made by
     ``beside_listed``."""
+    picks = list(picks)
 
     def offered(value: Destination) -> str:
-        return value_json(beside_listed(piece, value, rows))
+        return value_json(beside_listed(piece, value, rows, picks))
 
     out: list[ListEntry] = []
     listed_rows = listed(piece, rows.values())
@@ -654,7 +670,7 @@ def entries(
     out.append(ListEntry("find", ""))
     out += [
         ListEntry("new_slot", offered({"new": k}), None, k)
-        for k in slots_shown(group, mapping, rows)
+        for k in slots_shown(group, mapping, rows, picks)
     ]
     return out
 
@@ -663,9 +679,9 @@ def offerable(
     piece: Piece, value: Destination, rows: Mapping[str, SavedRow], picks: Iterable[EarlierPick]
 ) -> bool:
     """Whether a stored destination can still be offered to the piece: for a teacher's note
-    card, only beside the saved assignments listed for the card as it is (``stands_beside``)."""
+    card, only beside the saved assignments the card offers as it is (``stands_beside``)."""
     kind = dest_kind(value)
-    if not stands_beside(piece, value, rows):
+    if not stands_beside(piece, value, rows, picks):
         return False
     if kind == "new":
         return True
@@ -689,7 +705,7 @@ def offered_as_it_stands(
     if kind not in ("existing", "linked"):
         return offerable(piece, value, rows, picks)
     target = str(value[kind])
-    if target not in rows or not stands_beside(piece, value, rows):
+    if target not in rows or not stands_beside(piece, value, rows, picks):
         return False
     if kind == "existing":
         return lists_row(piece, rows[target])
@@ -806,7 +822,8 @@ def defaults(
             [name] = names
             piece = next(p for p in pieces if p.name == name)
             same = rows[target].pair == piece.pair or holds_note(piece, rows[target])
-            out[name] = beside_listed(piece, {("existing" if same else "linked"): target}, rows)
+            kind = "existing" if same else "linked"
+            out[name] = beside_listed(piece, {kind: target}, rows, picks)
     for group in groups.values():
         if len(group) != 1:
             continue
@@ -1467,9 +1484,11 @@ def fresh_slots(
     name: tuple[str, str],
     count: int,
     rows: Mapping[str, SavedRow] | None = None,
+    picks: Iterable[EarlierPick] = (),
 ) -> list[int]:
     """New slots of a name group numbered after the highest the mapping uses. With ``rows``,
     an answer that does not stand beside its card's list (``stands_beside``) uses no slot."""
+    picks = list(picks)
     by_name = {p.name: p for p in pieces}
     used = {
         int(v["new"])
@@ -1477,7 +1496,7 @@ def fresh_slots(
         if "new" in v
         and n in by_name
         and by_name[n].pair == name
-        and (rows is None or stands_beside(by_name[n], v, rows))
+        and (rows is None or stands_beside(by_name[n], v, rows, picks))
     }
     top = max(used, default=0)
     return [top + i for i in range(1, count + 1)]
@@ -1498,10 +1517,12 @@ def closure(
     unit: UnitCheck,
     check: Callable[[Mapping[str, Destination]], Validation],
     rows: Mapping[str, SavedRow] | None = None,
+    picks: Iterable[EarlierPick] = (),
 ) -> dict[str, Destination]:
     """Every piece a refusal names moved to a new slot of its own, again for any unit that
     becomes refused, until none is. With ``rows``, each new slot is made as its card offers it
     (``beside_listed``)."""
+    picks = list(picks)
     by_name = {p.name: p for p in pieces}
     moved_mapping: dict[str, Destination] = {k: dict(v) for k, v in mapping.items()}
     todo = sorted({n for r in unit.refusals for n in r.pieces})
@@ -1509,11 +1530,11 @@ def closure(
     for _ in range(len(pieces) + 1):
         for name in todo:
             if name not in moved:
-                [slot] = fresh_slots(pieces, moved_mapping, by_name[name].pair, 1, rows)
+                [slot] = fresh_slots(pieces, moved_mapping, by_name[name].pair, 1, rows, picks)
                 moved_mapping[name] = (
                     {"new": slot}
                     if rows is None
-                    else beside_listed(by_name[name], {"new": slot}, rows)
+                    else beside_listed(by_name[name], {"new": slot}, rows, picks)
                 )
                 moved.add(name)
         result = check(moved_mapping)
@@ -1531,11 +1552,12 @@ def offers(
     entry_values: Mapping[str, Sequence[str]],
     check: Callable[[Mapping[str, Destination]], Validation],
     rows: Mapping[str, SavedRow] | None = None,
+    picks: Iterable[EarlierPick] = (),
 ) -> list[Offer]:
     """Changes that clear the refused unit and refuse no other, the move to new slots always
     among them, fewest pieces changed first; at most ``MOST_OFFERS``. A piece counts as changed
     where its destination differs apart from the list it names, and the move's new slots are
-    made as each card offers them (``rows``, ``closure``)."""
+    made as each card offers them (``rows``, ``picks``, ``closure``)."""
     refused_before = {u.unit for u in check(mapping).units if u.refusals}
 
     def good(changed: Mapping[str, Destination]) -> bool:
@@ -1567,7 +1589,7 @@ def offers(
             changed[name] = value_of(value)
             if good(changed):
                 out.append(as_offer(changed))
-    moved = as_offer(closure(pieces, mapping, unit, check, rows))
+    moved = as_offer(closure(pieces, mapping, unit, check, rows, picks))
     ranked = sorted({o for o in out if o != moved}, key=lambda o: (len(o.changes), o.changes))
     return sorted([*ranked[: MOST_OFFERS - 1], moved], key=lambda o: (len(o.changes), o.changes))
 
@@ -1637,23 +1659,42 @@ class PreviewEntry:
         return self.nothing_new and not self.links
 
 
+def notes_landing(piece: Piece) -> tuple[tuple[str, date], ...]:
+    """Each teacher's note a card lands with, by its words, single-spaced, and the first school
+    day it is listed under: the note it was read from, and each joined note the family
+    selected. Both what a page says saving links (``linked_days``) and what a save remembers
+    read it."""
+    noted = note_of(piece)
+    own = () if noted is None or noted[1] is None else ((noted[0], noted[1]),)
+    if piece.reading is None or not piece.noted:
+        return own
+    selected = {source.tag for source in piece.noted}
+    return own + tuple(
+        (" ".join(task.words.split()), task.first_day)
+        for task in piece.reading.joined_notes
+        if note_tag(task) in selected
+    )
+
+
 def linked_days(members: Sequence[Piece], row: SavedRow | None) -> tuple[date, ...]:
-    """The school days saving links to a saved assignment, in date order: for each teacher's
-    note among the cards, the school day it is listed under, where the assignment keeps the
-    note's words under another school day (``earlier_occurrences``) and does not hold them
-    under this one (``holds_note``). Saving remembers each of those days on the assignment.
-    Empty for a new assignment, for cards read from the school's own list, and for a note
-    whose words the assignment does not keep, which lands with its words and day together."""
+    """The school days saving links to a saved assignment, in date order: the day of each
+    teacher's note the cards land with (``notes_landing``) that the assignment does not keep
+    the note's words under. Saving leaves each of those days on the assignment, with the words
+    where it keeps them for the first time and remembered beside them otherwise. Words and
+    days alone are compared, as the record compares them, whatever the class and title. Empty
+    for a new assignment and for cards that land with no note."""
     if row is None:
         return ()
-    days = set()
-    for piece in members:
-        noted = note_of(piece)
-        if noted is None or noted[1] is None or holds_note(piece, row):
-            continue
-        if earlier_occurrences(piece, [row]):
-            days.add(noted[1])
-    return tuple(sorted(days))
+    landing = {noted for piece in members for noted in notes_landing(piece)}
+    return tuple(sorted({noted[1] for noted in landing if noted not in row.noted}))
+
+
+def keeps_note_words(piece: Piece, row: SavedRow) -> bool:
+    """Whether a saved assignment keeps the words of the teacher's note a piece was read from,
+    under any school day and whatever its class and title: choosing it for the note is about
+    this occurrence of the note alone."""
+    noted = note_of(piece)
+    return noted is not None and any(words == noted[0] for words, _ in row.noted)
 
 
 def digest_of(fields: Mapping[str, Any]) -> str:

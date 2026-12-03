@@ -2115,3 +2115,89 @@ def test_a_note_two_saved_assignments_hold_under_its_own_day_asks_which_homework
     assert screenshot_page.destination_question(second, two, 2) == "which_homework"
     assert screenshot_page.destination_question(second, one_holds_the_later, 2) == "destination"
     assert screenshot_page.destination_question(first, one_holds_the_later, 2) == "which_homework"
+
+
+def test_a_preview_names_every_day_a_save_remembers_where_it_adds_the_words_first() -> None:
+    """Notes going to a saved assignment that keeps none of their words: the Save adds the words
+    and the preview names each note's school day, in date order, as the assignment keeps them
+    after it."""
+    first, second, third = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ, AS_READ)
+    bare = dataclasses.replace(essay_holding(first, None), words=frozenset(), noted=frozenset())
+
+    def found(*members: Piece) -> tuple[date, ...]:
+        days = {review.linked_days(order, bare) for order in itertools.permutations(members)}
+        assert len(days) == 1
+        return days.pop()
+
+    assert found(first) == (date(2026, 11, 9),)
+    assert found(second, third) == (NOV_16, NOV_23)
+    assert found(first, second, third) == (date(2026, 11, 9), NOV_16, NOV_23)
+
+
+@pytest.mark.parametrize("holds", [False, True], ids=["another-day", "the-note-s-own-day"])
+def test_a_preview_names_a_day_by_the_words_and_the_day_whatever_the_class(holds: bool) -> None:
+    """A saved assignment of another class that keeps the note's words: the preview names the
+    note's school day where the assignment keeps the words under another one, and names none
+    where it keeps them under that day, as the record remembers it."""
+    first, second = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ)
+    history = dataclasses.replace(essay_holding(first, None), course="History 8")
+
+    assert review.linked_days([first if holds else second], history) == (() if holds else (NOV_16,))
+
+
+def ticked_card(words: str, day: str = MONDAY) -> Piece:
+    """The school's "Essay" card, due 11/20/2026, under this day, with a teacher's note of these
+    words beneath it ticked."""
+    card = formal("English 8", "Essay", 200) | {"footer": "Due (11/20/2026)"}
+    images = stored("ticked", shot(card, note("English 8", title=words, y_top=300), day=day))
+    [row] = homework_assembly(images, now=NOW).rows
+    ticks = {(row.key, note_tag(task)) for task in row.reading.joined_notes}
+    assert len(ticks) == 1
+    [piece], _, _ = review.pieces_from(images, {}, frozenset(), NOW, {}, {}, ticks)
+    return piece
+
+
+@pytest.mark.parametrize("words", [ESSAY_DATED, ESSAY_PLAIN], ids=["title-and-date", "more"])
+def test_a_ticked_joined_note_lands_with_its_words_and_school_day(words: str) -> None:
+    """A card with a ticked joined note brings the note's words as a school instruction, also
+    where they say no more than its title and due date, under the note's own school day, and
+    the preview names that day where the saved assignment keeps it under none."""
+    card = ticked_card(words)
+    [first] = essay_weeks(words, AS_READ)
+    saved = essay_holding(first, NOV_20)
+
+    assert card.words == {words}
+    assert card.reading is not None
+    assert [(seen.text, seen.card_day) for seen in card.reading.instructions] == [(words, NOV_16)]
+    assert review.linked_days([card], saved) == (NOV_16,)
+    assert review.linked_days([card], None) == ()
+    holding = dataclasses.replace(saved, noted=saved.noted | {(words, NOV_16)})
+    assert review.linked_days([card], holding) == ()
+
+
+def test_a_note_card_s_choices_name_the_linked_assignments_beside_the_listed_ones() -> None:
+    """Each destination of a note's card names every saved assignment the card lists and every
+    one saved before under its name: a choice made beside another set does not stand, the
+    move to a new assignment names them too, and a card from the school's own list names none."""
+    first, second = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ)
+    saved = essay_holding(first, None)
+    grammar = SavedRow(
+        "assignment-grammar", "English 8", "Grammar Practice", NOV_20, None, frozenset()
+    )
+    rows = {row.assignment_id: row for row in (saved, grammar)}
+    picks = [review.EarlierPick("English 8", "Essay", grammar.assignment_id, 1)]
+    alone = review.beside_listed(second, {"new": 1}, rows)
+    both = review.beside_listed(second, {"new": 1}, rows, picks)
+
+    assert alone["beside"] == [saved.assignment_id]
+    assert both["beside"] == sorted(rows)
+    assert review.stands_beside(second, both, rows, picks)
+    assert not review.stands_beside(second, alone, rows, picks)
+    assert not review.stands_beside(second, both, rows)
+    offered = review.entries(second, [second], rows, picks, {})
+    values = [json.loads(entry.value) for entry in offered if entry.value]
+    assert len(values) == 3
+    assert all(review.stands_beside(second, value, rows, picks) for value in values)
+    listed = note_piece("essay-card", shot(formal("English 8", "Essay", 200)))
+    assert review.beside_listed(listed, {"new": 1}, rows, picks) == {"new": 1}
+    assert review.stands_beside(listed, {"new": 1}, rows, picks)

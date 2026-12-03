@@ -6403,7 +6403,9 @@ async def find(request: Request, draft_id: str, state: State) -> Response:
             ("press", "keep"),
             (
                 answer_field("destination", piece.name),
-                value_json(beside_listed(piece, {"found": row.assignment_id}, review.rows)),
+                value_json(
+                    beside_listed(piece, {"found": row.assignment_id}, review.rows, review.picks)
+                ),
             ),
             *carried[:1],
         ]

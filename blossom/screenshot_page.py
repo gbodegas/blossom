@@ -22,7 +22,7 @@ from datetime import date, datetime
 from typing import Final
 
 from blossom.grades.draft import folded
-from blossom.intake import spoken_day
+from blossom.intake import TEACHER_NOTE, spoken_day
 from blossom.reconciliation import SourceChannel
 from blossom.school_instructions import to_wire
 from blossom.screenshot_review import (
@@ -1788,7 +1788,7 @@ def _choices(
         offered = (
             None
             if holder is None
-            else value_json(beside_listed(piece, {"found": holder}, state.rows))
+            else value_json(beside_listed(piece, {"found": holder}, state.rows, state.picks))
         )
         if (
             holder is None
@@ -1811,8 +1811,8 @@ def _choices(
                 fact_text(f.kind, f.entry_date, f.piece_date, labels.get(str(f.about), ""))
                 for f in facts(piece, row, state.rows, state.picks)
             )
-            stands = stands_beside(piece, chosen, state.rows)
-            as_listed = value_json(beside_listed(piece, {"found": target}, state.rows))
+            stands = stands_beside(piece, chosen, state.rows, state.picks)
+            as_listed = value_json(beside_listed(piece, {"found": target}, state.rows, state.picks))
             drawn = picked if stands else as_listed
             label = f"Found under another name: {labels[target]}"
             out.append(Choice(drawn, label, shown, stands))
@@ -1894,19 +1894,23 @@ SAVED_DUE_FROM: Final = {
     SourceChannel.STUDENT_REPORT: "Her report's",
 }
 """Whose a saved due date is, by the channel the record keeps for it; any other channel, or
-none, is the school's."""
+none, is the school's, or a teacher's note's (``_whose_due``)."""
 
 
 def _whose_due(
     state: ReviewState, row: SavedRow | None, members: Sequence[Piece], tag: str, day: date
 ) -> str:
     """Where a date the due question offered came from, as the line beside the chosen date
-    names it: the saved assignment's by the channel the record keeps for its due date; a
-    card's as the school's, or as the teacher's note's where only a piece read from a note
-    gives it."""
+    names it: the saved assignment's as the family's or the student's where the record keeps
+    that channel for its due date, then as the teacher's note's where the record keeps the date
+    as seen in one, else as the school's; a card's as the school's, or as the teacher's note's
+    where only a piece read from a note gives it."""
     if tag == "as_saved" and row is not None:
         channel = state.due_origins.get(row.assignment_id)
-        return "The school's" if channel is None else SAVED_DUE_FROM.get(channel, "The school's")
+        if channel in SAVED_DUE_FROM:
+            return SAVED_DUE_FROM[channel]
+        noted = (SourceChannel.LMS, day.isoformat(), TEACHER_NOTE) in row.claims
+        return "The teacher's note's" if noted else "The school's"
     giving = [m for m in members if m.due == day]
     if giving and all(_from_a_note(m) for m in giving):
         return "The teacher's note's"
@@ -2411,7 +2415,7 @@ def rows_shown(
                 state.rework({**state.mapping, **{n: value_of(v) for n, v in offer.changes}})[1],
             )
             for offer in offers(
-                state.pieces, state.mapping, unit, entry_values, recheck, state.rows
+                state.pieces, state.mapping, unit, entry_values, recheck, state.rows, state.picks
             )
         ]
     labels = page_labels(state, [pair for found in reworked.values() for pair in found])
@@ -3511,13 +3515,13 @@ def _still_open(
 
 def _choices_changed(state: ReviewState, piece: Piece) -> bool:
     """Whether the piece's destination is refused because it names other saved assignments
-    than its teacher's note card lists (``stands_beside``): its card says so in place of the
+    than its teacher's note card offers (``stands_beside``): its card says so in place of the
     line for a choice the page stopped offering."""
     value = state.mapping.get(piece.name)
     return (
         value is not None
         and piece.name in state.validation.of(piece.name).stale
-        and not stands_beside(piece, value, state.rows)
+        and not stands_beside(piece, value, state.rows, state.picks)
     )
 
 

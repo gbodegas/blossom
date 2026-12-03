@@ -1369,10 +1369,6 @@ def _says_more(task: NoteTask) -> bool:
     return IS_OR_ARE.sub("", rest).rstrip(STATEMENT_END) != task.name
 
 
-says_more = _says_more
-"""``_says_more`` by the name the screenshot path's join uses."""
-
-
 def _read_under(card: Reading, days: Collection[date]) -> bool:
     """Whether a card's reading was read under one of the school days: assigned on it, or
     due on it by the day's header."""
@@ -2116,11 +2112,16 @@ def _where(
     today's date rules. Once something does, the reading asks which, listing both, unless
     it's text saved before or an answer to its own question showed every one.
 
-    A reading made from a teacher's note that no one row holds from a save before follows
-    ``_where_noted`` instead, where its class and title alone put it on no row, and a row
-    that keeps the note's words under another school day (``noted_elsewhen``) holds another
-    occurrence of the note. ``chosen`` names the rows the family chose as where the reading
-    lands, which that rule's same-day case leaves among the reading's rows."""
+    A reading made from a teacher's note that two or more rows hold from a save before asks
+    which of them it is, whatever their due dates and names and whatever was answered for its
+    name: it is homework saved already, never new work. It lists the rows it could be,
+    without one that keeps its words under other school days alone and is due the note's date.
+
+    One that no row holds follows ``_where_noted`` instead, where its class and title alone
+    put it on no row, and a row that keeps the note's words under other school days alone
+    (``noted_elsewhen``) holds another occurrence of the note. ``chosen`` names the rows the
+    family chose as where the reading lands, which the same-day case leaves among the
+    reading's rows."""
     named = {item.assignment_id for item in candidates}
     elsewhere = [item for item in renamed if item.assignment_id not in named]
     pool = [*candidates, *elsewhere]
@@ -2141,6 +2142,10 @@ def _where(
     if reading.teacher_note is not None:
         elsewhen = frozenset(item.assignment_id for item in pool if noted_elsewhen(item, reading))
         hers = frozenset(item.assignment_id for item in open_hers)
+        if saved_before:
+            could_be = _without_repeats(reading, pool, elsewhen, chosen)
+            hers_open = any(item.assignment_id in hers for item in could_be)
+            return _Where(asks="hers" if hers_open else "which", candidates=tuple(could_be))
         return _where_noted(reading, candidates, pool, decided, hers, elsewhen, chosen)
     if elsewhere:
         if not candidates and len(elsewhere) == 1:
@@ -2210,6 +2215,25 @@ def _where(
     return _Where(asks="report" if reading.reports else "which", candidates=tuple(candidates))
 
 
+def _without_repeats(
+    reading: Reading,
+    rows: list[Assignment],
+    elsewhen: frozenset[str],
+    chosen: Collection[str],
+) -> list[Assignment]:
+    """The rows a reading made from a teacher's note could be, without each one in
+    ``elsewhen`` that is due the reading's date: it holds another occurrence of the note. A
+    row named in ``chosen`` stays, and with no date every row does."""
+    return [
+        item
+        for item in rows
+        if reading.due_date is None
+        or item.assignment_id not in elsewhen
+        or item.due_date != reading.due_date
+        or item.assignment_id in chosen
+    ]
+
+
 def _where_noted(
     reading: Reading,
     candidates: list[Assignment],
@@ -2224,8 +2248,8 @@ def _where_noted(
     every row it could be: those of its name (``candidates``) and any chosen for the name;
     ``hers`` are those of her homework not yet settled.
 
-    A row in ``elsewhen`` keeps the note's words under another school day: it holds another
-    occurrence of the note, and equal words, title and deadline never make it this one. A
+    A row in ``elsewhen`` keeps the note's words under other school days alone: it holds
+    another occurrence of the note, and equal words, title and deadline never make it this one. A
     dated reading is never placed there by a kept answer, and such a row due the reading's
     date is none of its rows, so where no other row is, the reading is new work. A row named
     in ``chosen``, the family's own choice of where the reading lands, stays one of its rows.
@@ -2240,16 +2264,8 @@ def _where_noted(
     never comes here, and the same words first listed on another school day are another
     occurrence, which is asked about. With no row at all it follows today's rules for a
     reading that lands nowhere."""
-    if reading.due_date is not None:
-        repeated = {
-            item.assignment_id
-            for item in pool
-            if item.assignment_id in elsewhen
-            and item.due_date == reading.due_date
-            and item.assignment_id not in chosen
-        }
-        candidates = [item for item in candidates if item.assignment_id not in repeated]
-        pool = [item for item in pool if item.assignment_id not in repeated]
+    candidates = _without_repeats(reading, candidates, elsewhen, chosen)
+    pool = _without_repeats(reading, pool, elsewhen, chosen)
     hers_open = any(item.assignment_id in hers for item in candidates)
     if not pool:
         return _Where(today=True)
@@ -2613,10 +2629,11 @@ def changes_for(
     note's words under the school day the note was first listed under,
     whatever that row's title or due date: there it brings no instruction, and
     the row's due date stands with no claim beside it, unless the family gave
-    the date the reading carries. Otherwise its class and title alone put it
+    the date the reading carries. Where two or more rows keep them under that
+    day it asks which it is. Otherwise its class and title alone put it
     on no row (``_where_noted``): a row of its name is a question unless it is
     due the day the note settles or a kept answer says so, and a row that keeps
-    the note's words under another school day holds another occurrence, which
+    the note's words under other school days alone holds another occurrence, which
     its title, date and words never make this one. Under the name of
     an earlier new reading of the same text it asks whether it is the same
     assignment or new work, however near its date or with none; said to be the
@@ -2702,15 +2719,14 @@ def changes_for(
         return bool(reading.claims or reading.reports) and writes_nothing(item, reading, kind)
 
     def noted_elsewhen(item: Assignment, reading: Reading) -> bool:
-        """Whether a row keeps a teacher's note's words under a school day other than the
-        one the note was first listed under: another occurrence of the same words."""
+        """Whether a row keeps a teacher's note's words under other school days alone, never
+        under the one the note was first listed under: another occurrence of the same words."""
         note = reading.teacher_note
         if note is None:
             return False
         words = " ".join(note.words.split())
-        return any(
-            text == words and day != note.first_day for text, day in saved.noted(item.assignment_id)
-        )
+        days = {day for text, day in saved.noted(item.assignment_id) if text == words}
+        return bool(days) and note.first_day not in days
 
     seen = _Seen(saved)
     anchors: dict[tuple[str, str], int] = {}

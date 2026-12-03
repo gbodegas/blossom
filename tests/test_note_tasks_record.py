@@ -10,9 +10,9 @@ made-up titles. The year is 2026, where November 2nd is a Monday.
 import dataclasses
 import hashlib
 import pathlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
-from typing import Final
+from typing import Final, NamedTuple
 
 import pytest
 
@@ -37,6 +37,7 @@ from blossom.intake import (
     by_hand,
     changes_for,
     conflicting_choices,
+    identity_basis,
     join_effects,
     joins_moved_from,
     keep,
@@ -52,6 +53,7 @@ from blossom.intake import (
 )
 from blossom.reconciliation import SourceChannel
 from blossom.school_instructions import InstructionSeen, SubmittedChoice
+from blossom.stores.intake_decisions import DecisionToKeep
 from blossom.stores.project_state import Assignment, AssignmentKind, ProjectStateStore
 from blossom.teacher_notes import NoteBlock, NoteTask, Standing, read_notes
 from tests.support import fixture_clock, homework_from_a_note, reported, waiting_note
@@ -2427,3 +2429,245 @@ def test_the_same_words_listed_another_day_land_on_the_saved_row_the_family_chos
     assert isinstance(again, Kept)
     assert (kept.added, again.added) == (0, 0)
     assert dues == [nov(4)]
+
+
+# ------------------------------------------------------------------ a note's own day held already
+
+ESSAY_WORDS: Final = "Essay due November 20."
+"""A note that sets its own due date, Friday, November 20, whatever week it is listed under."""
+ESSAY_UNDATED: Final = "Essay. Write about your favorite book."
+"""A note that sets no due date."""
+
+
+class Held(NamedTuple):
+    """One saved assignment that keeps the Essay note's words: the school days it keeps them
+    under, the day they were first read under first, its due date and its title."""
+
+    days: tuple[int, ...]
+    due: date | None = nov(20)
+    title: str = "Essay"
+
+
+PASTED: Final = 16
+"""The school day, in November, of the note pasted in each of these cases."""
+ONE_HOLDER: Final = {
+    "its-own-day": (ESSAY_WORDS, [Held((16,))]),
+    "its-own-day-and-an-earlier-one": (ESSAY_WORDS, [Held((16, 9))]),
+    "remembered": (ESSAY_WORDS, [Held((9, 16))]),
+    "remembered-due-another-day": (ESSAY_WORDS, [Held((9, 16, 23), date(2026, 12, 9))]),
+    "remembered-with-no-due-date": (ESSAY_WORDS, [Held((9, 16), None)]),
+    "remembered-beside-another-week-due-that-day": (ESSAY_WORDS, [Held((9, 16)), Held((9,))]),
+    "remembered-beside-another-week-due-apart": (ESSAY_WORDS, [Held((9, 16)), Held((9,), nov(24))]),
+    "remembered-under-another-title": (ESSAY_WORDS, [Held((9, 16), nov(20), "Book report")]),
+    "remembered-undated": (ESSAY_UNDATED, [Held((9, 16), None), Held((23,), None)]),
+}
+"""Cases where one saved assignment, the first, holds the pasted note's own day."""
+MANY_HOLDERS: Final = {
+    "both-first-read-that-day": (ESSAY_WORDS, [Held((16,)), Held((16,))]),
+    "both-remember-other-days": (ESSAY_WORDS, [Held((16, 9)), Held((9, 16))]),
+    "due-apart": (ESSAY_WORDS, [Held((16, 9)), Held((9, 16), nov(24))]),
+    "first-read-that-day-due-apart": (ESSAY_WORDS, [Held((16,)), Held((16,), nov(24))]),
+    "one-with-no-due-date": (ESSAY_WORDS, [Held((16, 9)), Held((9, 16), None)]),
+    "neither-with-a-due-date": (ESSAY_WORDS, [Held((16, 9), None), Held((9, 16), None)]),
+    "both-due-weeks-away": (
+        ESSAY_WORDS,
+        [Held((16, 9), date(2026, 12, 9)), Held((9, 16), date(2026, 12, 9))],
+    ),
+    "three": (ESSAY_WORDS, [Held((16, 9)), Held((9, 16)), Held((23, 16))]),
+    "one-under-another-title": (
+        ESSAY_WORDS,
+        [Held((16, 9)), Held((9, 16), nov(20), "Book report")],
+    ),
+    "both-under-other-titles": (
+        ESSAY_WORDS,
+        [Held((16, 9), nov(20), "Report"), Held((9, 16), nov(20), "Book report")],
+    ),
+    "beside-another-week-due-apart": (
+        ESSAY_WORDS,
+        [Held((16, 9)), Held((9, 16)), Held((23,), nov(24))],
+    ),
+    "undated": (ESSAY_UNDATED, [Held((16, 9), None), Held((9, 16), None)]),
+}
+"""Cases where every saved assignment is listed and two or more hold the pasted note's day."""
+EARLIER_ANSWERS: Final = ("none", "the-first", "the-last", "different", "her-homework")
+"""What the record keeps for the note's class and title before the paste: nothing; an answer
+that put it on the first saved assignment, or on the last; an answer that it was different
+homework; or nothing, with the first saved assignment made from her own note."""
+
+
+def essay_note(words: str, day: int) -> Reading:
+    """The Essay note listed under this day of November, as a reading."""
+    return note_reading(one_task("English 8", nov(day), words), now=NOW)
+
+
+def held_on_record(store: ProjectStateStore, words: str, rows: Sequence[Held]) -> list[str]:
+    """The saved assignments of a case, each keeping the note's words under its days: ids."""
+    ids = []
+    for place, row in enumerate(rows):
+        name = f"assignment-essay-{place}"
+        store.put_on_record(
+            [
+                Assignment(
+                    assignment_id=name,
+                    course="English 8",
+                    title=row.title,
+                    due_date=row.due,
+                    dependencies=[],
+                    reported_submission_status="not_reported",
+                    assigned_on=None,
+                    kind=AssignmentKind.HOMEWORK,
+                )
+            ],
+            {},
+        )
+        seen = InstructionSeen(words, SourceChannel.LMS, None, nov(row.days[0]))
+        store.settle_school_instructions(
+            name, (seen,), None, authored_by="parent", now=NOW, today=TODAY
+        )
+        for day in row.days[1:]:
+            assert store.remember_instruction_day(name, words, nov(day))
+        ids.append(name)
+    return ids
+
+
+def answered_earlier(
+    store: ProjectStateStore,
+    monkeypatch: pytest.MonkeyPatch,
+    earlier: str,
+    reading: Reading,
+    ids: Sequence[str],
+) -> None:
+    """The record with what ``earlier`` names (``EARLIER_ANSWERS``) kept in it."""
+    if earlier == "her-homework":
+        monkeypatch.setattr(store, "assignments_made_from_notes", lambda: {ids[0]})
+    if earlier in ("none", "her-homework"):
+        return
+    different = earlier == "different"
+    store.record_intake_decision(
+        DecisionToKeep(
+            kind="different" if different else "which",
+            course=reading.course,
+            title=reading.title,
+            due_date=reading.due_date,
+            lands_on="assignment-" + "cd" * 16
+            if different
+            else ids[0 if "first" in earlier else -1],
+            shown=tuple(ids),
+            basis=identity_basis([], (), set()),
+            creation="cd" * 16 if different else None,
+        ),
+        authored_by="parent",
+        channel=SourceChannel.PARENT_ENTRY,
+        now=NOW,
+        today=TODAY,
+    )
+
+
+@pytest.mark.parametrize("earlier", EARLIER_ANSWERS)
+@pytest.mark.parametrize("case", sorted(ONE_HOLDER))
+def test_a_pasted_note_one_assignment_holds_under_its_own_day_is_saved_already(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, case: str, earlier: str
+) -> None:
+    """One saved assignment keeps the note's words under the pasted note's own school day:
+    the note is that assignment, saved already, whatever other days the assignment keeps,
+    whatever its due date and title, whatever stands beside it and whatever was answered
+    before. It asks nothing, and saving it adds and changes no assignment."""
+    words, rows = ONE_HOLDER[case]
+    reading = essay_note(words, PASTED)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        ids = held_on_record(store, words, rows)
+        answered_earlier(store, monkeypatch, earlier, reading, ids)
+        before = store.all_assignments()
+        (change,) = changes_for((reading,), store)
+        made = keep((reading,), store, now=NOW, today=TODAY)
+        after = store.all_assignments()
+    finally:
+        store.close()
+
+    assert (change.assignment_id, change.state, change.identity_asked) == (ids[0], KNOWN, False)
+    assert made == Kept(added=0, updated=0, unchanged=1)
+    assert after == before
+
+
+@pytest.mark.parametrize("earlier", EARLIER_ANSWERS)
+@pytest.mark.parametrize("case", sorted(MANY_HOLDERS))
+def test_a_pasted_note_two_assignments_hold_under_its_own_day_asks_which_and_adds_none(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, case: str, earlier: str
+) -> None:
+    """Two or more saved assignments keep the note's words under the pasted note's own school
+    day: the note asks which homework it is, listing each of them with none chosen, before
+    any due date, name or earlier answer says. Saved with no answer it writes nothing, so the
+    count stays; the answer that it is one of them leaves every assignment as it was; the
+    answer that it is different homework adds one, and the same answer again adds none."""
+    words, rows = MANY_HOLDERS[case]
+    reading = essay_note(words, PASTED)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        ids = held_on_record(store, words, rows)
+        answered_earlier(store, monkeypatch, earlier, reading, ids)
+        before = store.all_assignments()
+        (asked,) = changes_for((reading,), store)
+        unanswered = keep((reading,), store, now=NOW, today=TODAY)
+        after_unanswered = store.all_assignments()
+        named = IdentityAnswer(ids[0], asked.identity_shown, asked.identity_basis)
+        onto = keep((reading,), store, identities={0: named}, now=NOW, today=TODAY)
+        after_naming = store.all_assignments()
+        (again,) = changes_for((reading,), store)
+        apart = IdentityAnswer(None, again.identity_shown, again.identity_basis, "ab" * 16)
+        added = keep((reading,), store, identities={0: apart}, now=NOW, today=TODAY)
+        after_different = store.all_assignments()
+        retried = keep((reading,), store, identities={0: apart}, now=NOW, today=TODAY)
+        last = store.all_assignments()
+    finally:
+        store.close()
+
+    assert asked.identity_asked
+    assert asked.on_record is None
+    assert sorted(asked.identity_shown) == ids
+    assert isinstance(unanswered, list)
+    assert after_unanswered == before
+    assert onto == Kept(added=0, updated=0, unchanged=1)
+    assert after_naming == before
+    assert again.identity_asked
+    assert added == Kept(added=1, updated=0, unchanged=0)
+    assert len(after_different) == len(before) + 1
+    assert retried == Kept(added=0, updated=0, unchanged=1)
+    assert last == after_different
+
+
+def test_a_pasted_note_held_twice_lists_no_other_week_due_its_own_day(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Beside two assignments that hold the pasted note's own day, one that keeps the words
+    under another week only and is due the note's date is another occurrence, and is not
+    listed."""
+    reading = essay_note(ESSAY_WORDS, PASTED)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        ids = held_on_record(store, ESSAY_WORDS, [Held((16, 9)), Held((9, 16)), Held((23,))])
+        (asked,) = changes_for((reading,), store)
+    finally:
+        store.close()
+
+    assert asked.identity_asked
+    assert sorted(asked.identity_shown) == ids[:2]
+
+
+@pytest.mark.parametrize("due", [nov(20), nov(24)], ids=["due-that-day", "due-apart"])
+def test_a_pasted_note_held_under_another_week_alone_follows_its_own_rules(
+    tmp_path: pathlib.Path, due: date
+) -> None:
+    """No assignment holds the pasted note's own day. One that keeps the words under another
+    week and is due the note's date is another occurrence, so the note is new work; one due
+    another day is asked about."""
+    reading = essay_note(ESSAY_WORDS, PASTED)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        held_on_record(store, ESSAY_WORDS, [Held((9,), due)])
+        (change,) = changes_for((reading,), store)
+    finally:
+        store.close()
+
+    assert (change.state == NEW) is (due == nov(20))
+    assert change.identity_asked is (due != nov(20))

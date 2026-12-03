@@ -83,7 +83,6 @@ from blossom.intake import (
     joins,
     note_reading,
     read_cards,
-    says_more,
     the_one,
 )
 from blossom.reconciliation import SourceChannel
@@ -1144,8 +1143,9 @@ def note_tag(task: NoteTask) -> str:
 
 
 def with_joined(reading: Reading, tags: Collection[str], now: datetime) -> Reading:
-    """The reading with what each joined note the family selected adds, by its ``note_tag``;
-    a tag none of its joined notes has is passed over. Its due date is never changed."""
+    """The reading with what each joined note the family selected adds, by its ``note_tag``
+    (``_with_note``); a tag none of its joined notes has is passed over. Its due date is never
+    changed."""
     for task in reading.joined_notes:
         if note_tag(task) in tags:
             reading = _with_note(reading, task, now)
@@ -1153,16 +1153,17 @@ def with_joined(reading: Reading, tags: Collection[str], now: datetime) -> Readi
 
 
 def _with_note(reading: Reading, task: NoteTask, now: datetime) -> Reading:
-    """A card's reading with what a note naming it adds, as a pasted note adds it: the claim of
-    a deadline the note settles, seen in the teacher's note, and the task's words as one more
-    instruction when they say more than the name and the deadline statement. A claim or an
-    instruction the reading has is not added twice."""
+    """A card's reading with what a selected note naming it adds, as the same note read alone
+    brings it: the claim of a deadline the note settles, seen in the teacher's note, and the
+    task's words as one more instruction under its first school day, whatever they say, so the
+    assignment keeps the note and the day it was listed under. A claim or an instruction the
+    reading has is not added twice."""
     claims, instructions = reading.claims, reading.instructions
     if task.deadline is not None:
         noted = claim(SourceChannel.LMS, task.deadline, TEACHER_NOTE, now, PORTAL_CONFIDENCE)
         if noted not in claims:
             claims += (noted,)
-    if says_more(task) and all(seen.text != task.words for seen in instructions):
+    if all(seen.text != task.words for seen in instructions):
         instructions += (InstructionSeen(task.words, SourceChannel.LMS, None, task.first_day),)
     return dataclasses.replace(reading, claims=claims, instructions=instructions)
 

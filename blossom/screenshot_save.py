@@ -66,16 +66,15 @@ from blossom.screenshot_review import (
     defaults,
     destination_kind,
     drawn_from,
-    earlier_occurrences,
     entries,
-    holds_note,
     holds_words,
     instruction_field,
     instruction_index,
     joined_of,
     joined_subject,
     keeps_no_due,
-    note_of,
+    keeps_note_words,
+    notes_landing,
     piece_as_read,
     pieces_from,
     preview,
@@ -1959,14 +1958,13 @@ def _landed(
     record: ProjectStateStore, members: Sequence[Piece], target: str, hooks: SaveHooks
 ) -> None:
     """The one tail of a destination's write, for a new row and a saved one: every teacher's
-    note among the cards has its school day remembered on the row it landed on, then the
-    after-keep step runs. The store writes nothing for the day the kept instruction itself
-    carries or a day it holds already (``remember_instruction_day``), and joins the save's
-    transaction."""
+    note the cards land with (``notes_landing``), a joined one the family selected among them,
+    has its school day remembered on the row it landed on, then the after-keep step runs. The
+    store writes nothing for the day the kept instruction itself carries or a day it holds
+    already (``remember_instruction_day``), and joins the save's transaction."""
     for piece in members:
-        noted = note_of(piece)
-        if noted is not None and noted[1] is not None:
-            record.remember_instruction_day(target, noted[0], noted[1])
+        for words, day in notes_landing(piece):
+            record.remember_instruction_day(target, words, day)
     hooks.after_keep(target)
 
 
@@ -1982,13 +1980,14 @@ def _write(
     """One destination's homework, through ``keep``: a new slot's row made under its id, or the
     existing row updated, with the chosen dates, kind and instructions, and the title the family
     typed for it (``proposed_title``); then, for each class and title of its cards that isn't the
-    row's, the earlier-pick decision, unless one for that name already lands there, the row holds
-    the words and school day of the teacher's note it was read from, the row is one saved under
-    another title that the review asked about (``saved_under_another_title``), or the card's title
-    is the one this save gave the row. Where the family keeps no due date for a teacher's note
-    (``keeps_no_due``), the note lands without the deadline it settles. Every teacher's note
-    among the cards then has its school day remembered on the row it landed on, a new row or
-    a saved one, in the save's transaction (``_landed``)."""
+    row's, the earlier-pick decision, unless one for that name already lands there, the row keeps
+    the words of the teacher's note it was read from (``keeps_note_words``), the row is one saved
+    under another title that the review asked about (``saved_under_another_title``), or the card's
+    title is the one this save gave the row. Where the family keeps no due date for a teacher's
+    note (``keeps_no_due``), the note lands without the deadline it settles. The due date is left
+    with the source the cards and the row give it (``_due_source``). Every teacher's note the
+    cards land with then has its school day remembered on the row it landed on, a new row or a
+    saved one, in the save's transaction (``_landed``)."""
     by_name = state.by_name
     members = sorted((by_name[n] for n in names), key=lambda p: p.name)
     row = state.rows.get(dest[1]) if dest[0] != "new" else None
@@ -2015,6 +2014,7 @@ def _write(
             readings = tuple(landing(record, p.reading, target) for p in rest if p.reading)
             dates = dict.fromkeys(range(len(readings)), (due, assigned))
             _keep(record, target, readings, None, dates, kinds(len(readings)), now, today)
+        _due_source(record, target, members, due, None, None)
         _landed(record, members, target, hooks)
         return target
     target = dest[1]
@@ -2034,18 +2034,21 @@ def _write(
     _keep(record, target, readings, choice, dates, kinds(len(readings)), now, today)
     if due is None and row is not None and row.due is not None:
         _cleared_due(record, target)
+    _due_source(record, target, members, due, row, state.due_origins.get(target))
     new_title = proposed_title(members, row, state.rows)
     if new_title is not None:
         _titled(record, target, new_title)
     _landed(record, members, target, hooks)
-    named = {p.pair: p for p in members if p.reading is not None}
+    named = {
+        p.pair: p
+        for p in members
+        if p.reading is not None and (row is None or not keeps_note_words(p, row))
+    }
     for pair, piece in sorted(named.items()):
         if (
             row is None
             or pair == row.pair
             or piece.title == new_title
-            or holds_note(piece, row)
-            or bool(earlier_occurrences(piece, [row]))
             or saved_under_another_title(piece, row)
         ):
             continue
@@ -2077,6 +2080,41 @@ def _titled(record: ProjectStateStore, target: str, title: str) -> None:
     """The row ``target`` under the title the family typed for it, in the save's transaction."""
     current = next(a for a in record.all_assignments() if a.assignment_id == target)
     record.put_on_record([current.model_copy(update={"title": title})], {})
+
+
+def _due_source(
+    record: ProjectStateStore,
+    target: str,
+    members: Sequence[Piece],
+    due: date | None,
+    row: SavedRow | None,
+    recorded: SourceChannel | None,
+) -> None:
+    """The row ``target`` with the source its due date has, in the save's transaction and
+    whatever the order of its cards: where the save leaves the saved date, the channel the
+    record kept for it (``recorded``), or none; where it writes one, the family's where any
+    card giving that date has it as their entry, else the channel of a card that gives it. The
+    claims kept under it stay as they are. Where every card has that one source the row has it
+    already, and nothing is read or written."""
+    if due is None:
+        return
+    given = [(p.due, p.reading.origin_of("due_date")) for p in members if p.reading]
+    family = SourceChannel.PARENT_ENTRY
+    source = recorded
+    if row is None or row.due != due:
+        giving = [channel for day, channel in given if day == due]
+        if not giving:
+            return
+        source = family if family in giving else min(giving)
+    if all(channel == source for _, channel in given):
+        return
+    current = next(a for a in record.all_assignments() if a.assignment_id == target)
+    if current.due_date != due or current.origins.get("due_date") == source:
+        return
+    origins = {name: channel for name, channel in current.origins.items() if name != "due_date"}
+    if source is not None:
+        origins["due_date"] = source
+    record.put_on_record([current.model_copy(update={"origins": origins})], {})
 
 
 def _cleared_due(record: ProjectStateStore, target: str) -> None:
