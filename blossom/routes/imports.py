@@ -2444,10 +2444,11 @@ def as_kept(tables: DraftForSave, post: ReviewPost) -> DraftForSave:
     """The tables with a press's answers held as keeping them would hold them, worked out in
     memory and never stored: an answer for pieces another save accepted is left out, each other
     answer replaces the one held, and each answer the page asked for and the press left blank is
-    taken back. On a page other than Review changes, an answer that changes one the draft holds is
-    left out too: that page gives it back as posted, "Not saved yet." beside it. A split answer is
-    never held: day cards are drawn only from a stored split, and its question keeps the answer."""
-    answers = dict(tables.answers)
+    taken back, as is a due date that doesn't stand under the press (``ReviewPost.taken_back``).
+    On a page other than Review changes, an answer that changes one the draft holds is left out
+    too: that page gives it back as posted, "Not saved yet." beside it. A split answer is never
+    held: day cards are drawn only from a stored split, and its question keeps the answer."""
+    answers = {key: kept for key, kept in tables.answers.items() if key not in post.taken_back}
     posted = {
         (answer.kind, answer.subject): (answer.value, answer.digest)
         for answer in post.answers
@@ -3532,13 +3533,24 @@ async def due_answers_settled(
     stored: ReviewState,
     saved: Corrections,
 ) -> ReviewPost:
-    """The post with each due-date answer, held by the review or sent by the press, that doesn't
-    stand for exactly the dates its question offers under this press taken back: left out of the
-    post and, where the review holds it, deleted from it (``ReviewPost.taken_back``). So an
-    answer the dates moved under, or whose question went, is asked again for good, and dates
-    that return later bring none back. The review is worked out with the press's typing and its
-    answers held as Review changes holds them. A press refused whole keeps nothing of itself, so
-    it takes back only what stood until its own typed dates.
+    """The post with each due-date answer that doesn't stand, held by the review or sent by the
+    press, taken back: left out of the post and, where the review holds it, deleted from it
+    (``ReviewPost.taken_back``). An answer the press sends stands for exactly the dates its
+    question offers under this press. One the review holds stands for those same dates, and only
+    where the press sends an answer to its question chosen among them: a page that shows a held
+    answer sends it, or the one chosen in its place, so a page that sent none didn't show it. A
+    found row and an offer send no due date, and leave a held one that its dates still stand for.
+    So an answer the dates moved under, whose question went, or that a page didn't show is asked
+    again for good, and dates that return later bring none back. The review is worked out with the
+    press's typing and its answers held as Review changes holds them.
+
+    Where the press's own answer stands, an older one held for the same saved assignment, or for
+    the same new one and cards, is deleted alone: the press shows, keeps and saves its answer as if
+    no older one had been held, and its page doesn't say that the dates changed.
+
+    A press refused whole keeps nothing of itself, so it deletes only what stood until its own
+    typed dates. A held answer it didn't send is left out of the page it returns (``as_kept``) and
+    stays held until the next press judges it.
 
     One clearing is counted, in the same write, for each question whose answer the review held,
     or whose answer came from a page that knew of every clearing before it, so the same answer
@@ -3595,11 +3607,14 @@ async def due_answers_settled(
         return post
 
     def stands(key: tuple[str, str], digest: str) -> bool:
-        return review.due_offered.get(key) == digest or bool(
-            review.saved.keys() & answer_names(*key)
-        )
+        return review.due_offered.get(key) == digest
 
+    unshown = {
+        key for key, digest in stored.due_kept.items() if post.ticked and sent.get(key) != digest
+    }
     gone = {key for key, digest in kept.items() if not stands(key, digest)}
+    if not post.refused:
+        gone |= unshown
     unsent = {key for key, digest in sent.items() if not stands(key, digest)}
     standing = {clearing_key(subject) for _, subject in sent.keys() - unsent}
     counted = {
@@ -3620,8 +3635,9 @@ async def due_answers_settled(
             )
         except (ReviewChanged, DraftClosed, DraftExpired, DraftNotFound):
             return post
-    moved = unsent | {key for key in gone if names_a_set(kept[key])}
-    return without_due_answers(post, gone | unsent, moved, gone)
+    lost = unsent | {key for key in gone | unshown if clearing_key(key[1]) not in standing}
+    moved = unsent | {key for key in lost & gone if names_a_set(kept[key])}
+    return without_due_answers(post, lost, moved, gone)
 
 
 def without_due_answers(

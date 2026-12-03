@@ -124,12 +124,14 @@ class ReviewPost:
     the press left blank, by kind and subject: a box left unticked takes back the answer it
     held."""
     taken_back: frozenset[tuple[str, str]] = frozenset()
-    """The due-date answers this press held or sent that don't stand for the dates offered under
-    it, by kind and subject: taken back before the press is handled, so none of them is in
-    ``answers`` and the review holds none of them."""
+    """The due-date answers this press held or sent that don't stand under it, by kind and subject:
+    taken back before the press is handled, so none of them is in ``answers`` or on its page. The
+    review holds none of them either, apart from one a press refused whole didn't send, which the
+    next press judges. One replaced by the press's own answer isn't here."""
     dates_moved: frozenset[tuple[str, str]] = frozenset()
-    """Those of them kept with the dates they were chosen among, which differ from those offered.
-    One kept with no record of its dates is asked again without saying that they changed."""
+    """Those of them kept with the dates they were chosen among, which have changed since, also
+    where the same ones are offered again. One kept with no record of its dates is asked again
+    without saying that they changed."""
     ticked: bool = True
     """Whether the press posted the page's ticks; an offer or a found row posts none."""
     too_long: tuple[tuple[str, str], ...] = ()
