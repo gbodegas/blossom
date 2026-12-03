@@ -54,7 +54,10 @@ KINDS: Final = ("HOMEWORK", "TASK")
 Destination = Mapping[str, Any]
 """A stored destination: ``{"existing": id}``, ``{"linked": id}``, ``{"found": id, "offer":
 basis}`` or ``{"new": slot}``. On a teacher's note card that lists saved assignments it also
-names them, ``"beside": [ids]`` (``beside_listed``)."""
+names them, ``"beside": [ids]``, and those of them that hold the note under the card's own
+school day, ``"held": [ids]`` (``beside_listed``)."""
+LIST_KEYS: Final = frozenset({"beside", "held"})
+"""The keys of a destination that tell what its card listed, apart from where it goes."""
 
 
 # ------------------------------------------------------------------ what the rules read
@@ -543,30 +546,52 @@ def listed_for_note(piece: Piece, rows: Mapping[str, SavedRow]) -> list[str] | N
     return sorted(row.assignment_id for row in listed(piece, rows.values()))
 
 
+def holding_for_note(piece: Piece, rows: Mapping[str, SavedRow]) -> list[str]:
+    """The saved assignments listed for a teacher's note card that hold the note's words under
+    the card's own school day (``holds_note``), for the card as it stands or as it was read,
+    by id in order: each is this occurrence of the note, where any other listed for the note
+    is an earlier one."""
+    read = piece_as_read(piece)
+    return sorted(
+        row.assignment_id
+        for row in listed(piece, rows.values())
+        if holds_note(piece, row) or (read is not None and holds_note(read, row))
+    )
+
+
 def beside_listed(piece: Piece, value: Destination, rows: Mapping[str, SavedRow]) -> dict[str, Any]:
     """A destination as the piece's card offers it, the one place such a value is made: for a
-    teacher's note card it names the saved assignments listed for the card (``beside``), so
-    the choice stands only beside that list (``stands_beside``); with nothing listed it names
-    none. A piece read from the school's own cards keeps the value as it is."""
+    teacher's note card it names the saved assignments listed for the card (``beside``) and,
+    where there are any, those of them that hold the note under the card's own school day
+    (``held``, ``holding_for_note``), so the choice stands only beside that list with each
+    assignment standing as it does (``stands_beside``); with nothing listed it names none. A
+    piece read from the school's own cards keeps the value as it is."""
     names = listed_for_note(piece, rows)
     if names is None:
         return dict(value)
-    out = {key: held for key, held in value.items() if key != "beside"}
+    out = {key: kept for key, kept in value.items() if key not in LIST_KEYS}
     if names:
         out["beside"] = names
+    holding = holding_for_note(piece, rows)
+    if holding:
+        out["held"] = holding
     return out
 
 
 def stands_beside(piece: Piece, value: Destination, rows: Mapping[str, SavedRow]) -> bool:
     """Whether a destination names exactly the saved assignments listed for the piece's card
-    as it is (``beside_listed``): a choice made beside another list, or kept with none where
-    the card lists any, does not stand and is asked again. Anything that is no list is
-    unequal. Always true for a piece read from the school's own cards."""
-    names = listed_for_note(piece, rows)
-    if names is None:
+    as it is, and exactly those of them that hold the note under the card's own school day
+    (``beside_listed``): a choice made beside another list, kept with none where the card
+    lists any, or made while a listed assignment was an earlier occurrence that holds this
+    one since, does not stand and is asked again. Anything that is no list is unequal. Always
+    true for a piece read from the school's own cards."""
+    if listed_for_note(piece, rows) is None:
         return True
-    given = value.get("beside", [])
-    return isinstance(given, list) and given == names
+    as_it_is = beside_listed(piece, {}, rows)
+    given = {key: value.get(key, []) for key in LIST_KEYS}
+    return all(
+        isinstance(names, list) and names == as_it_is.get(key, []) for key, names in given.items()
+    )
 
 
 def slots_shown(
@@ -623,7 +648,7 @@ def entries(
             continue
         target = str(value["found"])
         if target not in shown and target in rows:
-            found = {key: held for key, held in value.items() if key != "beside"}
+            found = {key: kept for key, kept in value.items() if key not in LIST_KEYS}
             out.append(ListEntry("found_for_another", offered(found), target))
             shown.add(target)
     out.append(ListEntry("find", ""))
@@ -853,6 +878,18 @@ class DateQuestion:
 
 NO_DUE: Final = "none"
 """The stored answer of a due-date question that keeps the saved assignment with no due date."""
+
+
+DUE_OR_NONE: Final = "due_or_none"
+"""How a due-date question that offers keeping no due date is named while it is open
+(``open_name``): its answer decides whether saving writes anything, so a page shows the
+answer before a Save applies it."""
+
+
+def open_name(question: DateQuestion) -> str:
+    """How a date question is named among a destination's open questions: by its kind, or
+    ``DUE_OR_NONE`` where it offers keeping no due date."""
+    return DUE_OR_NONE if question.no_date else question.kind
 
 
 def date_values(question: DateQuestion) -> tuple[str, ...]:
@@ -1454,7 +1491,7 @@ def offers(
     def place(value: Destination | None) -> dict[str, Any] | None:
         if value is None:
             return None
-        return {key: held for key, held in value.items() if key != "beside"}
+        return {key: kept for key, kept in value.items() if key not in LIST_KEYS}
 
     def as_offer(changed: Mapping[str, Destination]) -> Offer:
         names = sorted(
@@ -1587,7 +1624,7 @@ def preview(
         kind_asked = kind_question(dest, members, row, kinds)
         kind_change = row is not None and written_kind is not None and written_kind != row.kind
         revision, choice = instructions(dest, members)
-        open_questions = tuple(q.kind for q in asked if not date_answered(q, answers))
+        open_questions = tuple(open_name(q) for q in asked if not date_answered(q, answers))
         if kind_asked is not None and answers.get(("kind", kind_asked.subject)) not in KINDS:
             open_questions += ("kind",)
         if titles_asked(members, row, rows, twice):

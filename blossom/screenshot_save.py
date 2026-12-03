@@ -64,7 +64,6 @@ from blossom.screenshot_review import (
     defaults,
     destination_kind,
     drawn_from,
-    earlier_occurrence,
     earlier_occurrences,
     entries,
     holds_note,
@@ -1997,7 +1996,7 @@ def _write(
         noted = note_of(piece)
         if noted is None or noted[1] is None or row is None:
             continue
-        if earlier_occurrence(piece, row):
+        if earlier_occurrences(piece, [row]):
             record.remember_instruction_day(target, noted[0], noted[1])
     new_title = proposed_title(members, row, state.rows)
     if new_title is not None:

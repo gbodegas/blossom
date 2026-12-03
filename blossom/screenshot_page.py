@@ -26,6 +26,7 @@ from blossom.intake import spoken_day
 from blossom.reconciliation import SourceChannel
 from blossom.school_instructions import to_wire
 from blossom.screenshot_review import (
+    DUE_OR_NONE,
     JOINED,
     KINDS,
     NO_DUE,
@@ -299,6 +300,7 @@ sentences once the note that carries it knows how many rows each list can name."
 
 OPEN_NAMES: Final = {
     "due": "the due date",
+    DUE_OR_NONE: "the due date",
     "assigned": "the assigned date",
     "kind": "homework or task",
     "instructions": "which instructions apply",
@@ -1359,7 +1361,9 @@ name, so the page a press returns shows it open too."""
 ONE_PRESS_QUESTIONS: Final = frozenset({"due", "assigned", "kind", "instructions"})
 """The open questions a group's tick is offered beside where it is ready whichever is answered:
 each answer's effect is in the digests its page signs, so the answer and the tick save in one
-press."""
+press. A due-date question that offers keeping no due date (``DUE_OR_NONE``) is not among
+them: its group is not ready while it is open, and an answer sent with a Save press is held
+as a destination chosen on one is, until Review changes shows what saving does."""
 
 
 def _unresolved_ticks(
@@ -1960,7 +1964,10 @@ def _card_head(
 ) -> CardHead:
     """What saving adds there, as her week's card: under the saved assignment's class and
     title, or the lead card's for a new one, its due date, the school's words saving adds,
-    then the assigned date, what saving does and the kind it writes or keeps."""
+    then the assigned date, what saving does and the kind it writes or keeps. While a due-date
+    question that offers keeping no due date is open (``DUE_OR_NONE``) it says nothing of
+    what saving does: that depends on the answer, which a page shows before a Save applies
+    it."""
     row = state.rows.get(entry.stands_for) if entry.stands_for else None
     members = sorted((state.by_name[n] for n in entry.pieces), key=lambda p: p.name)
     lead = members[0]
@@ -1976,7 +1983,9 @@ def _card_head(
         lead_in = "From the school:" if row is None else "Adds"
         words = tuple((lead_in, text) for text in entry.adds)
     kind = _kind_line(entry, row, lead)
-    quiet = [_assigned_line(entry, row, members), effect if kind is None else f"{effect} {kind}"]
+    quiet = [_assigned_line(entry, row, members)]
+    if DUE_OR_NONE not in entry.open_questions:
+        quiet.append(effect if kind is None else f"{effect} {kind}")
     if not entry.nothing_new and not entry.adds:
         quiet.insert(0, SAID["no_new_words"])
     quiet += note_lines(members)

@@ -746,7 +746,11 @@ def test_a_note_lists_offers_and_preselects_the_row_holding_its_words_and_school
     piece = note_piece("again", shot(note("Humanities 8", title=PROJECT)))
     saved = poster(piece, date(2026, 11, 16))
     rows = {saved.assignment_id: saved}
-    held = {"existing": saved.assignment_id, "beside": [saved.assignment_id]}
+    held = {
+        "existing": saved.assignment_id,
+        "beside": [saved.assignment_id],
+        "held": [saved.assignment_id],
+    }
 
     assert review.listed(piece, [saved]) == [saved]
     assert review.offerable(piece, held, rows, [])
@@ -918,8 +922,49 @@ def test_a_note_read_again_under_its_own_school_day_is_still_preselected_already
     assert review.holds_note(piece, saved)
     assert review.listed(piece, [saved]) == [saved]
     assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {
-        piece.name: {"existing": saved.assignment_id, "beside": [saved.assignment_id]}
+        piece.name: {
+            "existing": saved.assignment_id,
+            "beside": [saved.assignment_id],
+            "held": [saved.assignment_id],
+        }
     }
+
+
+def test_a_note_s_destinations_tell_which_listed_assignments_hold_its_own_school_day() -> None:
+    """Beside the saved assignments listed for its card, a note's destination names those of
+    them that hold the note's words under the card's own school day (``held``), and only where
+    there are any. A choice stands only where both lists are as the card has them: one made
+    while a listed assignment was an earlier occurrence is refused once that assignment holds
+    the note under the card's day, with the listed ids unchanged, and a value that is no list
+    is unequal and never an error."""
+    piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
+    earlier = poster(piece, date(2026, 11, 16))
+    holding = dataclasses.replace(
+        earlier, noted=frozenset({(PROJECT, date(2026, 11, 16)), (PROJECT, date(2026, 11, 23))})
+    )
+    key = earlier.assignment_id
+    before, after = {key: earlier}, {key: holding}
+
+    assert review.holds_note(piece, holding)
+    assert review.beside_listed(piece, {"new": 1}, before) == {"new": 1, "beside": [key]}
+    assert review.beside_listed(piece, {"new": 1}, after) == {
+        "new": 1,
+        "beside": [key],
+        "held": [key],
+    }
+    assert review.beside_listed(piece, {"existing": key, "held": ["other"]}, before) == {
+        "existing": key,
+        "beside": [key],
+    }
+    for value in ({"new": 1}, {"existing": key}):
+        chosen_before = {**value, "beside": [key]}
+        chosen_after = {**value, "beside": [key], "held": [key]}
+        assert review.offerable(piece, chosen_before, before, [])
+        assert not review.offerable(piece, chosen_before, after, [])
+        assert review.offerable(piece, chosen_after, after, [])
+        assert not review.offerable(piece, chosen_after, before, [])
+        assert not review.offerable(piece, {**chosen_before, "held": key}, after, [])
+        assert not review.offerable(piece, {**chosen_before, "held": []}, after, [])
 
 
 def test_an_earlier_occurrence_of_another_class_is_not_listed() -> None:
