@@ -1104,11 +1104,6 @@ def chosen_among(digest: str, question: DateQuestion, cleared: Mapping[str, str]
     return digest == set_offered(question, cleared)
 
 
-def names_a_set(digest: str) -> bool:
-    """Whether a due-date answer's digest is of the answers it was chosen among."""
-    return digest.startswith(AMONG)
-
-
 def shared_due(kind: str, subject: str) -> bool:
     """Whether an answer is the due date of a destination of two or more cards."""
     return kind == "due" and len(answer_names(kind, subject)) > 1

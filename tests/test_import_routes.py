@@ -50214,11 +50214,11 @@ def test_a_due_date_a_load_did_not_show_as_chosen_is_asked_again_when_its_dates_
     refused: bool,
     press: str,
 ) -> None:
-    """A due date kept among dates of which one was only posted, then a plain load that asks no
-    due date or asks about one card alone, then that date typed again on the open card: the
-    question offers the first dates with none chosen, also after a press refused whole for an
-    empty title. A Save as the page stands writes no due date, and saves the Science card where
-    Review changes showed the typing; the date chosen then saves once."""
+    """A due date kept among dates of which one was only posted, then a plain load that asks no due
+    date or asks about one card alone, then that date typed again on the open card: the question
+    offers the first dates with none chosen and says only that it is still to answer, also after a
+    press refused whole for an empty title. A Save as the page stands writes no due date, and saves
+    the Science card where Review changes showed the typing; the date chosen then saves once."""
     with here(open_settings(tmp_path)) as browser:
         group, page = kept_for_a_date_only_posted(browser, monkeypatch, shape, words)
         draft_id, typed = group.draft_id, {group.box: group.as_it_was}
@@ -50241,7 +50241,7 @@ def test_a_due_date_a_load_did_not_show_as_chosen_is_asked_again_when_its_dates_
         if press == "later":
             assert chosen_due(page) == offered_with(group.offered, None)
         else:
-            holds_the_question_unanswered(page, group.offered)
+            asks_without_changed_dates(page, group.offered)
         assert none_chosen(loaded(browser, draft_id))
         sent = page_post(page, "save", tick=units_on(page))
         page = followed(browser, send(browser, draft_id, sent))
@@ -50415,6 +50415,227 @@ def test_two_cards_due_date_stands_beside_one_kept_for_them_and_a_third(
         homework = english_homework(browser)
 
     assert essay_page_shows(homework, NOTE_DUE), text
+
+
+def grammar_listed_too(browser: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Grammar Practice saved and linked to notes titled "Essay" in a review of its own, so each
+    note card sent to the Essay or to new work asks where it goes again."""
+    state_of(browser).project_state.upsert_assignments([GRAMMAR_PRACTICE])
+    grammar_linked_to_essay(browser, monkeypatch)
+
+
+def homework_chosen(page: str) -> dict[str, dict[str, object]]:
+    """Where each card on the page goes, by its field, without the homework it was chosen
+    beside."""
+    return {
+        field: {name: part for name, part in json.loads(value).items() if name != "beside"}
+        for field, value, chosen, _ in destinations_drawn(page)
+        if chosen
+    }
+
+
+def same_homework_again(page: str, before: Mapping[str, dict[str, object]]) -> dict[str, str]:
+    """The choice that sends each card asked about again where ``before`` sent it."""
+    open_now = before.keys() - homework_chosen(page).keys()
+    return {
+        field: value
+        for field, value, _, _ in destinations_drawn(page)
+        if field in open_now
+        and {name: part for name, part in json.loads(value).items() if name != "beside"}
+        == before[field]
+    }
+
+
+def essays_saved(browser: TestClient) -> list[tuple[str, date | None, str, str]]:
+    """Each saved Essay as ``english_homework`` reads it."""
+    return [row for row in english_homework(browser) if row[0] == "Essay"]
+
+
+def asks_without_changed_dates(page: str, offered: Iterable[date]) -> None:
+    """The page asks the due date between these dates with none chosen, says that it is still to
+    answer, and doesn't say that the available dates changed."""
+    text = import_review_cases.page_text(page)
+    assert chosen_due(page) == offered_with(offered, None), text
+    assert DUE_DATE_OPEN in text, text
+    assert DATES_CHANGED not in text, text
+
+
+@pytest.mark.parametrize("press", ["review", "keep", "later", "save"])
+@pytest.mark.parametrize("shape", ["one-card", "two-saved", "two-new"])
+def test_the_same_homework_chosen_again_asks_its_due_date_without_saying_the_dates_changed(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, shape: str, press: str
+) -> None:
+    """A due date kept for notes sent to the saved Essay or to one new Essay, then Grammar
+    Practice listed on them too, so a load asks where they go and no due date. The same homework
+    chosen again asks the due date between the same dates, with none chosen, and says only that it
+    is still to answer. Nothing is written for the Essay until it is chosen, shown and saved."""
+    with here(open_settings(tmp_path)) as browser:
+        if shape == "one-card":
+            group = saved_date_asked_beside_a_ready_card(browser, monkeypatch, 1)
+        else:
+            group = asked_beside_a_ready_card(browser, monkeypatch, shape)
+        draft_id = group.draft_id
+        before = homework_chosen(due_answer_held(browser, group, group.answer))
+        grammar_listed_too(browser, monkeypatch)
+        page = loaded(browser, draft_id)
+        assert HOMEWORK_CHANGED in import_review_cases.page_text(page)
+        assert chosen_due(page) == []
+        assert due_values_held(browser, draft_id) == [group.answer.isoformat()]
+        again = same_homework_again(page, before)
+        assert len(again) == (1 if shape == "one-card" else 2), destinations_drawn(page)
+        record = essays_saved(browser)
+        sent = page_post(page, press, choose=again, tick=units_on(page))
+        page = page_after(browser, draft_id, send(browser, draft_id, sent))
+        if press == "save" and shape != "one-card":
+            # The page that Save returns asks no due date about two cards; Review changes does.
+            text = import_review_cases.page_text(page)
+            assert chosen_due(page) == [], text
+            assert DATES_CHANGED not in text, text
+            page = send(browser, draft_id, page_post(page, "review", tick=units_on(page))).text
+        asks_without_changed_dates(page, group.offered)
+        assert due_values_held(browser, draft_id) == []
+        assert list(clearings_counted(browser).values()) == ["1"]
+        sent = page_post(page, "save", tick=units_on(page))
+        page = followed(browser, send(browser, draft_id, sent))
+        assert none_chosen(page), import_review_cases.page_text(page)
+        assert essays_saved(browser) == record
+        saved_once(browser, draft_id, due_answered(browser, draft_id, page, group.other))
+        assert essay_page_shows(essays_saved(browser), group.other)
+        assert science_shown(browser) == LAB_SAVED
+
+
+@pytest.mark.parametrize("alone", [NOV_27, NOV_25, None], ids=["saved-date", "card-date", "open"])
+@pytest.mark.parametrize("typed_again", [False, True], ids=["dates-as-read", "note-date-typed"])
+def test_a_press_refused_whole_shows_no_kept_due_date_it_did_not_send(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typed_again: bool,
+    alone: date | None,
+) -> None:
+    """November 25 kept for a school-list card and a note sent to the saved Essay, due November
+    27; then the note asks where it goes again, and a load asks about the list card alone. That
+    question answered or not, the note sent back to the Essay and the Science card's title
+    emptied in one press, which is refused whole: its page asks about both cards with none
+    chosen. So does the page after the title is put right, and a Save leaves the Essay due
+    November 27. The date chosen then saves once."""
+    with here(open_settings(tmp_path)) as browser:
+        first_week_saved(browser, monkeypatch, DATED_ESSAY, NOV_27.isoformat())
+        listed = homework_card(title="Essay", instruction=None, footer="Due (11/25/2026)")
+        shots = [
+            (BLUE, note_under(THREE_WEEKS[1], DATED_ESSAY)),
+            (GREEN, homework_answer(cards=[listed, lab_card()])),
+        ]
+        draft_id, page = read_review(browser, monkeypatch, *shots)
+        page = answered(browser, draft_id, page)
+        note = card_due(browser, draft_id, page, NOTE_DUE)
+        lab = next(
+            f
+            for f, _ in due_boxes(page)
+            if f not in {note, card_due(browser, draft_id, page, NOV_25)}
+        )
+        title = title_box_beside(page, lab)
+        # A date Blossom can't read leaves a card open on a load.
+        typed = {note: date(2026, 11, 23).isoformat()} if typed_again else {}
+        unread = dict.fromkeys([lab, *typed], "soon")
+        page = opened_and_kept_for_later(browser, draft_id, page, unread)
+        page = typed_and_sent(browser, draft_id, page, typed, "existing")
+        offered = [NOV_27, date(2026, 11, 23) if typed_again else NOTE_DUE, NOV_25]
+        assert chosen_due(page) == offered_with(offered, None)
+        before = homework_chosen(page)
+        field, _ = due_asked(page)
+        sent = page_post(page, "keep", choose={field: NOV_25.isoformat()}, tick=units_on(page))
+        send(browser, draft_id, sent)
+        grammar_listed_too(browser, monkeypatch)
+        page = loaded(browser, draft_id)
+        one, choices = due_asked(page)
+        assert one != field
+        assert choices == offered_with([NOV_27, NOV_25], None)
+        choose = same_homework_again(page, before)
+        assert len(choose) == 1
+        if alone is not None:
+            choose[one] = alone.isoformat()
+        sent = page_post(page, "review", choose=choose, typed={**typed, title: ""})
+        answer = send(browser, draft_id, sent)
+        assert answer.status_code == 422, answer.text
+        assert due_asked(answer.text) == (field, offered_with(offered, None))
+        assert DATES_CHANGED not in import_review_cases.page_text(answer.text)
+        assert due_values_held(browser, draft_id) == [NOV_25.isoformat()]
+        assert clearings_counted(browser) == {}
+        right = {**typed, title: "Lab write-up", lab: "2026-10-08"}
+        sent = page_post(answer.text, "review", typed=right, tick=units_on(answer.text))
+        page = send(browser, draft_id, sent).text
+        asks_without_changed_dates(page, offered)
+        assert due_values_held(browser, draft_id) == []
+        record = essays_saved(browser)
+        sent = page_post(page, "save", tick=units_on(page))
+        page = followed(browser, send(browser, draft_id, sent))
+        assert none_chosen(page), import_review_cases.page_text(page)
+        assert essays_saved(browser) == record
+        assert essay_page_shows(record, NOV_27)
+        assert science_shown(browser) == LAB_SAVED
+        saved_once(browser, draft_id, due_answered(browser, draft_id, page, NOV_25))
+        assert essay_page_shows(essays_saved(browser), NOV_25)
+
+
+def card_due(browser: TestClient, draft_id: str, page: str, day: date) -> str:
+    """The due-date box of the one card read with this due date."""
+    names = [
+        n for n, piece in review_on_record(browser, draft_id).by_name.items() if piece.due == day
+    ]
+    [field] = [field for field, _ in due_boxes(page) if any(name in field for name in names)]
+    return field
+
+
+@pytest.mark.parametrize("answer", [NOV_25, NOTE_DUE], ids=["its-own-date", "the-other-date"])
+@pytest.mark.parametrize("why", ["title-posted", "class-posted", "homework-listed"])
+def test_a_ready_card_saves_at_once_beside_a_due_date_kept_for_it_and_another(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, why: str, answer: date
+) -> None:
+    """A due date kept for a school-list card due November 25 and another card, due November 20,
+    that go to one new Essay. The other card's title or class was corrected and only posted, or
+    Grammar Practice is listed on it since, so a load leaves the first card alone, ready, with no
+    due date asked. Its Save writes the Essay due November 25 in one press, and nothing for the
+    other card."""
+    listed = homework_card(title="Essay", footer="Due (11/25/2026)")
+    misread = {"title-posted": {"title": "Essays"}, "class-posted": {"course": "History 8"}}
+    if why == "homework-listed":
+        other = note_under(THREE_WEEKS[1], DATED_ESSAY)
+    else:
+        card = homework_card(title="Essay", footer="Due (11/20/2026)")
+        other = homework_answer(cards=[{**card, **misread[why]}])
+    with here(open_settings(tmp_path)) as browser:
+        shots = [(BLUE, other), (GREEN, homework_answer(cards=[listed]))]
+        draft_id, page = read_review(browser, monkeypatch, *shots)
+        page = answered(browser, draft_id, page)
+        if why != "homework-listed":
+            box = title_box_beside(page, card_due(browser, draft_id, page, NOTE_DUE))
+            typed = {box: "Essay"}
+            if why == "class-posted":
+                typed = {box.replace('"title"', '"course"'): "English 8"}
+            page = dates_typed(browser, draft_id, page, typed)
+        if not due_asked(page)[0]:
+            page = essay_cards_sent(browser, draft_id, page, "new")
+        field, choices = due_asked(page)
+        assert choices == offered_with([NOTE_DUE, NOV_25], None)
+        sent = page_post(page, "keep", choose={field: answer.isoformat()}, tick=units_on(page))
+        send(browser, draft_id, sent)
+        if why == "homework-listed":
+            grammar_listed_too(browser, monkeypatch)
+        page = loaded(browser, draft_id)
+        assert chosen_due(page) == []
+        assert actions_of(page) == ["save"], import_review_cases.page_text(page)
+        assert due_values_held(browser, draft_id) == [answer.isoformat()]
+        assert essays_saved(browser) == []
+        sent = page_post(page, "save", tick=units_on(page))
+        done = followed(browser, send(browser, draft_id, sent))
+        text = import_review_cases.page_text(done)
+        assert len(essays_saved(browser)) == 1, text
+        assert essay_page_shows(essays_saved(browser), NOV_25), text
+        assert says(done, imports.counted(1, 0, 0, 1)), text
+        assert due_values_held(browser, draft_id) == []
+        written = homework_tables(browser)
+        send(browser, draft_id, sent)
+        assert homework_tables(browser) == written
 
 
 @pytest.mark.parametrize("held", ["keep", "review"])

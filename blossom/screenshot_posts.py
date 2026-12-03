@@ -125,14 +125,11 @@ class ReviewPost:
     held. A joined note's tick the press's own typed class takes back is among them
     (``typing_asks_again``)."""
     taken_back: frozenset[tuple[str, str]] = frozenset()
-    """The due-date answers this press held or sent that don't stand under it, by kind and subject:
-    taken back before the press is handled, so none of them is in ``answers`` or on its page. The
-    review holds none of them either, apart from one a press refused whole didn't send, which the
-    next press judges. One replaced by the press's own answer isn't here."""
+    """The due-date answers the review held or this press sent that don't stand under it, by kind
+    and subject: its page shows none of them."""
     dates_moved: frozenset[tuple[str, str]] = frozenset()
-    """Those of them kept with the dates they were chosen among, which have changed since, also
-    where the same ones are offered again. One kept with no record of its dates is asked again
-    without saying that they changed."""
+    """Those of them this press sent: a page that asks one again says that the available dates
+    changed, and a Save holds its cards."""
     ticked: bool = True
     """Whether the press posted the page's ticks; an offer or a found row posts none."""
     too_long: tuple[tuple[str, str], ...] = ()
