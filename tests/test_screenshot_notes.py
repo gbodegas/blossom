@@ -769,6 +769,43 @@ def test_next_week_s_identical_note_lists_that_row_and_starts_on_no_choice() -> 
     assert review.earlier_occurrence(piece, saved)
 
 
+def test_a_new_slot_s_digest_holds_the_earlier_occurrences_it_was_chosen_beside() -> None:
+    """A destination's digest with no earlier occurrence listed is its corrections' alone, as
+    it is for every piece that lists none. A new slot stands beside each saved assignment the
+    piece lists as an earlier occurrence, in any order, so one chosen beside fewer, or none,
+    does not match and is told from corrections that changed; a saved assignment chosen stands
+    beside none."""
+    piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
+    same_day = note_piece("again", shot(note("Humanities 8", title=PROJECT)))
+    first = poster(piece, date(2026, 11, 16))
+    second = dataclasses.replace(
+        first,
+        assignment_id="assignment-poster-again",
+        noted=frozenset({(PROJECT, date(2026, 11, 9))}),
+    )
+    rows = {row.assignment_id: row for row in (first, second)}
+    typed = {piece.key: {"title": "Poster"}}
+    alone = screenshot_save.correction_digest(typed[piece.key])
+    new, same = '{"new":1}', review.value_json({"existing": first.assignment_id})
+    both = screenshot_save.listed_beside(piece, new, rows)
+    beside_both = screenshot_save.piece_digest(piece, typed, both)
+    beside_one = screenshot_save.piece_digest(piece, typed, [first.assignment_id])
+
+    assert screenshot_save.piece_digest(piece, typed) == alone
+    assert screenshot_save.piece_digest(piece, typed, ()) == alone
+    assert sorted(both) == sorted(rows)
+    assert screenshot_save.listed_beside(piece, same, rows) == ()
+    assert screenshot_save.listed_beside(piece, "not a destination", rows) == ()
+    assert screenshot_save.listed_beside(same_day, new, {first.assignment_id: first}) == ()
+    assert len({alone, beside_one, beside_both}) == 3
+    assert beside_both == screenshot_save.piece_digest(piece, typed, reversed(both))
+    assert screenshot_save.listed_before(piece, typed, alone, both)
+    assert screenshot_save.listed_before(piece, typed, beside_one, both)
+    assert not screenshot_save.listed_before(piece, typed, beside_both, both)
+    assert not screenshot_save.listed_before(piece, {}, beside_one, both)
+    assert not screenshot_save.listed_before(piece, typed, alone, ())
+
+
 def test_an_earlier_occurrence_due_the_notes_own_day_is_not_listed() -> None:
     """A dated note and a saved assignment keeping its words under another school day, both
     due the same day: the assignment is not listed and the note stays new work, on a new slot.

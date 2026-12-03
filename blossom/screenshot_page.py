@@ -46,6 +46,7 @@ from blossom.screenshot_review import (
     earlier_occurrences,
     facts,
     field_most,
+    holds_note,
     joined_subject,
     kind_question,
     offers,
@@ -145,6 +146,7 @@ SAID: Final = {
     "nothing": "none",
     "lost_correction": "This card's corrections changed since you chose, so choose where it goes "
     "again.",
+    "lost_listing": "The saved homework changed since this choice was made, so choose again.",
     "where": "Where it goes",
     "same_homework": "Is this the same homework?",
     "which_homework": "Which homework is this?",
@@ -1207,7 +1209,9 @@ def fact_text(fact_kind: str, entry_day: date | None, piece_day: date | None, ab
     """One fact beside an entry, as text."""
     if fact_kind == "due_differs":
         piece_due = day_text(piece_day) or SAID["no_due"]
-        return f"Due {day_text(entry_day) or SAID['no_due']}: this card says {piece_due}"
+        saved_due = day_text(entry_day)
+        lead = f"Due {saved_due}" if saved_due else "No due date"
+        return f"{lead}: this card says {piece_due}"
     if fact_kind == "assigned_differs":
         return f"Assigned {day_text(entry_day)}: this card says {day_text(piece_day)}"
     if fact_kind == "also_saved_in":
@@ -2280,7 +2284,10 @@ def rows_shown(
     from it with other typing is refused as not reviewed. A group the family ticked (``selected``)
     that waits for its
     destination keeps its tick, signed with no digests, so the destination is the only thing
-    asked. A card whose press's typing took its destination back (``retaken``) says why it asks
+    asked. A group asked whether its teacher's note is homework saved before
+    (``OCCURRENCE_QUESTIONS``) is offered its tick unselected, signed the same way, so it can be
+    ticked and saved with the question open: that Save is held. A card whose press's typing
+    took its destination back (``retaken``) says why it asks
     again, and its group is kept back as a held group is, whatever answer is stored for it, each
     of its cards shown as read and corrected with no update proposed, as its Save writes none. A
     group holding a card whose destination the press chose (``chosen_here``) is shown ticked,
@@ -2447,7 +2454,7 @@ def rows_shown(
             finds[piece.name],
             piece.name in state.defaults and piece.name not in state.stored,
             piece.name in state.validation.of(piece.name).stale,
-            SAID["lost_correction"] if piece.name in state.lost | retaken else None,
+            _lost_said(state, piece.name, retaken),
             choices_at[piece.name],
             question=_destination_question(state, piece),
         )
@@ -2614,7 +2621,7 @@ def rows_shown(
                 tuple(block for _, block in blocks),
                 has_destination or tick_kept or tick_offered,
                 is_selected and (has_destination or tick_kept),
-                _waits(unit),
+                _waits(unit, _asked_as(blocks)),
                 refusals,
                 tuple(shown_offers),
                 f"leave-{number}",
@@ -3224,7 +3231,7 @@ def _type_lines(
     out = []
     for piece in pieces:
         text, target = (
-            (SAID["choose_first"], "")
+            (_choose_first(state, piece), "")
             if piece.name in asks_where
             else _type_line(state, piece, labels, places, previews)
         )
@@ -3250,7 +3257,7 @@ def _type_line(
     dest = None if value is None else dest_key(piece, value)
     names = None if dest is None else state.validation.destinations.get(dest)
     if dest is None or not names or piece.name not in names:
-        return SAID["choose_first"], ""
+        return _choose_first(state, piece), ""
     members = [state.by_name[n] for n in names]
     row = state.rows.get(dest[1]) if dest[0] != "new" else None
     question = kind_question(dest, members, row, state.kinds)
@@ -3387,11 +3394,31 @@ def _still_open(
     return still
 
 
+def _lost_said(state: ReviewState, name: str, retaken: frozenset[str]) -> str | None:
+    """Why a card asks where it goes again, if it does: its corrections changed since the
+    choice, or the saved assignments listed for its teacher's note did."""
+    if name in state.relisted and name not in retaken:
+        return SAID["lost_listing"]
+    return SAID["lost_correction"] if name in state.lost | retaken else None
+
+
+def _choose_first(state: ReviewState, piece: Piece) -> str:
+    """What a line that waits for a piece's destination says: the question it asks, by name
+    where it asks about an earlier occurrence of its teacher's note."""
+    question = _destination_question(state, piece)
+    if question in OCCURRENCE_QUESTIONS:
+        return f"Answer {OPEN_NAMES[question]} first."
+    return SAID["choose_first"]
+
+
 def _destination_question(state: ReviewState, piece: Piece) -> str:
     """How a piece's destination question is named (``PieceControl.question``): by the School
     text review's questions where the piece lists an earlier occurrence of its teacher's note,
-    "same" with one saved assignment among its choices and "which" with several."""
-    if not earlier_occurrences(piece, state.rows.values()):
+    "same" with one saved assignment among its choices and "which" with several. A piece whose
+    words a saved assignment holds under its own school day (``holds_note``) is that
+    occurrence, saved already, and keeps "where it goes"."""
+    rows = state.rows.values()
+    if not earlier_occurrences(piece, rows) or any(holds_note(piece, row) for row in rows):
         return "destination"
     saved = [e for e in state.entries.get(piece.name, []) if e.stands_for is not None]
     return "same_homework" if len(saved) == 1 else "which_homework"
@@ -3427,10 +3454,16 @@ def _note_standing(pieces: Iterable[Piece]) -> str:
     return ""
 
 
-def _waits(unit: UnitCheck) -> tuple[str, ...]:
+def _waits(unit: UnitCheck, asked: Collection[str] = ()) -> tuple[str, ...]:
+    """What a group waits for. Where every card of it with no choice made asks one question
+    about an earlier occurrence of its teacher's note (``asked``), the line names it."""
     out = []
     if unit.unanswered:
-        out.append(SAID["choose_each"])
+        named = set(asked)
+        if len(named) == 1 and named <= OCCURRENCE_QUESTIONS:
+            out.append(f"Answer {OPEN_NAMES[named.pop()]}.")
+        else:
+            out.append(SAID["choose_each"])
     if unit.stale:
         out.append(SAID["choose_again"])
     if unit.refusals:
