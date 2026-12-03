@@ -68031,6 +68031,31 @@ def test_a_joined_note_ticked_for_the_class_typed_stays_ticked_past_a_title(
     assert list(joined_ticks(page).values()) == [True], import_review_cases.page_text(page)
 
 
+def test_a_joined_note_ticked_where_no_class_has_it_recorded_stays_ticked_past_a_typed_class(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The school's Essay card saved with its joined note left out. Read again with the note ticked
+    and "History 8" typed on the card: the Essay has the note for neither class, so the tick is
+    the parent's and stays, and the Save on that Essay remembers the note."""
+    words = JOINED_WORDS["more-and-its-date"]
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_again(browser, monkeypatch, essay_listed(words))
+        saved_once(browser, draft_id, pressed(browser, draft_id, page))
+        [target] = english_ids(browser)
+        before = noted_days(browser, target)
+        draft_id, page = read_again(browser, monkeypatch, essay_listed(words))
+        ticks = dict.fromkeys(joined_ticks(page), "1")
+        page = pressed(browser, draft_id, page, choose=ticks)
+        page = typed_with(browser, draft_id, page, class_boxes(page, "History 8"))
+        typed = list(joined_ticks(page).values())
+        saved_once(browser, draft_id, sent_to(browser, draft_id, page, target))
+        noted = noted_days(browser, target)
+
+    assert before == set()
+    assert typed == [True]
+    assert {(words, WEEK_DAYS[1]), (words, WEEK_DAYS[1], "History 8")} <= noted
+
+
 @TYPED_WITH
 def test_a_joined_note_recorded_for_both_classes_keeps_its_tick_when_the_other_is_typed(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
@@ -68105,6 +68130,8 @@ def test_a_typed_date_is_the_family_s_beside_a_saved_note_of_that_date_left_as_i
         later = (BLUE, note_under(THREE_WEEKS[1], NOTE_27))
         draft_id, page = read_review(browser, monkeypatch, again, later)
         page = chosen_by_search(browser, draft_id, answered(browser, draft_id, page), target)
+        page = pressed(browser, draft_id, page, choose=repeat_choice(page, "existing"))
+        assert going_to(page) == [target, target]
         opened = opened_for_typing(
             browser, draft_id, page, dict.fromkeys([f for f, _ in due_boxes(page)], "2026-12-01")
         )
