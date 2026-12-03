@@ -149,6 +149,7 @@ SAID: Final = {
     "lost_correction": "This card's corrections changed since you chose, so choose where it goes "
     "again.",
     "choices_changed": "The homework choices changed. Choose again.",
+    "default_changed": "The homework choices changed. Choose one.",
     "where": "Where it goes",
     "same_homework": "Is this the same homework?",
     "which_homework": "Which homework is this?",
@@ -2262,6 +2263,7 @@ def rows_shown(
     signed_digests: Mapping[str, tuple[str, ...]] | None = None,
     shown_signed: Mapping[str, tuple[str, ...]] | None = None,
     retaken: frozenset[str] = frozenset(),
+    suggested: Mapping[str, str] | None = None,
     chosen_here: frozenset[str] = frozenset(),
     left_off: frozenset[str] = frozenset(),
     held_back: frozenset[str] = frozenset(),
@@ -2293,7 +2295,9 @@ def rows_shown(
     asked. A group asked whether its teacher's note is homework saved before
     (``OCCURRENCE_QUESTIONS``) is offered its tick unselected, signed the same way, so it can be
     ticked and saved with the question open: that Save is held. A card whose press's typing
-    took its destination back (``retaken``) says why it asks
+    took its destination back (``retaken``) says why it asks, and a card whose press sent
+    its page's default destination unchanged (``suggested``, by piece) is told as one the parent
+    never chose (``_changed_said``); each such card says why it asks
     again, and its group is kept back as a held group is, whatever answer is stored for it, each
     of its cards shown as read and corrected with no update proposed, as its Save writes none. A
     group holding a card whose destination the press chose (``chosen_here``) is shown ticked,
@@ -2463,7 +2467,7 @@ def rows_shown(
             piece.name in state.defaults and piece.name not in state.stored,
             piece.name in state.validation.of(piece.name).stale
             and not _choices_changed(state, piece),
-            _asks_again(state, piece, retaken),
+            _asks_again(state, piece, retaken, suggested),
             choices_at[piece.name],
             question=_destination_question(state, piece),
         )
@@ -2633,7 +2637,7 @@ def rows_shown(
                 _waits(
                     unit,
                     _asked_as(blocks),
-                    [n for n in unit.stale if _choices_changed(state, state.by_name[n])],
+                    [_changed_said(state, state.by_name[n], suggested) for n in unit.stale],
                 ),
                 refusals,
                 tuple(shown_offers),
@@ -3419,12 +3423,34 @@ def _choices_changed(state: ReviewState, piece: Piece) -> bool:
     )
 
 
-def _asks_again(state: ReviewState, piece: Piece, retaken: frozenset[str]) -> str | None:
+def _asks_again(
+    state: ReviewState,
+    piece: Piece,
+    retaken: frozenset[str],
+    suggested: Mapping[str, str] | None,
+) -> str | None:
     """Why a card asks where it goes again, if it does: its corrections changed since the
     choice, or the choice was made beside other saved assignments than its card lists."""
     if piece.name in state.lost | retaken:
         return SAID["lost_correction"]
-    return SAID["choices_changed"] if _choices_changed(state, piece) else None
+    return _changed_said(state, piece, suggested)
+
+
+def _changed_said(
+    state: ReviewState, piece: Piece, suggested: Mapping[str, str] | None = None
+) -> str | None:
+    """What a card says where its destination is refused for a changed list
+    (``_choices_changed``): to choose one where the destination is a page default the parent
+    left as it was (``ReviewState.defaulted``, or the refused destination is the one the
+    press sent unchanged as its page's default, ``suggested``), to choose again where
+    the parent chose it or it was kept before; nothing for any other card."""
+    if not _choices_changed(state, piece):
+        return None
+    sent = (suggested or {}).get(piece.name)
+    untouched = piece.name in state.defaulted or (
+        sent is not None and sent == value_json(state.mapping[piece.name])
+    )
+    return SAID["default_changed" if untouched else "choices_changed"]
 
 
 def _choose_first(state: ReviewState, piece: Piece) -> str:
@@ -3480,12 +3506,13 @@ def _note_standing(pieces: Iterable[Piece]) -> str:
 
 
 def _waits(
-    unit: UnitCheck, asked: Collection[str] = (), changed: Collection[str] = ()
+    unit: UnitCheck, asked: Collection[str] = (), changed: Collection[str | None] = ()
 ) -> tuple[str, ...]:
     """What a group waits for. Where every card of it with no choice made asks one question
     about an earlier occurrence of its teacher's note (``asked``), the line names it. Where
     each refused choice of it was made beside other saved assignments than its card lists
-    (``changed``, ``_choices_changed``), the line says the homework choices changed."""
+    (``changed``, what each such card says, ``_changed_said``), the line says what those
+    cards say: to choose one where each was a page default, and otherwise to choose again."""
     out = []
     if unit.unanswered:
         named = set(asked)
@@ -3494,8 +3521,11 @@ def _waits(
         else:
             out.append(SAID["choose_each"])
     if unit.stale:
-        told = "choices_changed" if set(unit.stale) <= set(changed) else "choose_again"
-        out.append(SAID[told])
+        told = [line for line in changed if line is not None]
+        if not told or len(told) != len(changed):
+            out.append(SAID["choose_again"])
+        else:
+            out.append(told[0] if len(set(told)) == 1 else SAID["choices_changed"])
     if unit.refusals:
         out.append(SAID["stays_open"])
     return tuple(out)

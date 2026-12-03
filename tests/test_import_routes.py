@@ -46034,6 +46034,9 @@ other school days."""
 HOMEWORK_CHANGED: Final = "The homework choices changed. Choose again."
 """What a note's card says where its choice was made beside other saved assignments than the
 card lists."""
+DEFAULT_CHANGED: Final = "The homework choices changed. Choose one."
+"""What it says where the choice was the page's own suggestion, which the parent never
+changed."""
 
 
 def homework_tables(browser: TestClient) -> dict[str, list[tuple[Any, ...]]]:
@@ -46042,13 +46045,16 @@ def homework_tables(browser: TestClient) -> dict[str, list[tuple[Any, ...]]]:
     return {table: found for table, found in rows.items() if not table.startswith("import_draft")}
 
 
-def asks_again_with_neither_chosen(page: str, saved: str) -> None:
+def asks_again_with_neither_chosen(page: str, saved: str, why: str = HOMEWORK_CHANGED) -> None:
     """The page asks whether the repeat is the saved assignment with neither choice made, and
-    says why it asks."""
+    says why it asks: that the choices changed since the parent chose, or, with
+    ``DEFAULT_CHANGED``, since the page suggested one. It says only that one of the two."""
     said = import_review_cases.page_text(page)
+    other = HOMEWORK_CHANGED if why == DEFAULT_CHANGED else DEFAULT_CHANGED
     assert destinations_offered(page) == asked_beside(saved), said
     assert destination_legends(page) == [SAME_HOMEWORK], said
-    assert says(page, HOMEWORK_CHANGED), said
+    assert says(page, why), said
+    assert not says(page, other), said
     assert not says(page, screenshot_page.SAID["choose_again"]), said
 
 
@@ -46093,7 +46099,9 @@ def test_a_press_from_a_page_drawn_before_the_earlier_week_was_saved_chooses_not
     page writes nothing either. The page drawn before holds new work as its own default, or,
     where a Keep these answers press drew it (``both-read-first-kept``), as a kept answer:
     either way the choice names no saved assignment, so it does not stand beside the list
-    the card has once the earlier week is saved."""
+    the card has once the earlier week is saved. Where it was the page's default, which the
+    parent never changed, the card says to choose one; where it was a kept answer, to choose
+    again."""
     with here(open_settings(tmp_path)) as browser:
         if drawn != "read-after":
             first_id, first = read_again(
@@ -46124,7 +46132,8 @@ def test_a_press_from_a_page_drawn_before_the_earlier_week_was_saved_chooses_not
 
     assert [found for found in destinations_offered(early) if found[1]] == [({"new": 1}, True)]
     assert not [value for value, _ in destinations_offered(early) if "existing" in value]
-    asks_again_with_neither_chosen(returned, saved)
+    why = HOMEWORK_CHANGED if drawn == "both-read-first-kept" else DEFAULT_CHANGED
+    asks_again_with_neither_chosen(returned, saved, why)
     assert actions_of(returned) == ["review"]
     assert last == before, import_review_cases.page_text(again)
     assert destinations_offered(again) == asked_beside(saved)

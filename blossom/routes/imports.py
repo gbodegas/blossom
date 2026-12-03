@@ -2499,6 +2499,20 @@ async def state_of_review(
         )
 
 
+def defaults_sent(post: ReviewPost) -> dict[str, str]:
+    """The destinations a press sent as its page's defaults, unchanged, by piece: the defaults
+    the page signed that no destination answer of the press differs from."""
+    return {
+        name: value
+        for name, value in post.defaults.items()
+        if all(
+            answer.value == value
+            for answer in post.answers
+            if answer.kind == "destination" and answer.subject == name
+        )
+    }
+
+
 async def rows_of(
     request: Request,
     state: ApplicationState,
@@ -2522,6 +2536,7 @@ async def rows_of(
     posted: ReviewPost | None = None,
     unchosen: frozenset[str] = frozenset(),
     retaken: frozenset[str] = frozenset(),
+    suggested: Mapping[str, str] | None = None,
     chosen_here: frozenset[str] = frozenset(),
     left_off: frozenset[str] = frozenset(),
     held_back: frozenset[str] = frozenset(),
@@ -2612,6 +2627,7 @@ async def rows_of(
         signed_digests=signed_digests,
         shown_signed=shown_signed,
         retaken=retaken,
+        suggested=suggested,
         chosen_here=chosen_here,
         left_off=left_off,
         held_back=held_back,
@@ -4283,6 +4299,7 @@ async def with_typing(
             posted=held_answers if current else None,
             unchosen=post.unchosen if current else frozenset(),
             retaken=post.retaken if current else frozenset(),
+            suggested=defaults_sent(post),
             chosen_here=(
                 post.chosen_here
                 if not post.ticked or (current and held_answers is not None)
