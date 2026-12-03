@@ -26,6 +26,7 @@ from blossom.intake import TEACHER_NOTE, spoken_day
 from blossom.reconciliation import SourceChannel
 from blossom.school_instructions import to_wire
 from blossom.screenshot_review import (
+    CLEARED_SHOWN,
     DUE_OR_NONE,
     JOINED,
     KINDS,
@@ -43,6 +44,7 @@ from blossom.screenshot_review import (
     UnitCheck,
     Validation,
     beside_listed,
+    clearing_of,
     dates_key,
     dest_key,
     dest_kind,
@@ -1699,6 +1701,14 @@ def kept_ref(sequence: int) -> str:
     return f"k{sequence}"
 
 
+def _clearing(field: str, cleared: Mapping[str, str]) -> frozenset[str]:
+    """The clearings counted for a due-date question, by its field; none for any other."""
+    start = answer_field("due", "")
+    if not cleared or not field.startswith(start):
+        return frozenset()
+    return clearing_of(field.removeprefix(start), cleared)
+
+
 def signed_option(field: str, value: str) -> str:
     """An option as the signed list holds it: new words of an instruction as their digest, and
     anything else as it is."""
@@ -2748,7 +2758,15 @@ def rows_shown(
     marks = own | {state.by_name[name].key for name in own if name in state.by_name}
     again = frozenset(answer_field(kind, subject) for kind, subject in state.asked_again)
     names, splits, shown_units, not_carried, beyond_its_save, dates_changed = _carried(
-        names, splits, shown_units, choices or {}, conflicted or {}, marks, again, among
+        names,
+        splits,
+        shown_units,
+        choices or {},
+        conflicted or {},
+        marks,
+        again,
+        among,
+        state.cleared,
     )
     asked_fields: list[tuple[str, Sequence[str]]] = [
         *((q.field, [o[0] for o in q.options]) for q in names),
@@ -2806,6 +2824,8 @@ def rows_shown(
                         asked_fields.append((EMPTY + box.subject, (EMPTY_VALUE,)))
             for question in block.questions:
                 asked_fields.append((question.field, [o[0] for o in question.options]))
+                if clearing := _clearing(question.field, state.cleared):
+                    asked_fields.append((CLEARED_SHOWN + question.field, sorted(clearing)))
                 signed_marks += question.marks
     if shown_signed is not None:
         # The words its post's page signed as shown travel as signed, whatever the boxes hold.
@@ -3152,6 +3172,7 @@ def _carried(
     marks: frozenset[str] = frozenset(),
     asked_again: frozenset[str] = frozenset(),
     among: Mapping[str, frozenset[str]] | None = None,
+    cleared: Mapping[str, str] | None = None,
 ) -> tuple[list[NameQuestion], tuple[Question, ...], list[UnitShown], bool, bool, bool]:
     """Everything on the page that asks, as a refused press sent it, for an instruction conflict or
     a kept row that isn't on the record: its choices checked as posted, "Not saved yet." on each
@@ -3167,7 +3188,8 @@ def _carried(
     offers (``asked_again``, by field) is never checked as posted: the question is asked again
     with nothing chosen. So is one posted from a page that signed other answers for its
     question than the question offers here (``among``, by field, the answers that page signed),
-    whatever their order and whichever press brings the choices back. The last value returned
+    whatever their order and whichever press brings the choices back, or from one drawn before
+    the question was last cleared (``cleared``). The last value returned
     says whether there was one; such an answer never counts among the choices the page can't
     show, whether or not the date it names is offered."""
     if not choices:
@@ -3203,6 +3225,7 @@ def _carried(
             return asked
         signed = (among or {}).get(asked.field)
         offered = frozenset(value for value, _, _ in asked.options)
+        offered |= _clearing(asked.field, cleared or {})
         if asked.field in asked_again or (signed is not None and signed != offered):
             asked_anew.append(asked.field)
             seen.add(asked.field)

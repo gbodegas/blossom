@@ -1027,18 +1027,48 @@ def offered_digest(values: Iterable[str]) -> str:
     return AMONG + hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
-def set_offered(question: DateQuestion) -> str:
-    """The digest of the answers a due-date question offers as it is asked: the one an answer
-    to it is kept with."""
-    return offered_digest(date_values(question))
+CLEARED_SHOWN: Final = "cleared:"
+"""How a page names, before a due-date question's field, what it signs of the question's
+clearings (``clearing_of``), and how that value itself begins, which tells it from a date."""
 
 
-def chosen_among(digest: str, question: DateQuestion) -> bool:
+def clearing_key(subject: str) -> str:
+    """What the clearings of a due-date question are counted under: the saved assignment it is
+    about, whichever cards go there, or a new slot's whole subject."""
+    now = subject_now(subject)
+    try:
+        dest = json.loads(now)[0]
+    except (ValueError, TypeError, IndexError, KeyError):
+        return now
+    saved = isinstance(dest, list) and dest[:1] == ["id"]
+    return json.dumps(dest, separators=(",", ":")) if saved else now
+
+
+def clearing_of(subject: str, cleared: Mapping[str, str]) -> frozenset[str]:
+    """The clearings counted for a due-date question (``clearing_key``), as one value beside the
+    answers it offers; none where nothing of it was cleared. An answer is kept and signed with
+    it, so one from a page drawn before a clearing never stands after it."""
+    count = cleared.get(clearing_key(subject))
+    return frozenset() if count is None else frozenset({CLEARED_SHOWN + count})
+
+
+def days_among(among: Iterable[str]) -> list[str]:
+    """The answers themselves among what a due-date answer was chosen among, in order."""
+    return sorted(value for value in among if not value.startswith(CLEARED_SHOWN))
+
+
+def set_offered(question: DateQuestion, cleared: Mapping[str, str]) -> str:
+    """The digest of the answers a due-date question offers as it is asked, with its clearings
+    so far (``clearing_of``): the one an answer to it is kept with."""
+    return offered_digest([*date_values(question), *clearing_of(question.subject, cleared)])
+
+
+def chosen_among(digest: str, question: DateQuestion, cleared: Mapping[str, str]) -> bool:
     """Whether a due-date answer stored with this digest stands for the question as it is
-    offered: its digest is of exactly the answers the question offers. An answer stored with a
-    digest that names no set of answers, as one kept before the sets were recorded, stands for
-    none, so its question is asked."""
-    return digest == set_offered(question)
+    offered: its digest is of exactly the answers the question offers, with no clearing of it
+    since (``set_offered``). An answer stored with a digest that names no set of answers, as
+    one kept before the sets were recorded, stands for none, so its question is asked."""
+    return digest == set_offered(question, cleared)
 
 
 def names_a_set(digest: str) -> bool:
@@ -2570,7 +2600,17 @@ def carry(
     old_rows = homework_assembly(list(before), now=KEY_INSTANT).rows
     new_rows = homework_assembly(list(after), now=KEY_INSTANT).rows
     result = _cleared_with_name(before, after, old_rows, new_rows, answers, aside)
-    return Carry(result.delete, result.marks, result.aside_insert, result.aside_delete)
+    return Carry(
+        result.delete,
+        result.marks,
+        result.aside_insert,
+        result.aside_delete,
+        frozenset(
+            clearing_key(subject)
+            for kind, subject in result.delete
+            if kind == "due" and (kind, subject) in answers
+        ),
+    )
 
 
 def _cleared_with_name(

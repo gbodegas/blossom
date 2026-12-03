@@ -2382,7 +2382,9 @@ class ProjectStateStore(
         """Where a write moves a saved assignment's due date, delete each screenshot review's
         due-date answer for that assignment, in the write's own transaction: it was chosen
         beside the date that moves, so the review asks again, also where the date moves back
-        before the review is opened. No review's version or revision is raised."""
+        before the review is opened. One clearing is counted in every open review, whether or
+        not it holds an answer, since a page of it may show one no press has kept. No review's
+        version or revision is raised."""
         saved = self._connection.execute(
             "SELECT due_date FROM assignments WHERE assignment_id = ?", (assignment_id,)
         ).fetchone()
@@ -2399,6 +2401,14 @@ class ProjectStateStore(
             "DELETE FROM import_draft_answers WHERE kind = 'due' "
             "AND substr(subject, 1, length(?)) = ?",
             (starts, starts),
+        )
+        self._connection.execute(
+            "INSERT INTO import_draft_answers (draft_id, kind, subject, value, digest) "
+            "SELECT draft_id, 'cleared', ?, '1', '' FROM import_drafts "
+            "WHERE closed_at IS NULL AND kind = 'homework_screenshot' "
+            "ON CONFLICT (draft_id, kind, subject) DO UPDATE SET "
+            "value = CAST(value AS INTEGER) + 1",
+            (json.dumps(["id", assignment_id], separators=(",", ":")),),
         )
 
     def is_empty(self) -> bool:

@@ -523,10 +523,13 @@ SITES: tuple[tuple[int, str], ...] = (
     (sqlite3.SQLITE_INSERT, "grade_acceptances"),
     (sqlite3.SQLITE_UPDATE, "import_drafts"),
     (sqlite3.SQLITE_DELETE, "import_draft_answers"),
+    (sqlite3.SQLITE_INSERT, "import_draft_answers"),
+    (sqlite3.SQLITE_UPDATE, "import_draft_answers"),
 )
 """The write sites of a save of a new slot and a found row of another name: what the record
-writes, the decision, the acceptance, the raise of the review's progress revision and the answer
-deletes."""
+writes, the decision, the acceptance, the raise of the review's progress revision, the answer
+deletes, and the count of a clearing for the saved due date that moves, one statement that adds
+the count or raises it."""
 INSTRUCTION_SITES: tuple[tuple[int, str], ...] = (
     (sqlite3.SQLITE_UPDATE, "assignments"),
     (sqlite3.SQLITE_INSERT, "school_instructions"),
@@ -588,6 +591,8 @@ ALL_SITES = frozenset(
         (sqlite3.SQLITE_INSERT, "grade_acceptances"),
         (sqlite3.SQLITE_UPDATE, "import_drafts"),
         (sqlite3.SQLITE_DELETE, "import_draft_answers"),
+        (sqlite3.SQLITE_INSERT, "import_draft_answers"),
+        (sqlite3.SQLITE_UPDATE, "import_draft_answers"),
         (sqlite3.SQLITE_INSERT, "grade_name_forms"),
         (sqlite3.SQLITE_UPDATE, "grade_student"),
     }
@@ -616,11 +621,12 @@ def test_a_full_save_writes_exactly_the_named_statements(house: House, shape: st
     assert seen == set(expected)
 
 
-WRITER_STATEMENTS: Final = 125
+WRITER_STATEMENTS: Final = 127
 """The statements a committed save of the two-row review runs in its writer transaction. Beside
-its writes, the record is read for each working out of the review, the date claims among it, and
-each assignment's saved due date before its write; the one that moves is followed by the look
-for the reviews' answers and the deletion of those it was chosen beside."""
+its writes, the record is read for each working out of the review, the date claims and the counts
+of clearings among it, and each assignment's saved due date before its write; the one that moves
+is followed by the look for the reviews' answers, the deletion of those it was chosen beside and
+the count of one clearing in every open review."""
 
 
 def test_a_committed_save_reads_nothing_more_to_raise_the_revision(house: House) -> None:

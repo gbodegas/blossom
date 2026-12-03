@@ -121,7 +121,7 @@ from blossom.routes.runs import (
 )
 from blossom.school_instructions import InstructionSeen
 from blossom.screenshot_prompt import PROMPT_VERSION, SCHEMA_VERSION
-from blossom.screenshot_review import date_values, offered_digest
+from blossom.screenshot_review import set_offered
 from blossom.screenshot_save import ReviewState, correction_digest, review_state
 from blossom.screenshots import homework_reading
 from blossom.settings import (
@@ -4875,11 +4875,11 @@ def checked_values(form: str) -> list[tuple[str, str]]:
 
 def kept_with(review: ReviewState, kind: str, subject: str) -> str:
     """The digest a press keeps an answer with: a due date's, of the answers its question offers
-    as the review stands, and any other's of no correction."""
+    and its clearings as the review stands, and any other's of no correction."""
     asked = [question for unit in review.validation.units for question in unit.questions]
     for question in asked:
         if kind == "due" and (question.kind, question.subject) == (kind, subject):
-            return offered_digest(date_values(question))
+            return set_offered(question, review.cleared)
     return correction_digest(None)
 
 

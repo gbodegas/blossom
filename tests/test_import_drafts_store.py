@@ -2080,6 +2080,105 @@ def test_a_due_answer_is_taken_back_at_its_version_with_nothing_else_and_no_rais
     assert (after.version, after.progress_revision) == (before.version, before.progress_revision)
 
 
+def clearings(world: World) -> dict[tuple[str, str], str]:
+    """How often each due-date question's answer was cleared, by review and question."""
+    rows = world.store._connection.execute(
+        "SELECT draft_id, subject, value FROM import_draft_answers WHERE kind = 'cleared'"
+    )
+    return {(draft_id, subject): value for draft_id, subject, value in rows.fetchall()}
+
+
+def test_a_clearing_is_counted_at_its_version_with_no_raise_and_never_read_as_an_answer(
+    world: World,
+) -> None:
+    """One clearing of each question named is counted, with or without an answer to delete, at
+    the page's version alone, for that review alone and raising nothing. No read of the
+    answers lists the count, the press that keeps answers next leaves it, and the sweep
+    deletes it with the review at expiry."""
+    subject, key = '[["id","a1"],["r1","r2"]]', '["id","a1"]'
+    drafts = [world.draft("a"), world.draft("b")]
+    for draft_id, label in zip(drafts, ("a", "b"), strict=True):
+        world.read(draft_id, label, "r1", "r2")
+        world.store.keep_answers(
+            world.student,
+            draft_id,
+            version=world.store.snapshot(world.student, draft_id).version,
+            answers=[answer(subject, "2026-08-21", kind="due")],
+        )
+    before = world.store.snapshot(world.student, drafts[0])
+    held = kept_answers(world, drafts[0])
+
+    def take_back(version: int, *subjects: str) -> None:
+        world.store.take_back_due_answers(
+            world.student, drafts[0], version=version, subjects=subjects, counted=[key]
+        )
+
+    with pytest.raises(ReviewChanged):
+        take_back(before.version - 1, subject)
+    assert (clearings(world), kept_answers(world, drafts[0])) == ({}, held)
+    take_back(before.version, subject)
+    assert (clearings(world), kept_answers(world, drafts[0])) == ({(drafts[0], key): "1"}, {})
+    take_back(before.version)
+    after = world.store.snapshot(world.student, drafts[0])
+    world.store.keep_answers(
+        world.student, drafts[0], version=after.version, answers=[answer("0:r1")]
+    )
+
+    assert clearings(world) == {(drafts[0], key): "2"}
+    assert (after.version, after.progress_revision) == (before.version, before.progress_revision)
+    assert kept_answers(world, drafts[0]) == {("destination", "0:r1"): '{"new":1}'}
+    assert kept_answers(world, drafts[1]) == held
+    world.clock.at = OBSERVED_AT + DRAFT_LIFETIME
+    world.store.sweep()
+    assert clearings(world) == {}
+
+
+def test_a_change_of_readings_counts_the_due_answers_it_clears_in_its_own_transaction(
+    world: World,
+) -> None:
+    """The clearings the carry function names are counted with the removal that caused them;
+    with the count refused, the removal and the deletions are taken back."""
+    key = '["id","a1"]'
+
+    def carry(
+        before: Sequence[StoredReading],
+        after: Sequence[StoredReading],
+        answers: Mapping[tuple[str, str], str],
+        aside: frozenset[str],
+    ) -> Carry:
+        return Carry(
+            delete=frozenset(answers),
+            marks=frozenset(),
+            cleared=frozenset({key}) if answers else frozenset(),
+        )
+
+    world.carries = {HOMEWORK: carry}
+    world.store = world.reopen()
+    draft_id = world.draft("a", "b")
+    world.read(draft_id, "a", "r1")
+    world.read(draft_id, "b", "r9")
+    version = world.store.snapshot(world.student, draft_id).version
+    due = answer('[["id","a1"],["0:r1"]]', "2026-08-21", kind="due")
+    world.store.keep_answers(world.student, draft_id, version=version, answers=[due])
+    held = kept_answers(world, draft_id)
+    image_id = world.image_ids(draft_id)[sha("a")]
+
+    def refuse_the_count(action: int, table: str | None, *_: object) -> int:
+        refused = table == "import_draft_answers" and action == sqlite3.SQLITE_INSERT
+        return sqlite3.SQLITE_DENY if refused else sqlite3.SQLITE_OK
+
+    world.store._connection.set_authorizer(refuse_the_count)
+    with pytest.raises(sqlite3.DatabaseError):
+        world.store.remove_image(world.student, draft_id, image_id)
+    world.store._connection.set_authorizer(None)
+    assert image_id in world.image_ids(draft_id).values()
+    assert (clearings(world), kept_answers(world, draft_id)) == ({}, held)
+
+    world.store.remove_image(world.student, draft_id, image_id)
+
+    assert (clearings(world), kept_answers(world, draft_id)) == ({(draft_id, key): "1"}, {})
+
+
 FIRST_ROW = ("destination", "0:r1")
 SECOND_ROW = ("destination", "0:r2")
 

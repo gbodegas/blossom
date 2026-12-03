@@ -109,7 +109,10 @@ from blossom.screenshot_review import (
     answer_names,
     beside_listed,
     change_told,
+    clearing_key,
+    clearing_of,
     dates_key,
+    days_among,
     dest_key,
     dest_kind,
     names_a_set,
@@ -3535,16 +3538,31 @@ async def due_answers_settled(
     answer the dates moved under, or whose question went, is asked again for good, and dates
     that return later bring none back. The review is worked out with the press's typing and its
     answers held as Review changes holds them. A press refused whole keeps nothing of itself, so
-    it takes back only what stood until its own typed dates. A page behind the review's version
-    or progress revision is left alone, as its press writes nothing at that version, or is a
-    Save sent again that its receipt answers. A review that moved, closed or expired since its
-    read is left to the press's own check."""
-    if (post.version, post.progress_revision) != (found.version, found.progress_revision):
+    it takes back only what stood until its own typed dates.
+
+    One clearing is counted, in the same write, for each question whose answer the review held,
+    or whose answer came from a page that knew of every clearing before it, so the same answer
+    on a page open in another tab stands for nothing. An answer from a page drawn before a
+    clearing is taken back from the press and counts none, and neither does a question the
+    press's own answer stands for. A page behind the review's version or progress revision takes nothing back from the
+    review and counts nothing: its press writes nothing at that version, is a Save sent again
+    that its receipt answers, or keeps its answers alone, with no due date from before a
+    clearing. A review that moved, closed or expired since its read is left to the press's own
+    check."""
+    if post.version != found.version:
         return post
     kept = stored.due_kept
     sent = {(a.kind, a.subject): a.digest for a in post.answers if a.kind == "due"}
     if not kept and not sent:
         return post
+
+    def from_before(key: tuple[str, str]) -> bool:
+        signed = post.among.get(answer_field(*key), frozenset())
+        return not clearing_of(key[1], stored.cleared) <= signed
+
+    if post.progress_revision != found.progress_revision:
+        older = {key for key in sent if from_before(key)}
+        return without_due_answers(post, older, older, frozenset())
     if post.refused:
         dated = {
             key: fields
@@ -3552,16 +3570,15 @@ async def due_answers_settled(
             for key, fields in source.items()
             if key.startswith(dates_key("")) is dates
         }
-        # Each card stays where it goes, though its own date was typed.
+        # Each card stays where its page showed it going, though its own date was typed.
+        shown = {a.subject: a.value for a in destinations_as_shown(post) if a.kind == "destination"}
         placed = tuple(
-            AnswerToKeep(
-                "destination",
-                name,
-                value_json(value),
-                piece_digest(stored.by_name[name], dated),
-                (),
-            )
-            for name, value in stored.mapping.items()
+            AnswerToKeep("destination", name, value, piece_digest(stored.by_name[name], dated), ())
+            for name, value in {
+                **{name: value_json(value) for name, value in stored.mapping.items()},
+                **shown,
+            }.items()
+            if name in stored.by_name
         )
         review = await state_of_review(
             state,
@@ -3570,7 +3587,6 @@ async def due_answers_settled(
             dataclasses.replace(post, press="review", answers=placed, withdrawn=()),
         )
         kept = {key: kept[key] for key in kept if stored.due_offered.get(key) == kept[key]}
-        sent = {}
     else:
         review = await state_of_review(
             state, found, post.corrections, dataclasses.replace(post, press="review")
@@ -3585,7 +3601,13 @@ async def due_answers_settled(
 
     gone = {key for key, digest in kept.items() if not stands(key, digest)}
     unsent = {key for key, digest in sent.items() if not stands(key, digest)}
-    if gone:
+    standing = {clearing_key(subject) for _, subject in sent.keys() - unsent}
+    counted = {
+        clearing_key(key[1])
+        for key in gone | {key for key in unsent if not from_before(key)}
+        if clearing_key(key[1]) not in standing
+    }
+    if gone or counted:
         student = await asyncio.to_thread(state.project_state.student_id)
         try:
             await asyncio.to_thread(
@@ -3594,16 +3616,29 @@ async def due_answers_settled(
                 found.draft_id,
                 version=post.version,
                 subjects=[subject for _, subject in gone],
+                counted=sorted(counted),
             )
         except (ReviewChanged, DraftClosed, DraftExpired, DraftNotFound):
             return post
-    taken = frozenset(gone | unsent)
+    moved = unsent | {key for key in gone if names_a_set(kept[key])}
+    return without_due_answers(post, gone | unsent, moved, gone)
+
+
+def without_due_answers(
+    post: ReviewPost,
+    taken: Collection[tuple[str, str]],
+    moved: Collection[tuple[str, str]],
+    gone: Collection[tuple[str, str]],
+) -> ReviewPost:
+    """The post with these due-date answers taken back from it (``ReviewPost.taken_back``):
+    ``moved`` those the page says the available dates changed for, and ``gone`` those the review
+    held."""
     return dataclasses.replace(
         post,
-        answers=tuple(a for a in post.answers if (a.kind, a.subject) not in unsent),
+        answers=tuple(a for a in post.answers if (a.kind, a.subject) not in taken),
         held={key: value for key, value in (post.held or {}).items() if key not in gone},
-        taken_back=taken,
-        dates_moved=frozenset(unsent | {key for key in gone if names_a_set(kept[key])}),
+        taken_back=frozenset(taken),
+        dates_moved=frozenset(moved),
     )
 
 
@@ -4119,7 +4154,8 @@ def due_answers_as_shown(post: ReviewPost) -> Iterator[ReviewPost]:
     unanswered = tuple((answer.kind, answer.subject) for answer in shared)
     yield dataclasses.replace(post, answers=rest, withdrawn=(*post.withdrawn, *unanswered))
     offered = [
-        sorted(post.among.get(answer_field(answer.kind, answer.subject), ())) for answer in shared
+        days_among(post.among.get(answer_field(answer.kind, answer.subject), ()))
+        for answer in shared
     ]
     for values in itertools.zip_longest(*offered):
         given = (

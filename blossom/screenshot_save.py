@@ -839,6 +839,8 @@ class ReviewState:
     due_kept: Mapping[tuple[str, str], str] = dataclasses.field(default_factory=dict)
     """Each due-date answer held, by kind and subject as stored, with the digest it was kept
     with: it stands only where its question is asked with that digest (``due_offered``)."""
+    cleared: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    """How often each due-date question's answer was cleared (``DraftForSave.cleared``)."""
 
     @property
     def by_name(self) -> dict[str, Piece]:
@@ -1070,9 +1072,11 @@ def _review_state(
             if question.kind != "due":
                 continue
             key = (question.kind, question.subject)
-            due_offered[key] = set_offered(question)
+            due_offered[key] = set_offered(question, tables.cleared)
             held = tables.answers.get(key)
-            if key in values and (held is None or not chosen_among(held[1], question)):
+            if key in values and (
+                held is None or not chosen_among(held[1], question, tables.cleared)
+            ):
                 values.pop(key)
                 asked_again.add(key)
     dates = {
@@ -1286,6 +1290,7 @@ def _review_state(
         frozenset(asked_again),
         due_offered,
         {key: digest for key, (_, digest) in tables.answers.items() if key[0] == "due"},
+        tables.cleared,
     )
 
 

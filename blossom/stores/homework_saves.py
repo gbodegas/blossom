@@ -71,6 +71,9 @@ class DraftForSave(NamedTuple):
     marks: frozenset[str] = frozenset()
     """Each piece name or row key a change of screenshots cleared answers of, until the draft
     closes."""
+    cleared: Mapping[str, str] = {}
+    """How often each due-date question's answer was cleared, by the saved assignment or new
+    slot it is counted under (``COUNT_CLEARING``)."""
 
 
 class HomeworkAcceptance(NamedTuple):
@@ -171,6 +174,7 @@ class HomeworkSaveRecords:
         from blossom.stores.import_drafts import (
             ACCEPTED_KEYS,
             ANSWERS_OF,
+            CLEARINGS_OF,
             DRAFT_OF,
             IMAGES_OF,
             StoredReading,
@@ -221,6 +225,9 @@ class HomeworkSaveRecords:
                     "SELECT subject FROM import_draft_marks WHERE draft_id = ?", (draft_id,)
                 )
             )
+            cleared = {
+                str(key): str(count) for key, count in connection.execute(CLEARINGS_OF, (draft_id,))
+            }
             saved: dict[str, str] = {}
             for (accepted,) in connection.execute(ACCEPTED_KEYS, (student_id, HOMEWORK, draft_id)):
                 for name, target in json.loads(str(accepted)):
@@ -239,6 +246,7 @@ class HomeworkSaveRecords:
             answers,
             saved,
             marks,
+            cleared,
         )
 
     def add_homework_acceptance(

@@ -42,6 +42,7 @@ from blossom.screenshot_page import (
     signed_option,
 )
 from blossom.screenshot_review import (
+    CLEARED_SHOWN,
     OLD_DATES,
     PIECE_DATES,
     ROW_FIELDS,
@@ -472,8 +473,8 @@ def _answer(
     among: Collection[str] | None = None,
 ) -> AnswerToKeep:
     """An answer as it is kept. A due-date answer is kept with the digest of the answers its
-    page offered (``among``, ``offered_digest``): it stands only while those are the answers
-    offered."""
+    page offered, with the clearings it signed (``among``, ``offered_digest``): it stands only
+    while those are the answers offered and the question isn't cleared again."""
     piece = state.by_name.get(subject) if kind == "destination" else None
     if piece is not None:
         digest = piece_digest(piece, corrections)
@@ -831,7 +832,7 @@ def read_review(
             value = _destination(values[0])
         else:
             value = values[0]
-        answers.append(_answer(state, kind, subject, value, corrections, offered.get(name)))
+        answers.append(_answer(state, kind, subject, value, corrections, _among(offered, name)))
     blank = [
         _field(name)
         for name in offered
@@ -881,7 +882,7 @@ def read_review(
             **_posted_choices(offered, chosen, rest),
             **{name: () for name in (*twice, *left_open) if name.startswith("answer:")},
         },
-        among={name: offered[name] for name in chosen if name.startswith(DUE_ANSWER)},
+        among={name: _among(offered, name) for name in chosen if name.startswith(DUE_ANSWER)},
         unresolved=tuple(unresolved),
         dropped=folded.dropped,
         sent_twice=sent_twice,
@@ -952,6 +953,12 @@ def read_review(
         },
         onward=onward,
     )
+
+
+def _among(offered: Mapping[str, frozenset[str]], name: str) -> frozenset[str]:
+    """What an answer was chosen among, as its page signed it: the answers offered and, for a
+    due-date question cleared before that page, the clearings counted then."""
+    return offered[name] | offered.get(CLEARED_SHOWN + name, frozenset())
 
 
 def _subject(key: str, field: str) -> str:
