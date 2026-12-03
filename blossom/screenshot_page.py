@@ -1362,8 +1362,8 @@ ONE_PRESS_QUESTIONS: Final = frozenset({"due", "assigned", "kind", "instructions
 """The open questions a group's tick is offered beside where it is ready whichever is answered:
 each answer's effect is in the digests its page signs, so the answer and the tick save in one
 press. A due-date question that offers keeping no due date (``DUE_OR_NONE``) is not among
-them: its group is not ready while it is open, and an answer sent with a Save press is held
-as a destination chosen on one is, until Review changes shows what saving does."""
+them: its group is not ready while it is open, and an answer its page did not show as
+chosen, sent with a Save press, is held until Review changes shows what saving does."""
 
 
 def _unresolved_ticks(

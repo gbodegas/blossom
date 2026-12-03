@@ -5236,8 +5236,8 @@ async def units_written(
     """The ticked groups this Save writes, worked out before any store: those its page showed
     ready, with no destination changed on this press, none sharing a new slot with a destination
     chosen on it (``new_slot_shared``), none whose title a destination chosen on it leaves asked
-    (``titles_left_asked``), no Type answer moving the effect its page signed, and, where a
-    question was open on the page, with this press's answers leaving none open. Every other
+    (``titles_left_asked``), no Type or due date answer moving the effect its page signed, and,
+    where a question was open on the page, with this press's answers leaving none open. Every other
     ticked group is held. Beside them, the cards of each held group that only an unanswered
     question stops (``ReviewPost.held_asking``), and the cards the destinations chosen on this
     press select (``cards_selected``). A page behind the review is left to its stale-record
