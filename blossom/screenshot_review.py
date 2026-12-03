@@ -947,34 +947,89 @@ def subject_now(subject: str) -> str:
     return json.dumps([["new", dest[3]], names], separators=(",", ":"))
 
 
+def family_dated(piece: Piece) -> bool:
+    """Whether a piece read from a teacher's note has a due date the family set or cleared:
+    one other than the deadline the note settles, none where it settles one included."""
+    task = None if piece.reading is None else piece.reading.teacher_note
+    return task is not None and piece.due != task.deadline
+
+
+def gives_a_date(piece: Piece, row: SavedRow | None) -> bool:
+    """Whether a card's due date is in play where it goes: every date a card has, except the
+    own, untouched date of a teacher's note the saved assignment already holds. A date the
+    family set on a card is in play, held or not."""
+    if piece.due is None:
+        return False
+    return row is None or not holds_note(piece, row) or family_dated(piece)
+
+
+def lone_held_edit(members: Sequence[Piece], row: SavedRow | None) -> bool:
+    """Whether the one card going to a saved assignment is a teacher's note it already holds
+    with a due date the family set or cleared: that date is written with no question,
+    whatever the saved one."""
+    return (
+        row is not None
+        and len(members) == 1
+        and holds_note(members[0], row)
+        and family_dated(members[0])
+    )
+
+
+def dates_in_play(members: Sequence[Piece], row: SavedRow | None) -> tuple[tuple[str, date], ...]:
+    """The due dates in play for a destination, the same in every order of its cards and for
+    a saved assignment or a new one: the saved assignment's date where it has one
+    (``as_saved``), then in order each other date a card gives (``piece_date``,
+    ``gives_a_date``). The due-date question and the date written both read this one list."""
+    saved = () if row is None or row.due is None else (row.due,)
+    given = sorted({p.due for p in members if p.due is not None and gives_a_date(p, row)})
+    return (
+        *(("as_saved", day) for day in saved),
+        *(("piece_date", day) for day in given if day not in saved),
+    )
+
+
+AMONG: Final = "among:"
+"""How the digest of the answers a due-date answer was chosen among begins
+(``offered_digest``), which tells it from a digest of corrections."""
+
+
+def offered_digest(values: Iterable[str]) -> str:
+    """The digest a due-date answer is stored with: of the set of answers it was chosen
+    among, whatever their order, so the answer stands only while that set is offered."""
+    text = json.dumps(sorted(set(values)), separators=(",", ":"))
+    return AMONG + hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def chosen_among(digest: str, question: DateQuestion) -> bool:
+    """Whether a due-date answer stored with this digest stands for the question as it is
+    offered: its digest is of exactly the answers the question offers. An answer stored
+    with a digest that names no set of answers stands while its value is offered."""
+    return not digest.startswith(AMONG) or digest == offered_digest(date_values(question))
+
+
 def date_questions(
     dest: tuple[str, ...], members: Sequence[Piece], row: SavedRow | None
 ) -> list[DateQuestion]:
-    """The due date asked where the pieces differ or differ from the saved one, and the assigned
+    """The due date asked where the dates in play differ (``dates_in_play``), and the assigned
     date asked where a saved one differs from a piece's or the pieces differ. A piece read from
-    a teacher's note the saved one holds by its words and school day asks no due date: the
-    saved one's stands. Where the saved one has no due date and the one date the pieces give
-    is the deadline a teacher's note settles, the due date is asked with that date beside
-    keeping no due date (``DateQuestion.no_date``); a card read from the school's list
-    fills the date with no question."""
+    a teacher's note the saved one holds by its words and school day asks no due date for its
+    own date: the saved one's stands; a date the family set on it is asked beside the others,
+    except on a lone held card (``lone_held_edit``). Where the saved one has no due date and
+    the one date in play is the deadline a teacher's note settles, the due date is asked with
+    that date beside keeping no due date (``DateQuestion.no_date``); a card read from the
+    school's list fills the date with no question."""
     out: list[DateQuestion] = []
     names = tuple(sorted(p.name for p in members))
     subject = subject_for(dest, names)
-    dues = sorted(
-        {p.due for p in members if p.due is not None and (row is None or not holds_note(p, row))}
-    )
-    if row is not None and row.due is not None and dues and (len(dues) > 1 or dues[0] != row.due):
-        due_options = (("as_saved", row.due), *(("piece_date", d) for d in dues if d != row.due))
-        out.append(DateQuestion("due", subject, due_options, names))
-    elif (
-        row is not None
-        and row.due is None
-        and len(dues) == 1
-        and all(from_note_alone(p) for p in members if p.due is not None and not holds_note(p, row))
-    ):
-        out.append(DateQuestion("due", subject, (("piece_date", dues[0]),), names, no_date=True))
+    play = dates_in_play(members, row)
+    dues = [] if lone_held_edit(members, row) else [day for tag, day in play if tag != "as_saved"]
+    giving = [p for p in members if gives_a_date(p, row)]
+    if row is not None and row.due is not None and dues:
+        out.append(DateQuestion("due", subject, play, names))
+    elif row is not None and len(dues) == 1 and all(from_note_alone(p) for p in giving):
+        out.append(DateQuestion("due", subject, play, names, no_date=True))
     elif len(dues) > 1:
-        out.append(DateQuestion("due", subject, tuple(("piece_date", d) for d in dues), names))
+        out.append(DateQuestion("due", subject, play, names))
     days = sorted({p.assigned for p in members if p.assigned is not None})
     if (
         row is not None
@@ -998,13 +1053,6 @@ def date_answered(question: DateQuestion, answers: Mapping[tuple[str, str], Any]
     return answers.get((question.kind, question.subject)) in date_values(question)
 
 
-def family_dated(piece: Piece) -> bool:
-    """Whether a piece read from a teacher's note has a due date the family set or cleared:
-    one other than the deadline the note settles, none where it settles one included."""
-    task = None if piece.reading is None else piece.reading.teacher_note
-    return task is not None and piece.due != task.deadline
-
-
 def written_dates(
     members: Sequence[Piece],
     row: SavedRow | None,
@@ -1012,21 +1060,29 @@ def written_dates(
     answers: Mapping[tuple[str, str], Any],
 ) -> tuple[date | None, date | None, bool]:
     """The due and assigned dates saving writes, and whether every date question is answered;
-    an unanswered due date counts as the saved one. Where every piece was read from a teacher's
-    note the saved one holds by its words and school day, the due date is the saved one, none
-    included, unless the family set or cleared one on a piece (``family_dated``): then it is
-    the family's. A due-date question that offers keeping no due date writes none while it is
-    open and where that is its answer."""
+    an unanswered due date counts as the saved one, none where there is none. With no
+    question the due date is the one date in play (``dates_in_play``), whichever card gives
+    it; a lone held card's date the family set or cleared (``lone_held_edit``); and none
+    where every card is a teacher's note the saved one holds, no card gives a date and the
+    family cleared one. A due-date question that offers keeping no due date writes none
+    while it is open and where that is its answer."""
     ready = True
-    if row is not None and members and all(holds_note(p, row) for p in members):
-        given = [p.due for p in members if family_dated(p)]
-        due = given[0] if given else row.due
+    play = dates_in_play(members, row)
+    cleared = (
+        row is not None
+        and all(holds_note(p, row) for p in members)
+        and any(family_dated(p) for p in members)
+        and not any(gives_a_date(p, row) for p in members)
+    )
+    due: date | None
+    if lone_held_edit(members, row):
+        due = members[0].due
+    elif cleared:
+        due = None
+    elif row is not None and row.due is not None:
+        due = row.due
     else:
-        due = (
-            row.due
-            if row is not None and row.due is not None
-            else (members[0].due if members else None)
-        )
+        due = play[0][1] if len(play) == 1 else None
     assigned = (
         row.assigned
         if row is not None and row.assigned is not None

@@ -1804,3 +1804,194 @@ def test_a_note_brought_question_names_its_field_as_a_card_s_own_question_does(
     assert own.fold == "fix-1"
     assert noted.options == both.options == own.options
     assert [label for _, label, _ in noted.options] == ["Confirm as read"]
+
+
+# ------------------------------------------------------------------ the dates in play of a group
+
+ESSAY_DATED, ESSAY_PLAIN = "Essay due November 20.", "Essay due November 20. Write an outline."
+ESSAY_WEEKS = ("Monday 11/9/2026", "Monday 11/16/2026", "Monday 11/23/2026")
+NOV_20, NOV_24, NOV_25, NOV_27 = (date(2026, 11, day) for day in (20, 24, 25, 27))
+AS_READ = "as read"
+
+
+def essay_weeks(words: str, *typed: date | None | str) -> list[Piece]:
+    """The Essay note read under one Monday per value given, each piece with its due date as
+    read (``AS_READ``) or as the family set or cleared it."""
+    found = []
+    for week, given in enumerate(typed):
+        answer = shot(note("English 8", title=words), day=ESSAY_WEEKS[week])
+        piece = note_piece(f"essay-week-{week}", answer)
+        assert piece.due == (NOV_20 if words == ESSAY_DATED else None)
+        found.append(piece if isinstance(given, str) else dataclasses.replace(piece, due=given))
+    assert len({piece.name for piece in found}) == len(found)
+    return found
+
+
+def essay_holding(held: Piece, due: date | None) -> SavedRow:
+    """The saved Essay, with this due date, holding ``held``'s note under its school day."""
+    noted = review.note_of(held)
+    assert noted is not None
+    saved = SavedRow(
+        "assignment-essay", "English 8", "Essay", due, None, held.words, noted=frozenset({noted})
+    )
+    assert review.holds_note(held, saved)
+    return saved
+
+
+def asked_and_written(
+    members: list[Piece], saved: SavedRow | None, answer: date | None = None
+) -> tuple[list[tuple[tuple[date, ...], bool]], date | None, bool]:
+    """The due dates each due-date question offers with whether it offers keeping none, the
+    due date written and whether every question is answered, the same for every order of the
+    members, with ``answer`` given to each due-date question."""
+    dest = ("new", "english 8", "essay", "1") if saved is None else ("id", saved.assignment_id)
+    found = []
+    for order in itertools.permutations(members):
+        asked = [q for q in review.date_questions(dest, list(order), saved) if q.kind == "due"]
+        answers = {} if answer is None else {("due", q.subject): answer.isoformat() for q in asked}
+        due, _, ready = review.written_dates(list(order), saved, asked, answers)
+        found.append(([(tuple(d for _, d in q.options), q.no_date) for q in asked], due, ready))
+    assert all(each == found[0] for each in found), found
+    return found[0]
+
+
+@pytest.mark.parametrize(
+    ("words", "saved_due", "typed", "offered", "written"),
+    [
+        pytest.param(ESSAY_DATED, None, (NOV_25, AS_READ), (NOV_20, NOV_25), None, id="held"),
+        pytest.param(ESSAY_DATED, None, (AS_READ, NOV_25), None, NOV_25, id="later"),
+        pytest.param(ESSAY_DATED, None, (NOV_25, NOV_24), (NOV_24, NOV_25), None, id="both"),
+        pytest.param(ESSAY_PLAIN, None, (NOV_25, AS_READ), None, NOV_25, id="plain-held"),
+        pytest.param(ESSAY_PLAIN, None, (AS_READ, NOV_25), None, NOV_25, id="plain-later"),
+        pytest.param(ESSAY_PLAIN, None, (NOV_25, NOV_24), (NOV_24, NOV_25), None, id="plain-both"),
+        pytest.param(
+            ESSAY_PLAIN, NOV_20, (NOV_25, NOV_24), (NOV_20, NOV_24, NOV_25), NOV_20, id="saved-due"
+        ),
+        pytest.param(
+            ESSAY_DATED,
+            None,
+            (NOV_25, AS_READ, NOV_27),
+            (NOV_20, NOV_25, NOV_27),
+            None,
+            id="three",
+        ),
+        pytest.param(ESSAY_PLAIN, None, (AS_READ, AS_READ), None, None, id="no-date"),
+        pytest.param(ESSAY_PLAIN, NOV_25, (AS_READ, AS_READ), None, NOV_25, id="saved-stands"),
+    ],
+)
+def test_a_group_s_due_question_and_written_date_follow_the_dates_in_play_in_every_order(
+    words: str,
+    saved_due: date | None,
+    typed: tuple[date | None | str, ...],
+    offered: tuple[date, ...] | None,
+    written: date | None,
+) -> None:
+    """Notes of two or three weeks going to the saved Essay that holds the first week's: a
+    date the family set on any card is in play, the held card's included; a held note's own
+    untouched date is not. Two or more dates in play are asked, the saved one first, with no
+    choice of keeping none; one date in play is written with no question; while unanswered
+    the saved date, or none, stands. Each answer is what is written. Every order of the
+    members gives the same."""
+    members = essay_weeks(words, *typed)
+    saved = essay_holding(members[0], saved_due)
+
+    asked, due, ready = asked_and_written(members, saved)
+
+    assert asked == ([] if offered is None else [(offered, False)])
+    assert (due, ready) == (written, offered is None)
+    for answer in offered or ():
+        assert asked_and_written(members, saved, answer) == (asked, answer, True)
+
+
+@pytest.mark.parametrize(
+    ("typed", "offered", "written"),
+    [
+        pytest.param((NOV_25, None), None, NOV_25, id="first"),
+        pytest.param((None, NOV_25), None, NOV_25, id="second"),
+        pytest.param((NOV_25, NOV_24), (NOV_24, NOV_25), None, id="both"),
+        pytest.param((None, None), None, None, id="neither"),
+    ],
+)
+def test_notes_going_to_a_new_assignment_use_the_same_dates_in_play_as_a_saved_one(
+    typed: tuple[date | None, ...], offered: tuple[date, ...] | None, written: date | None
+) -> None:
+    """Two notes that set no date going to one new assignment: a family date on either card
+    is the one date in play and is written with no question, whichever member comes first;
+    two different dates are asked and nothing is written until one is answered."""
+    members = essay_weeks(ESSAY_PLAIN, *typed)
+
+    asked, due, ready = asked_and_written(members, None)
+
+    assert asked == ([] if offered is None else [(offered, False)])
+    assert (due, ready) == (written, offered is None)
+    for answer in offered or ():
+        assert asked_and_written(members, None, answer) == (asked, answer, True)
+
+
+def test_the_dates_in_play_name_the_saved_date_first_and_leave_out_a_held_note_s_own() -> None:
+    """The dates in play of a destination: the saved assignment's date as saved, then each
+    card date in order, a family date on the held card among them and the held note's own
+    untouched date left out."""
+    held, later = essay_weeks(ESSAY_DATED, AS_READ, NOV_25)
+    typed_held, as_read = essay_weeks(ESSAY_DATED, NOV_25, AS_READ)
+
+    assert review.dates_in_play([held, later], essay_holding(held, None)) == (
+        ("piece_date", NOV_25),
+    )
+    assert review.dates_in_play([as_read, typed_held], essay_holding(typed_held, NOV_24)) == (
+        ("as_saved", NOV_24),
+        ("piece_date", NOV_20),
+        ("piece_date", NOV_25),
+    )
+    assert review.dates_in_play([held, later], None) == (
+        ("piece_date", NOV_20),
+        ("piece_date", NOV_25),
+    )
+    assert review.dates_in_play([later, held], None) == review.dates_in_play([held, later], None)
+    assert review.dates_in_play([typed_held, as_read], essay_holding(typed_held, NOV_24)) == (
+        review.dates_in_play([as_read, typed_held], essay_holding(typed_held, NOV_24))
+    )
+
+
+@pytest.mark.parametrize(
+    ("saved_due", "typed", "written"),
+    [
+        pytest.param(NOV_20, NOV_25, NOV_25, id="typed-over-a-saved-date"),
+        pytest.param(NOV_20, None, None, id="cleared"),
+        pytest.param(None, NOV_25, NOV_25, id="typed-where-none-is-saved"),
+        pytest.param(NOV_20, AS_READ, NOV_20, id="untouched"),
+    ],
+)
+def test_a_lone_held_card_writes_the_date_the_family_set_on_it_with_no_question(
+    saved_due: date | None, typed: date | None | str, written: date | None
+) -> None:
+    """One card the saved Essay already holds, alone: the date the family typed or cleared on
+    it is written with no due-date question, whatever the saved date; untouched, the saved
+    date stands."""
+    [card] = essay_weeks(ESSAY_DATED, typed)
+    saved = essay_holding(card, saved_due)
+
+    assert asked_and_written([card], saved) == ([], written, True)
+
+
+def test_a_lone_note_s_own_date_on_an_undated_assignment_is_asked_beside_keeping_none() -> None:
+    """One later week's note that sets its own date, going to the saved Essay with no due
+    date: the due date is asked with that date beside keeping no due date, and nothing is
+    written while it is open."""
+    held, later = essay_weeks(ESSAY_DATED, AS_READ, AS_READ)
+    saved = essay_holding(held, None)
+
+    assert asked_and_written([later], saved) == ([((NOV_20,), True)], None, False)
+    assert asked_and_written([held, later], saved) == ([((NOV_20,), True)], None, False)
+
+
+def test_a_due_date_answer_s_digest_names_the_set_it_was_chosen_among_in_any_order() -> None:
+    """The digest a due-date answer is stored with is of the answers offered beside it: the
+    same in any order of them, another once a date joins, leaves or changes."""
+    offered = ["2026-11-20", "2026-11-25"]
+
+    assert review.offered_digest(offered) == review.offered_digest(reversed(offered))
+    assert review.offered_digest(offered) != review.offered_digest([*offered, "2026-11-27"])
+    assert review.offered_digest(offered) != review.offered_digest(offered[:1])
+    assert review.offered_digest(offered) != review.offered_digest(["2026-11-20", "2026-11-27"])
+    assert review.offered_digest(["none", "2026-11-20"]) != review.offered_digest(["2026-11-20"])

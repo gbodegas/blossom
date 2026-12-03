@@ -59,6 +59,7 @@ from blossom.screenshot_review import (
     Validation,
     answer_names,
     assignment_of,
+    chosen_among,
     date_target,
     date_values,
     dates_key,
@@ -823,6 +824,10 @@ class ReviewState:
     )
     """These pieces worked out with other corrections, from the tables this state was read from,
     with no further read of the record."""
+    asked_again: frozenset[tuple[str, str]] = frozenset()
+    """The due-date answers, by kind and subject, held for other answers than their questions
+    offer as the cards and the record stand (``offered_digest``): each question is asked again
+    with nothing chosen, and a press's own choice of one is not drawn as chosen."""
 
     @property
     def by_name(self) -> dict[str, Piece]:
@@ -1044,6 +1049,16 @@ def _review_state(
     for name, value in (defaults_posted or {}).items():
         if name in stored and value_json(stored[name]) == value:
             defaulted.add(name)
+    # A due-date answer stands only for the answers it was chosen among: its stored digest is
+    # compared with the answers its question offers as the cards and the record stand.
+    asked_again: set[tuple[str, str]] = set()
+    for unit in validate(pieces, mapping, rows, picks, saved, {}).units:
+        for question in unit.questions:
+            key = (question.kind, question.subject)
+            held = tables.answers.get(key)
+            if question.kind == "due" and held and not chosen_among(held[1], question):
+                values.pop(key, None)
+                asked_again.add(key)
     dates = {
         key: value
         for key, value in values.items()
@@ -1250,6 +1265,7 @@ def _review_state(
         lambda typed: tuple(
             pieces_from(tables.readings, split, tables.discards, now, typed, due_read, joined)[0]
         ),
+        frozenset(asked_again),
     )
 
 

@@ -55,6 +55,7 @@ from blossom.screenshot_review import (
     field_most,
     instruction_index,
     joined_of,
+    offered_digest,
     typed_day,
     usable_correction,
     value_json,
@@ -457,10 +458,16 @@ def _answer(
     subject: str,
     value: str,
     corrections: Corrections,
+    among: Collection[str] | None = None,
 ) -> AnswerToKeep:
+    """An answer as it is kept. A due-date answer is kept with the digest of the answers its
+    page offered (``among``, ``offered_digest``): it stands only while those are the answers
+    offered."""
     piece = state.by_name.get(subject) if kind == "destination" else None
     if piece is not None:
         digest = piece_digest(piece, corrections)
+    elif kind == "due" and among is not None:
+        digest = offered_digest(among)
     else:
         row = _row_of(state, kind, subject)
         digest = correction_digest(None if row is None else corrections.get(row))
@@ -813,7 +820,7 @@ def read_review(
             value = _destination(values[0])
         else:
             value = values[0]
-        answers.append(_answer(state, kind, subject, value, corrections))
+        answers.append(_answer(state, kind, subject, value, corrections, offered.get(name)))
     blank = [
         _field(name)
         for name in offered

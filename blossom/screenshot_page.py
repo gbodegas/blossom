@@ -48,7 +48,9 @@ from blossom.screenshot_review import (
     dest_kind,
     earlier_occurrences,
     facts,
+    family_dated,
     field_most,
+    gives_a_date,
     holds_note,
     joined_subject,
     kind_question,
@@ -108,6 +110,7 @@ SAID: Final = {
     "no_assigned": "no assigned date",
     "no_due": "no due date",
     "keep_no_due": "Keep no due date",
+    "family_date_kept": "The date you entered, {day}, will also be kept with this assignment.",
     "use_note_date": "Use {day} from the screenshot",
     "has_words": "Has this card's words",
     "lacks_words": "Doesn't have this card's words",
@@ -1817,6 +1820,8 @@ def _dest_label(
     state: ReviewState, entry: PreviewEntry, labels: Mapping[str, str], title: str
 ) -> str:
     if entry.stands_for is None:
+        if "due" in entry.open_questions:
+            return f"A new {title}"
         due = f"due {day_text(entry.due)}" if entry.due else SAID["no_due"]
         return f"A new {title}, {due}"
     label = labels[entry.stands_for]
@@ -1882,6 +1887,13 @@ def _whose_due(
     return "The school's"
 
 
+def _family_set(members: Sequence[Piece], row: SavedRow | None, day: date) -> bool:
+    """Whether a date the due question offered from the cards is one the family entered:
+    every card that gives it (``gives_a_date``) has it in place of its note's own."""
+    giving = [m for m in members if m.due == day and gives_a_date(m, row)]
+    return bool(giving) and all(family_dated(m) for m in giving)
+
+
 def _effect_lines(
     state: ReviewState,
     entry: PreviewEntry,
@@ -1914,9 +1926,12 @@ def _effect_lines(
     if "due" in asked and entry.due is not None and "due" not in entry.open_questions:
         others = [(tag, d) for tag, d in asked["due"].options if d != entry.due]
         for tag, other in others:
+            chosen = f"Due {day_text(entry.due)}, as you chose. "
+            if tag != "as_saved" and _family_set(members, row, other):
+                lines.append(chosen + SAID["family_date_kept"].format(day=day_text(other)))
+                continue
             lines.append(
-                f"Due {day_text(entry.due)}, as you chose. "
-                f"{_whose_due(state, row, members, tag, other)} {day_text(other)} is "
+                f"{chosen}{_whose_due(state, row, members, tag, other)} {day_text(other)} is "
                 "kept beside it, and her page will say the sources disagree."
             )
     if "assigned" in asked and entry.assigned and "assigned" not in entry.open_questions:
@@ -1967,11 +1982,13 @@ def _card_head(
     then the assigned date, what saving does and the kind it writes or keeps. While a due-date
     question that offers keeping no due date is open (``DUE_OR_NONE``) it says nothing of
     what saving does: that depends on the answer, which a page shows before a Save applies
-    it."""
+    it. While a due-date question between dates is open it states no due date and nothing of
+    what saving does: the date is the family's to choose."""
     row = state.rows.get(entry.stands_for) if entry.stands_for else None
     members = sorted((state.by_name[n] for n in entry.pieces), key=lambda p: p.name)
     lead = members[0]
     course, title = (row.course, row.title) if row is not None else (lead.course, lead.title)
+    due_open = "due" in entry.open_questions
     due = f"Due {long_day(entry.due)}" if entry.due else SAID["no_due_line"]
     words: tuple[tuple[str, str], ...] = ()
     if entry.nothing_new:
@@ -1984,7 +2001,7 @@ def _card_head(
         words = tuple((lead_in, text) for text in entry.adds)
     kind = _kind_line(entry, row, lead)
     quiet = [_assigned_line(entry, row, members)]
-    if DUE_OR_NONE not in entry.open_questions:
+    if DUE_OR_NONE not in entry.open_questions and not due_open:
         quiet.append(effect if kind is None else f"{effect} {kind}")
     if not entry.nothing_new and not entry.adds:
         quiet.insert(0, SAID["no_new_words"])
@@ -1992,7 +2009,7 @@ def _card_head(
     return CardHead(
         course,
         title,
-        due,
+        None if due_open else due,
         words,
         tuple(quiet),
         tuple(_effect_lines(state, entry, labels, until, last_open)),
@@ -2684,8 +2701,9 @@ def rows_shown(
     )
     shown_units = _unresolved_ticks(shown_units, unresolved or {})
     marks = own | {state.by_name[name].key for name in own if name in state.by_name}
+    again = frozenset(answer_field(kind, subject) for kind, subject in state.asked_again)
     names, splits, shown_units, not_carried, beyond_its_save = _carried(
-        names, splits, shown_units, choices or {}, conflicted or {}, marks
+        names, splits, shown_units, choices or {}, conflicted or {}, marks, again
     )
     asked_fields: list[tuple[str, Sequence[str]]] = [
         *((q.field, [o[0] for o in q.options]) for q in names),
@@ -3085,6 +3103,7 @@ def _carried(
     choices: Mapping[str, tuple[str, ...]],
     conflicted: Mapping[str, tuple[str, ...]],
     marks: frozenset[str] = frozenset(),
+    asked_again: frozenset[str] = frozenset(),
 ) -> tuple[list[NameQuestion], tuple[Question, ...], list[UnitShown], bool, bool]:
     """Everything on the page that asks, as a refused press sent it, for an instruction conflict or
     a kept row that isn't on the record: its choices checked as posted, "Not saved yet." on each
@@ -3096,7 +3115,9 @@ def _carried(
     marks what's shown and changes no field or option the page signs, so the next post meets every
     check as it would. The groups' ticks come back as posted through ``selected``, with
     no such note: they aren't answers the record holds, and beside "Save this assignment" it would
-    read as about the homework."""
+    read as about the homework. A due-date answer chosen among other dates than its question
+    offers (``asked_again``, by field) is never checked as posted: the question is asked again
+    with nothing chosen."""
     if not choices:
         return list(names), tuple(splits), list(units), False, False
     seen: set[str] = set()
@@ -3128,6 +3149,8 @@ def _carried(
         if asked.field not in choices:
             return asked
         options = as_posted(asked.field, asked.options)
+        if asked.field in asked_again:
+            options = asked.options
         notes = ((SAID["conflict"], ""), *asked.notes) if asked.field in conflicted else asked.notes
         return dataclasses.replace(
             asked, options=options, notes=notes, unsaved=differs(asked.options, options)
