@@ -1268,12 +1268,19 @@ def with_family_deadline(reading: Reading, day: date | None, *, now: datetime) -
     task = reading.teacher_note
     if task is None or day == task.deadline:
         return reading
+    left = without_note_deadline(reading)
+    return left if day is None else family_due(left, day, now=now)
+
+
+def without_note_deadline(reading: Reading) -> Reading:
+    """The reading with no due date, no claim seen in a teacher's note and no origin for a
+    due date: a note's words kept without the deadline the note settles. Nothing is changed
+    in place."""
     claims = tuple(said for said in reading.claims if said.seen_in != TEACHER_NOTE)
     origins = {
         name: channel for name, channel in reading.field_origins.items() if name != "due_date"
     }
-    left = dataclasses.replace(reading, due_date=None, claims=claims, field_origins=origins)
-    return left if day is None else family_due(left, day, now=now)
+    return dataclasses.replace(reading, due_date=None, claims=claims, field_origins=origins)
 
 
 def family_due(reading: Reading, day: date, *, now: datetime) -> Reading:
@@ -2522,12 +2529,17 @@ class _OnRecord:
 
     def noted(self, assignment_id: str) -> set[tuple[str, date | None]]:
         """The school's instructions kept under a row, each by its words, single-spaced,
-        and the day it was first read under; none where they can't be read, so nothing is
-        taken as saved there."""
+        and the day it was first read under, and again with each further school day
+        remembered for it; none where they can't be read, so nothing is taken as saved
+        there."""
         standing = self._kept[2].readable.get(assignment_id)
         if standing is None:
             return set()
-        return {(" ".join(item.text.split()), item.card_day) for item in standing.kept}
+        first: set[tuple[str, date | None]] = {
+            (" ".join(item.text.split()), item.card_day) for item in standing.kept
+        }
+        further = self._kept[2].further.get(assignment_id, frozenset())
+        return first | {(" ".join(text.split()), day) for text, day in further}
 
 
 def changes_for(

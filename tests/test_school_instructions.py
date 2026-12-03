@@ -1048,3 +1048,27 @@ def test_a_choice_that_stands_is_nothing_new_only_when_it_names_what_is_kept() -
     assert isinstance(settle(rows, [], choose(9, (A, B, C), A)), InstructionChoiceStale)
     assert isinstance(settle(rows, [], choose(2, (A, B, C), A)), InstructionChoiceStale)
     assert isinstance(settle(rows, [], choose(2, (A,), A)), InstructionChoiceStale)
+
+
+def test_a_further_school_day_is_remembered_once_for_a_kept_instruction(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A kept instruction listed again under a later school day: the day is remembered once,
+    beside the day the instruction was first read under, which stays the row's own. The
+    instruction's own day and words kept nowhere on the assignment add nothing."""
+    store = practice_store(tmp_path / "record.sqlite3")
+    name = target(store)
+    store.settle_school_instructions(
+        name, [seen(A)], None, authored_by="parent", now=NOW, today=TODAY
+    )
+    later = TODAY + timedelta(days=7)
+
+    first = store.remember_instruction_day(name, A, later)
+    again = store.remember_instruction_day(name, A, later)
+    own = store.remember_instruction_day(name, A, TODAY)
+    other = store.remember_instruction_day(name, B, later)
+    found = store.school_instruction_readings([name])
+
+    assert (first, again, own, other) == (True, False, False, False)
+    assert found.further == {name: frozenset({(A, later)})}
+    assert [(item.text, item.card_day) for item in found.readable[name].kept] == [(A, TODAY)]

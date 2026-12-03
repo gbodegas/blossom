@@ -28,6 +28,7 @@ from blossom.school_instructions import to_wire
 from blossom.screenshot_review import (
     JOINED,
     KINDS,
+    NO_DUE,
     UNJOINED,
     ChangeTold,
     Corrections,
@@ -105,6 +106,8 @@ SAID: Final = {
     "no_words": "no instructions",
     "no_assigned": "no assigned date",
     "no_due": "no due date",
+    "keep_no_due": "Keep no due date",
+    "use_note_date": "Use {day} from the screenshot",
     "has_words": "Has this card's words",
     "lacks_words": "Doesn't have this card's words",
     "no_new_words": "No new words.",
@@ -1794,6 +1797,14 @@ def _date_question(state: ReviewState, q: DateQuestion, dest_label: str) -> Ques
         )
         for source, day in q.options
     )
+    if q.no_date:
+        options = (
+            (NO_DUE, SAID["keep_no_due"], stored == NO_DUE),
+            *(
+                (value, SAID["use_note_date"].format(day=f"{day:%B} {day.day}"), checked)
+                for (value, _, checked), (_, day) in zip(options, q.options, strict=True)
+            ),
+        )
     legend = f"{'Due date' if q.kind == 'due' else 'Assigned date'} for {dest_label}"
     return Question(answer_field(q.kind, q.subject), legend, options)
 

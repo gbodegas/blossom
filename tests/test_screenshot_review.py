@@ -1488,3 +1488,16 @@ def test_one_option_left_unchosen_is_asked() -> None:
 
     assert asked.asks
     assert not chosen.asks
+
+
+def test_a_card_from_the_schools_list_fills_a_missing_due_date_with_no_question() -> None:
+    """A card read from the school's list that lands on a saved assignment with no due date
+    asks no due date and writes its own: the choice of keeping no due date is asked only of
+    a teacher's note."""
+    card = piece("a", FRI)
+    saved = row("r1", None)
+
+    asked = review.date_questions(("id", "r1"), [card], saved)
+
+    assert asked == []
+    assert review.written_dates([card], saved, asked, {}) == (FRI, None, True)

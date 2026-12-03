@@ -6878,3 +6878,45 @@ def test_an_ordinary_note_under_a_subject_heading_is_offered_unticked_and_saves_
         ("English 8", "Study the vocabulary on page 12", None),
     ]
     assert words == {"Study the vocabulary on page 12": [PLAIN_LINE]}
+
+
+FIRST_SCHOOL_WEEK = TWO_SCHOOL_WEEKS.split("\n11/09/2026", 1)[0]
+"""The note under its first school day alone."""
+NEXT_SCHOOL_WEEK = (
+    "Homework for Wren\n11/09/2026 - Monday\nSpanish -\nSpelling packet due Friday.\n"
+)
+"""The same note under the next Monday alone."""
+
+
+def test_a_note_remembered_under_a_later_school_day_is_already_saved_when_pasted(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A note saved under its first school day and pasted under the next week's asks whether
+    it is the same assignment. With that later day remembered for the kept words, as a
+    screenshot's Save remembers it where the family answers that it is the same homework, the
+    later week pasted is a card saved already, selected, asking nothing, and its Save changes
+    no table of the record."""
+    with client_in(tmp_path, today="2026-11-09") as client:
+        page = homework_selected(client, FIRST_SCHOOL_WEEK)
+        assert client.post("/parent/inbox/keep", data=ticked_form(page)).status_code == 303
+        store = store_of(client)
+        [row] = store.all_assignments()
+        asked = homework_selected(client, NEXT_SCHOOL_WEEK)
+        remembered = store.remember_instruction_day(
+            row.assignment_id, "Spelling packet due Friday.", datetime.date(2026, 11, 9)
+        )
+        again = client.post("/parent/inbox/read", data={"text": NEXT_SCHOOL_WEEK}).text
+        before = every_row(client)
+        kept = client.post("/parent/inbox/keep", data=ticked_form(again))
+        after = every_row(client)
+        rows = store_of(client).all_assignments()
+
+    shown = card(again, "Spelling packet")
+    assert 'name="occurrence-' in card(asked, "Spelling packet")
+    assert remembered is True
+    assert '<span class="pill">Already saved</span>' in shown
+    assert 'name="occurrence-' not in shown
+    assert numbers(again, r'<input type="checkbox" name="take-(\d+)" value="1" checked>')
+    assert kept.status_code in (200, 303)
+    assert after == before
+    assert rows == [row]

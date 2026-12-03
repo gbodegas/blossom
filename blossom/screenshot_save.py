@@ -59,10 +59,12 @@ from blossom.screenshot_review import (
     answer_names,
     assignment_of,
     date_target,
+    date_values,
     dates_key,
     defaults,
     destination_kind,
     drawn_from,
+    earlier_occurrence,
     earlier_occurrences,
     entries,
     holds_note,
@@ -71,6 +73,8 @@ from blossom.screenshot_review import (
     instruction_index,
     joined_of,
     joined_subject,
+    keeps_no_due,
+    note_of,
     piece_as_read,
     pieces_from,
     preview,
@@ -84,6 +88,7 @@ from blossom.screenshot_review import (
     title_key,
     typed_day,
     typed_rename,
+    undated_landing,
     unit_name,
     usable_correction,
     validate,
@@ -371,7 +376,8 @@ def rows_and_due_origins(
         if (channel := item.origins.get("due_date")) is not None
     }
     names = [a.assignment_id for a in everything]
-    readable = record.school_instruction_readings(names).readable
+    found = record.school_instruction_readings(names)
+    readable = found.readable
     if not claims:
         claimed: Mapping[str, Sequence[SourceRecord]] = {}
     elif strict:
@@ -382,6 +388,7 @@ def rows_and_due_origins(
     for item in everything:
         standing = readable.get(item.assignment_id)
         kept = () if standing is None else standing.kept
+        further = () if standing is None else found.further.get(item.assignment_id, ())
         words = frozenset(i.text for i in kept)
         current = () if standing is None else standing.texts
         out[item.assignment_id] = SavedRow(
@@ -394,7 +401,8 @@ def rows_and_due_origins(
             current[0] if current else None,
             max(0, len(current) - 1),
             str(item.kind.value),
-            frozenset((" ".join(i.text.split()), i.card_day) for i in kept),
+            frozenset((" ".join(i.text.split()), i.card_day) for i in kept)
+            | frozenset((" ".join(text.split()), day) for text, day in further),
             frozenset(
                 (said.channel, said.asserted_value, said.seen_in)
                 for said in claimed.get(item.assignment_id, [])
@@ -1155,11 +1163,11 @@ def _review_state(
             beside = checked_beside(unit.unit, these, checked, mapping, rows, saved)
             found: list[tuple[PreviewEntry, ...]] = []
             ready_each = True
-            for days in itertools.product(*(q.options for q in unit.questions)):
+            for days in itertools.product(*(date_values(q) for q in unit.questions)):
                 for kinds_given in itertools.product(*(KINDS for _ in unit.kind_questions)):
                     dated = {
-                        (q.kind, q.subject): day.isoformat()
-                        for q, (_, day) in zip(unit.questions, days, strict=True)
+                        (q.kind, q.subject): day
+                        for q, day in zip(unit.questions, days, strict=True)
                     } | {
                         ("kind", q.subject): kind
                         for q, kind in zip(unit.kind_questions, kinds_given, strict=True)
@@ -1936,7 +1944,10 @@ def _write(
     row's, the earlier-pick decision, unless one for that name already lands there, the row holds
     the words and school day of the teacher's note it was read from, the row is one saved under
     another title that the review asked about (``saved_under_another_title``), or the card's title
-    is the one this save gave the row."""
+    is the one this save gave the row. Where the family keeps no due date for a teacher's note
+    (``keeps_no_due``), the note lands without the deadline it settles. A teacher's note landed
+    on a row that keeps its words under another school day has its own school day remembered
+    for those words, in the save's transaction (``remember_instruction_day``)."""
     by_name = state.by_name
     members = sorted((by_name[n] for n in names), key=lambda p: p.name)
     row = state.rows.get(dest[1]) if dest[0] != "new" else None
@@ -1976,11 +1987,18 @@ def _write(
         choice = InstructionChoice(
             change.instructions_revision, shown, applies, none_applies=not applies
         )
-    readings = tuple(landing(record, p.reading, target) for p in members if p.reading)
+    landed = [undated_landing(p) for p in members] if keeps_no_due(asked, state.values) else members
+    readings = tuple(landing(record, p.reading, target) for p in landed if p.reading)
     dates = dict.fromkeys(range(len(readings)), (due, assigned))
     _keep(record, target, readings, choice, dates, kinds(len(readings)), now, today)
     if due is None and row is not None and row.due is not None:
         _cleared_due(record, target)
+    for piece in members:
+        noted = note_of(piece)
+        if noted is None or noted[1] is None or row is None:
+            continue
+        if earlier_occurrence(piece, row):
+            record.remember_instruction_day(target, noted[0], noted[1])
     new_title = proposed_title(members, row, state.rows)
     if new_title is not None:
         _titled(record, target, new_title)

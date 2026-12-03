@@ -76,7 +76,8 @@ class SavedRow:
     kind: str | None = None
     noted: frozenset[tuple[str, date | None]] = frozenset()
     """Every school instruction kept under it, by its words, single-spaced, and the school
-    day it was first read under, as the record recognizes a teacher's note."""
+    day it was first read under, as the record recognizes a teacher's note; and again with
+    each further school day the record remembers for those words."""
     claims: frozenset[tuple[SourceChannel, str, str | None]] = frozenset()
     """Every due-date claim the record keeps under it, by its channel, the date it asserts and
     where it was seen."""
@@ -845,6 +846,43 @@ class DateQuestion:
     options: tuple[tuple[str, date], ...]
     """``(as_saved, day)`` for the saved date, ``(piece_date, day)`` for each piece's."""
     pieces: tuple[str, ...]
+    no_date: bool = False
+    """Whether the question also offers keeping no due date, answered ``NO_DUE``: asked where
+    a teacher's note sets a date and the saved assignment chosen for it has none."""
+
+
+NO_DUE: Final = "none"
+"""The stored answer of a due-date question that keeps the saved assignment with no due date."""
+
+
+def date_values(question: DateQuestion) -> tuple[str, ...]:
+    """Each answer a date question takes, as it is stored: ``NO_DUE`` first where it is
+    offered, then each date it offers."""
+    days = tuple(day.isoformat() for _, day in question.options)
+    return (NO_DUE, *days) if question.no_date else days
+
+
+def keeps_no_due(questions: Iterable[DateQuestion], answers: Mapping[tuple[str, str], Any]) -> bool:
+    """Whether a due-date question among these is answered with keeping no due date."""
+    return any(
+        q.kind == "due" and q.no_date and answers.get((q.kind, q.subject)) == NO_DUE
+        for q in questions
+    )
+
+
+def from_note_alone(piece: Piece) -> bool:
+    """Whether a piece's due date is the deadline the teacher's note it was read from
+    settles, with no date the family set in its place."""
+    task = None if piece.reading is None else piece.reading.teacher_note
+    return task is not None and piece.due is not None and piece.due == task.deadline
+
+
+def undated_landing(piece: Piece) -> Piece:
+    """A piece read from a teacher's note as it lands where the family keeps no due date:
+    its reading without the deadline the note settles and without the note's claim of it."""
+    if piece.reading is None or piece.reading.teacher_note is None:
+        return piece
+    return dataclasses.replace(piece, reading=intake.without_note_deadline(piece.reading))
 
 
 def subject_for(dest: tuple[str, ...], names: Iterable[str]) -> str:
@@ -878,7 +916,10 @@ def date_questions(
     """The due date asked where the pieces differ or differ from the saved one, and the assigned
     date asked where a saved one differs from a piece's or the pieces differ. A piece read from
     a teacher's note the saved one holds by its words and school day asks no due date: the
-    saved one's stands."""
+    saved one's stands. Where the saved one has no due date and the one date the pieces give
+    is the deadline a teacher's note settles, the due date is asked with that date beside
+    keeping no due date (``DateQuestion.no_date``); a card read from the school's list
+    fills the date with no question."""
     out: list[DateQuestion] = []
     names = tuple(sorted(p.name for p in members))
     subject = subject_for(dest, names)
@@ -888,6 +929,13 @@ def date_questions(
     if row is not None and row.due is not None and dues and (len(dues) > 1 or dues[0] != row.due):
         due_options = (("as_saved", row.due), *(("piece_date", d) for d in dues if d != row.due))
         out.append(DateQuestion("due", subject, due_options, names))
+    elif (
+        row is not None
+        and row.due is None
+        and len(dues) == 1
+        and all(from_note_alone(p) for p in members if p.due is not None and not holds_note(p, row))
+    ):
+        out.append(DateQuestion("due", subject, (("piece_date", dues[0]),), names, no_date=True))
     elif len(dues) > 1:
         out.append(DateQuestion("due", subject, tuple(("piece_date", d) for d in dues), names))
     days = sorted({p.assigned for p in members if p.assigned is not None})
@@ -908,10 +956,9 @@ def date_questions(
 
 
 def date_answered(question: DateQuestion, answers: Mapping[tuple[str, str], Any]) -> bool:
-    """Whether a date question's stored answer is one of the dates it offers; an answer
+    """Whether a date question's stored answer is one of the answers it offers; an answer
     given for options a correction changed is no answer."""
-    got = answers.get((question.kind, question.subject))
-    return any(day.isoformat() == got for _, day in question.options)
+    return answers.get((question.kind, question.subject)) in date_values(question)
 
 
 def family_dated(piece: Piece) -> bool:
@@ -931,7 +978,8 @@ def written_dates(
     an unanswered due date counts as the saved one. Where every piece was read from a teacher's
     note the saved one holds by its words and school day, the due date is the saved one, none
     included, unless the family set or cleared one on a piece (``family_dated``): then it is
-    the family's."""
+    the family's. A due-date question that offers keeping no due date writes none while it is
+    open and where that is its answer."""
     ready = True
     if row is not None and members and all(holds_note(p, row) for p in members):
         given = [p.due for p in members if family_dated(p)]
@@ -950,7 +998,10 @@ def written_dates(
     for question in questions:
         got = answers.get((question.kind, question.subject))
         chosen = next((d for _, d in question.options if d.isoformat() == got), None)
-        if chosen is None:
+        if question.no_date and chosen is None:
+            due = None
+            ready = ready and got == NO_DUE
+        elif chosen is None:
             ready = False
         elif question.kind == "due":
             due = chosen
@@ -1507,7 +1558,9 @@ def preview(
     writes_nothing: Callable[[Piece, str], bool] = lambda p, t: True,
 ) -> list[PreviewEntry]:
     """One entry per chosen destination. "Nothing new" holds only when saving writes nothing at
-    all there: no words, no date moved or filled, no kind, no title, no open question. Its digest
+    all there: no words, no date moved or filled, no kind, no title, no open question. Where
+    the family keeps no due date for a teacher's note, the record's test reads the note as it
+    lands then, without its deadline (``undated_landing``). Its digest
     holds everything its lines read: the dates, words and proposed title it writes, the kind the
     assignment is left with (``kind_left``), and of the saved row it lands on, the dates, words,
     kind, class and title its lines name, and whether
@@ -1549,7 +1602,12 @@ def preview(
             and new_title is None
             and not open_questions
             and not (revision is not None and choice is None)
-            and all(writes_nothing(m, row.assignment_id) for m in members)
+            and all(
+                writes_nothing(
+                    undated_landing(m) if keeps_no_due(asked, answers) else m, row.assignment_id
+                )
+                for m in members
+            )
         )
         overlap = tuple(
             sorted(
