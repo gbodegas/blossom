@@ -67182,22 +67182,27 @@ def test_a_note_linked_for_one_class_names_its_day_until_the_other_is_recorded(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The later week's note read and sent to the English 8 Essay as English 9 with Find under
-    another name. The same screenshot read again with "English 8" typed: the Essay holds the
-    day for the class it was read under, so the card asks "Where it goes". Sent there, the page
-    names the day and the Save counts one update; the same again is already saved."""
+    another name. The same screenshot read again starts with the Essay selected, for the class it
+    was read under. "English 8" typed and kept: the Essay is listed under "Where it goes" and
+    not selected, as nothing records the day for that class. Chosen there, the page names the day
+    and the Save counts one update. The same again, the Essay is selected by itself for the class
+    typed, and already saved."""
     shot = note_of_class("English 9", LATER_WEEK[1], UNDATED_ESSAY)
-    turns, legends = [], []
+    turns, legends, selected = [], [], []
     with here(open_settings(tmp_path)) as browser:
         target = first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
         for typed in (False, True, True):
             draft_id, page = read_again(browser, monkeypatch, shot)
             if typed:
+                as_read = going_to(page)
                 page = class_kept(browser, draft_id, page, "English 8")
                 legends += destination_legends(page)
+                selected.append((as_read, going_to(page)))
             shown = chosen_by_search(browser, draft_id, page, target)
             turns.append(saved_as_it_said(browser, draft_id, shown, target))
 
     assert legends == [screenshot_page.SAID["where"]] * 2
+    assert selected == [([target], []), ([target], [target])]
     assert turns == [({WEEK_DAYS[1]}, 0), ({WEEK_DAYS[1]}, 0), (set(), 0)]
 
 
@@ -67554,3 +67559,558 @@ def test_the_saved_due_date_typed_again_on_a_card_keeps_the_source_it_had(
     assert due_asked(shown) == ("", [])
     assert says(done, imports.counted(0, 1, 0, 0)), import_review_cases.page_text(done)
     assert (row.due_date, row.origins.get("due_date")) == (NOV_25, source)
+
+
+# ------------------------------------------------------------------ a class typed after a choice
+
+
+TYPED_WITH: Final = pytest.mark.parametrize("press", ["review", "keep", "later"])
+"""The presses that bring a typed class and take a choice back: Review changes, Keep these
+answers and Save review for later."""
+
+
+def class_boxes(page: str, course: str) -> dict[str, str]:
+    """This class for the class box of every card of the page, by its posted name, in page
+    order."""
+    subjects = fields_named(review_form(page), "correct:")
+    boxes = {f"correct:{s}": course for s in subjects if json.loads(s)[1] == "course"}
+    assert boxes, import_review_cases.page_text(page)
+    return boxes
+
+
+def typed_with(
+    browser: TestClient,
+    draft_id: str,
+    page: str,
+    typed: Mapping[str, str],
+    press: str = "review",
+    choose: Mapping[str, str] | None = None,
+) -> str:
+    """ "Correct what was read" pressed on each closed card this typing lands in, then this press
+    with the typing, any choices made beside it, and every group ticked: the page it leaves."""
+    opened = opened_for_typing(browser, draft_id, page, typed)
+    sent = page_post(opened, press, typed=typed, choose=choose, tick=units_on(opened))
+    return page_after(browser, draft_id, send(browser, draft_id, sent))
+
+
+def pressed(
+    browser: TestClient,
+    draft_id: str,
+    page: str,
+    press: str = "review",
+    choose: Mapping[str, str] | None = None,
+) -> str:
+    """This press with every group ticked and these choices, nothing typed: the page it leaves."""
+    sent = page_post(page, press, choose=choose, tick=units_on(page))
+    return page_after(browser, draft_id, send(browser, draft_id, sent))
+
+
+def going_to(page: str) -> list[str]:
+    """Where each card with a destination chosen goes, in page order: a saved assignment's id, or
+    "new"."""
+    chosen = [value for value, checked in destinations_offered(page) if checked]
+    return [str(screenshot_review.assignment_of(value) or "new") for value in chosen]
+
+
+def essay_of_two_classes(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, words: str, *more: tuple[str, str]
+) -> str:
+    """The English 8 Essay saved under the first Monday, with the History 8 note of the same words
+    for the second sent to it and saved, and any more notes, each by class and day: its id."""
+    target = first_week_saved(browser, monkeypatch, words)
+    for course, day in (("History 8", THREE_WEEKS[1]), *more):
+        draft_id, page = read_again(browser, monkeypatch, note_of_class(course, day, words))
+        saved_once(browser, draft_id, chosen_by_search(browser, draft_id, page, target))
+    return target
+
+
+def asks_where_it_goes(page: str, offered: int = 2) -> None:
+    """The page's one card lists what it listed with nothing chosen, links nothing, and the page
+    offers no Save."""
+    said = import_review_cases.page_text(page)
+    assert going_to(page) == [], said
+    assert len(destinations_offered(page)) == offered, said
+    assert LINKING.findall(said) == [], said
+    assert screenshot_page.SAID["already"] not in said, said
+    assert actions_of(page) == ["review"], said
+
+
+def save_writes_nothing(browser: TestClient, draft_id: str, page: str) -> None:
+    """Save pressed on the page with every group ticked and nothing else touched changes no table
+    of the record."""
+    before = record_tables(browser)
+    after = pressed(browser, draft_id, page, "save")
+    assert record_tables(browser) == before, import_review_cases.page_text(after)
+
+
+@CLASS_WORDS
+@TYPED_WITH
+@pytest.mark.parametrize("stood", [None, "keep", "later"], ids=["only-shown", "kept", "for-later"])
+def test_an_assignment_selected_for_the_class_read_is_asked_about_once_another_class_is_typed(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stood: str | None,
+    press: str,
+    words: str,
+) -> None:
+    """The English 8 Essay keeps the first Monday's note and remembers the same words for History 8
+    under the second. The first Monday's note is read as English 8: already saved, the Essay
+    selected, left so, kept or saved for later. "History 8" typed on its card takes the Essay
+    back: it is listed and not chosen, also after a reload where the class was saved, and a Save
+    writes nothing, so the History 8 note is still asked about. Chosen on the page that shows the
+    class, the Essay is named with the day and one update is counted, and the same note of either
+    class is already saved, read or pasted."""
+    first = THREE_WEEKS[0]
+    with here(open_settings(tmp_path)) as browser:
+        target = essay_of_two_classes(browser, monkeypatch, words)
+        draft_id, page = read_again(browser, monkeypatch, note_of_class("English 8", first, words))
+        started = going_to(page), screenshot_page.SAID["already"] in html.unescape(page)
+        if stood is not None:
+            pressed(browser, draft_id, page, stood)
+            page = loaded(browser, draft_id)
+        assert going_to(page) == [target]
+        typed = typed_with(browser, draft_id, page, class_boxes(page, "History 8"), press)
+        asks_where_it_goes(typed)
+        if press == "later":
+            typed = loaded(browser, draft_id)
+            asks_where_it_goes(typed)
+        save_writes_nothing(browser, draft_id, typed)
+        _, fresh = read_again(browser, monkeypatch, note_of_class("History 8", first, words))
+        pasted_unselected(browser, "History 8", "11/09/2026", words)
+        draft_id, page = read_again(browser, monkeypatch, note_of_class("English 8", first, words))
+        page = typed_with(browser, draft_id, page, class_boxes(page, "History 8"))
+        shown = sent_to(browser, draft_id, page, target)
+        before = noted_days(browser, target)
+        turn = saved_as_it_said(browser, draft_id, shown, target)
+        gained = noted_days(browser, target) - before
+        for course in ("English 8", "History 8"):
+            read_as_saved(browser, monkeypatch, note_of_class(course, first, words), course)
+            pasted_as_saved(browser, course, "11/09/2026", words)
+        essays = essays_by_class(browser)
+
+    assert started == ([target], True)
+    assert going_to(fresh) == []
+    assert destination_legends(fresh) == [SAME_HOMEWORK]
+    assert turn == ({WEEK_DAYS[0]}, 0)
+    assert gained == {(words, WEEK_DAYS[0], "History 8")}
+    assert essays == ["English 8"]
+
+
+@pytest.mark.parametrize("press", ["review", "later"])
+@pytest.mark.parametrize("answered_between", [False, True], ids=["unanswered", "essay-chosen"])
+def test_the_class_typed_back_selects_the_assignment_that_holds_the_note_again(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, answered_between: bool, press: str
+) -> None:
+    """ "History 8" typed on a note read as English 8, the Essay chosen again or not, then
+    "English 8" typed back: the Essay is selected and already saved, as on a fresh read, and the
+    Save changes no table."""
+    shot = note_of_class("English 8", THREE_WEEKS[0], UNDATED_ESSAY)
+    with here(open_settings(tmp_path)) as browser:
+        target = essay_of_two_classes(browser, monkeypatch, UNDATED_ESSAY)
+        draft_id, page = read_again(browser, monkeypatch, shot)
+        page = typed_with(browser, draft_id, page, class_boxes(page, "History 8"), press)
+        asks_where_it_goes(page)
+        if answered_between:
+            page = sent_to(browser, draft_id, page, target, "keep" if press == "later" else press)
+        page = typed_with(browser, draft_id, page, class_boxes(page, "English 8"), press)
+        said = import_review_cases.page_text(page)
+        save_writes_nothing(browser, draft_id, page)
+        essays = essays_by_class(browser)
+
+    assert going_to(page) == [target], said
+    assert screenshot_page.SAID["already"] in said
+    assert essays == ["English 8"]
+
+
+@pytest.mark.parametrize(
+    ("typed", "selected"),
+    [
+        pytest.param(("History 8", "History 8"), False, id="the-same-class-twice"),
+        pytest.param(("History 8", "Religion 8"), False, id="another-and-then-a-third"),
+        pytest.param(("Religion 8", "History 8"), False, id="a-third-and-then-another"),
+        pytest.param(("English  8",), True, id="its-own-with-two-spaces"),
+    ],
+)
+def test_classes_typed_one_after_another_leave_the_assignment_selected_only_for_its_own(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typed: tuple[str, ...],
+    selected: bool,
+) -> None:
+    """Classes typed in turn on a note read as English 8 that the Essay holds and remembers for
+    History 8 and Religion 8 under other days. Any other class leaves the Essay listed and not
+    chosen, and one that differs from its own only in spacing leaves it selected and already
+    saved. Either way the Save writes nothing."""
+    shot = note_of_class("English 8", THREE_WEEKS[0], UNDATED_ESSAY)
+    with here(open_settings(tmp_path)) as browser:
+        more = ("Religion 8", THREE_WEEKS[2])
+        target = essay_of_two_classes(browser, monkeypatch, UNDATED_ESSAY, more)
+        draft_id, page = read_again(browser, monkeypatch, shot)
+        for course in typed:
+            page = typed_with(browser, draft_id, page, class_boxes(page, course))
+            if not selected:
+                asks_where_it_goes(page)
+        said = import_review_cases.page_text(page)
+        save_writes_nothing(browser, draft_id, page)
+
+    assert going_to(page) == ([target] if selected else []), said
+    assert (screenshot_page.SAID["already"] in said) is selected
+
+
+def test_an_assignment_chosen_for_one_typed_class_is_asked_about_for_the_next(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Essay chosen on the page that shows "History 8", then "Religion 8" typed, for which it
+    remembers another day: no page has shown that class, so the Essay is asked about again and
+    the Save writes nothing."""
+    shot = note_of_class("English 8", THREE_WEEKS[0], UNDATED_ESSAY)
+    with here(open_settings(tmp_path)) as browser:
+        more = ("Religion 8", THREE_WEEKS[2])
+        target = essay_of_two_classes(browser, monkeypatch, UNDATED_ESSAY, more)
+        draft_id, page = read_again(browser, monkeypatch, shot)
+        page = typed_with(browser, draft_id, page, class_boxes(page, "History 8"))
+        page = sent_to(browser, draft_id, page, target)
+        chosen = going_to(page)
+        page = typed_with(browser, draft_id, page, class_boxes(page, "Religion 8"))
+        asks_where_it_goes(page)
+        save_writes_nothing(browser, draft_id, page)
+
+    assert chosen == [target]
+
+
+@pytest.mark.parametrize("kind", ["new", "existing"])
+@pytest.mark.parametrize("when", ["before", "with", "after"])
+def test_a_destination_chosen_before_or_with_a_typed_class_stands_only_where_it_is_new(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, when: str, kind: str
+) -> None:
+    """New work or the Essay chosen on a note read as English 8 before "History 8" is typed, in the
+    same press, or on the page that shows the class. New work always stands, and its Save adds a
+    History 8 Essay. The Essay chosen before or with the class is asked about and the Save writes
+    nothing; chosen after it, the Save links the day for History 8."""
+    shot = note_of_class("English 8", THREE_WEEKS[0], UNDATED_ESSAY)
+    with here(open_settings(tmp_path)) as browser:
+        target = essay_of_two_classes(browser, monkeypatch, UNDATED_ESSAY)
+        draft_id, page = read_again(browser, monkeypatch, shot)
+        pick = repeat_choice(page, kind)
+        if when == "before":
+            if kind == "existing":
+                page = pressed(browser, draft_id, page, choose=repeat_choice(page, "new"))
+                pick = repeat_choice(page, kind)
+            page = pressed(browser, draft_id, page, choose=pick)
+            assert going_to(page) == [target if kind == "existing" else "new"]
+        boxes = class_boxes(page, "History 8")
+        page = typed_with(browser, draft_id, page, boxes, choose=pick if when == "with" else None)
+        if when == "after":
+            asks_where_it_goes(page)
+            page = pressed(browser, draft_id, page, choose=repeat_choice(page, kind))
+        stands = kind == "new" or when == "after"
+        if stands:
+            page = pressed(browser, draft_id, page)
+            assert going_to(page) == [target if kind == "existing" else "new"]
+            saved_once(browser, draft_id, page)
+        else:
+            asks_where_it_goes(page)
+            save_writes_nothing(browser, draft_id, page)
+        essays = essays_by_class(browser)
+        linked = (UNDATED_ESSAY, WEEK_DAYS[0], "History 8") in noted_days(browser, target)
+
+    assert essays == ["English 8"] + (["History 8"] if kind == "new" else [])
+    assert linked is (kind == "existing" and when == "after")
+
+
+@pytest.mark.parametrize(("box", "value"), [("title", "Essay two"), ("due", "2026-11-25")])
+def test_a_title_or_date_typed_after_the_assignment_is_chosen_for_the_class_keeps_it(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, box: str, value: str
+) -> None:
+    """The Essay chosen on the page that shows "History 8", then a title or a due date typed on the
+    card: the Essay stays chosen, and its Save links the day for History 8 and adds nothing."""
+    shot = note_of_class("English 8", THREE_WEEKS[0], UNDATED_ESSAY)
+    with here(open_settings(tmp_path)) as browser:
+        target = essay_of_two_classes(browser, monkeypatch, UNDATED_ESSAY)
+        draft_id, page = read_again(browser, monkeypatch, shot)
+        page = typed_with(browser, draft_id, page, class_boxes(page, "History 8"))
+        page = sent_to(browser, draft_id, page, target)
+        typed = {f"correct:{box_subject(page, box)}": value}
+        page = typed_with(browser, draft_id, page, typed)
+        chosen, said = going_to(page), import_review_cases.page_text(page)
+        if box == "due" and due_asked(page)[0]:
+            page = due_answered(browser, draft_id, page, date.fromisoformat(value))
+        saved_once(browser, draft_id, page)
+        noted = noted_days(browser, target)
+        saved = {
+            str(row.assignment_id): row.course
+            for row in state_of(browser).project_state.all_assignments()
+            if row.course in ("English 8", "History 8")
+        }
+        own = source_on_its_page(browser, target)
+
+    assert chosen == [target], said
+    assert (UNDATED_ESSAY, WEEK_DAYS[0], "History 8") in noted
+    assert saved == {target: "English 8"}
+    assert (value if box == "title" else "Wednesday, November 25") in own, own
+
+
+@pytest.mark.parametrize("corrected", [0, 1], ids=["the-week-it-holds", "the-week-it-does-not"])
+def test_of_two_cards_on_one_assignment_only_the_one_it_held_is_asked_about_again(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, corrected: int
+) -> None:
+    """The first and third Mondays' notes read as English 8 and both sent to the Essay, which holds
+    the first, and "History 8" typed on one. On the week it holds, that card is asked about and
+    the Save links the other alone. On the other week, whose day it holds for neither class, both
+    stay, and the Save links that week for both its classes."""
+    days = (THREE_WEEKS[0], THREE_WEEKS[2])
+    words = UNDATED_ESSAY
+    with here(open_settings(tmp_path)) as browser:
+        target = essay_of_two_classes(browser, monkeypatch, words)
+        shots = [
+            (shot, note_of_class("English 8", day, words))
+            for shot, day in zip((RED, BLUE), days, strict=True)
+        ]
+        draft_id, page = read_review(browser, monkeypatch, *shots)
+        page = essay_cards_sent(browser, draft_id, answered(browser, draft_id, page), "existing")
+        both = going_to(page)
+        held = [
+            field.rsplit(":", 1)[-1]
+            for field, value, _, _ in destinations_drawn(page)
+            if "held" in json.loads(value)
+        ]
+        boxes = class_boxes(page, "History 8")
+        [own] = [f for f in boxes if any(key in f for key in held) is (corrected == 0)]
+        page = typed_with(browser, draft_id, page, {own: "History 8"})
+        chosen = going_to(page)
+        before = noted_days(browser, target)
+        pressed(browser, draft_id, page, "save")
+        gained = noted_days(browser, target) - before
+        essays = essays_by_class(browser)
+
+    assert both == [target, target]
+    assert chosen == ([target] if corrected == 0 else [target, target])
+    third: set[tuple[Any, ...]] = {(words, WEEK_DAYS[2])}
+    if corrected == 1:
+        third |= {(words, WEEK_DAYS[2], "History 8")}
+    assert gained == third
+    assert essays == ["English 8"]
+
+
+@pytest.mark.parametrize("how", ["correct", "refused"])
+def test_a_class_carried_by_a_press_that_decides_nothing_is_judged_by_the_next(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """ "History 8" typed and carried by "Correct what was read" on another card, or by a Review
+    changes refused whole for a title cleared beside it: the page gives the Essay back as posted.
+    The next press, a Save, writes nothing for the card and returns it with nothing chosen."""
+    words = UNDATED_ESSAY
+    first = THREE_WEEKS[0]
+    with here(open_settings(tmp_path)) as browser:
+        target = essay_of_two_classes(browser, monkeypatch, words)
+        shot = homework_answer(
+            headings=[{"text": first, "y": 150, "uncertain": None}],
+            cards=[
+                note_card("English 8", words, 200),
+                homework_card(
+                    course="Art 8",
+                    title="Sketch",
+                    footer="Due (11/20/2026)",
+                    y_top=300,
+                    y_bottom=380,
+                ),
+            ],
+        )
+        draft_id, page = read_again(browser, monkeypatch, shot)
+        [(own, _)] = [
+            (field, value)
+            for field, value in class_boxes(page, "History 8").items()
+            if field == f"correct:{box_subject(page, 'course', 0)}"
+        ]
+        typed = {own: "History 8"}
+        opened = opened_for_typing(browser, draft_id, page, typed)
+        if how == "correct":
+            press = import_review_cases.every_press_to_correct(opened)[0]
+            sent = page_post(opened, press, typed=typed, tick=units_on(opened))
+        else:
+            other = {**typed, f"correct:{box_subject(opened, 'title', 1)}": ""}
+            opened = opened_for_typing(browser, draft_id, opened, other)
+            sent = page_post(opened, "review", typed=other, tick=units_on(opened))
+        answer = send(browser, draft_id, sent)
+        carried = answer.text
+        before = noted_days(browser, target)
+        mended = (
+            {} if how == "correct" else {f"correct:{box_subject(carried, 'title', 1)}": "Sketch"}
+        )
+        press = "save"
+        sent = page_post(carried, press, typed=mended, tick=units_on(carried))
+        after = page_after(browser, draft_id, send(browser, draft_id, sent))
+        noted = noted_days(browser, target)
+        essays = essays_by_class(browser)
+
+    assert answer.status_code == (200 if how == "correct" else 422)
+    assert target in going_to(carried), import_review_cases.page_text(carried)
+    assert target not in going_to(after), import_review_cases.page_text(after)
+    assert noted == before
+    assert essays == ["English 8"]
+
+
+def joined_note_saved(browser: TestClient, monkeypatch: pytest.MonkeyPatch, words: str) -> str:
+    """The school's English 8 Essay card and its joined note saved with the note ticked: the
+    Essay's id."""
+    draft_id, page = read_again(browser, monkeypatch, essay_listed(words))
+    choose = {joined_tick_of(page, words): "1"}
+    saved_once(browser, draft_id, pressed(browser, draft_id, page, choose=choose))
+    [target] = english_ids(browser)
+    return target
+
+
+@JOINED_BY_WORDS
+@TYPED_WITH
+@pytest.mark.parametrize("stood", [None, "keep", "later"], ids=["only-shown", "kept", "for-later"])
+def test_a_joined_note_ticked_for_the_class_read_is_unticked_once_another_class_is_typed(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stood: str | None,
+    press: str,
+    words: str,
+) -> None:
+    """The school's Essay card and its joined note, saved and read again: the note is ticked by
+    itself, left so, kept or saved for later. "History 8" typed on the card unticks it, also after
+    a reload where the class was saved. The same Essay chosen again with the tick left alone, the
+    Save remembers no day and adds no words. Ticked on the page that shows the class, the note's
+    day is remembered for History 8. Keep these answers saves no class, so there Review changes
+    shows it before the Essay is chosen."""
+    with here(open_settings(tmp_path)) as browser:
+        target = joined_note_saved(browser, monkeypatch, words)
+        noted = noted_days(browser, target)
+        kept_words = instructions_on_its_page(browser, target)
+        turns = []
+        for ticked in (False, True):
+            draft_id, page = read_again(browser, monkeypatch, essay_listed(words))
+            started = list(joined_ticks(page).values())
+            if stood is not None:
+                pressed(browser, draft_id, page, stood)
+                page = loaded(browser, draft_id)
+            again = list(joined_ticks(page).values())
+            typed = typed_with(browser, draft_id, page, class_boxes(page, "History 8"), press)
+            after = list(joined_ticks(typed).values())
+            if press == "keep":
+                typed = pressed(browser, draft_id, typed)
+            shown = sent_to(browser, draft_id, typed, target)
+            on_it = list(joined_ticks(shown).values())
+            assert going_to(shown) == [target]
+            if ticked:
+                choose = dict.fromkeys(joined_ticks(shown), "1")
+                shown = pressed(browser, draft_id, shown, choose=choose)
+            saved_once(browser, draft_id, shown)
+            turns.append((started, again, after, on_it, noted_days(browser, target) - noted))
+        essays = essays_by_class(browser)
+        words_after = instructions_on_its_page(browser, target)
+
+    gained = {(words, WEEK_DAYS[1], "History 8")}
+    assert turns == [
+        ([True], [True], [False], [False], set()),
+        ([True], [True], [False], [False], gained),
+    ]
+    assert words_after == kept_words
+    assert essays == ["English 8"]
+
+
+def test_a_joined_note_ticked_for_the_class_typed_stays_ticked_past_a_title(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The joined note ticked and the Essay chosen on the page that shows "History 8", then a title
+    typed on the card: the tick is the parent's and stays."""
+    words = JOINED_WORDS["more-and-its-date"]
+    with here(open_settings(tmp_path)) as browser:
+        target = joined_note_saved(browser, monkeypatch, words)
+        draft_id, page = read_again(browser, monkeypatch, essay_listed(words))
+        page = typed_with(browser, draft_id, page, class_boxes(page, "History 8"))
+        choose = {**repeat_choice(page, "existing"), **dict.fromkeys(joined_ticks(page), "1")}
+        page = pressed(browser, draft_id, page, choose=choose)
+        assert going_to(page) == [target]
+        typed = {f"correct:{box_subject(page, 'title')}": "Essay two"}
+        page = typed_with(browser, draft_id, page, typed)
+
+    assert list(joined_ticks(page).values()) == [True], import_review_cases.page_text(page)
+
+
+@TYPED_WITH
+def test_a_joined_note_recorded_for_both_classes_keeps_its_tick_when_the_other_is_typed(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """The joined note saved for English 8 and, its card's class typed over, for History 8 on the
+    same Essay. Read again as English 8 with "History 8" typed, it keeps its tick through the press
+    and on the Essay, where the Save writes nothing. Keep these answers saves no class, so there
+    Review changes shows it before the Essay is chosen."""
+    words = JOINED_WORDS["more-and-its-date"]
+    with here(open_settings(tmp_path)) as browser:
+        target = joined_note_saved(browser, monkeypatch, words)
+        draft_id, page = read_again(browser, monkeypatch, essay_listed(words))
+        page = typed_with(browser, draft_id, page, class_boxes(page, "History 8"))
+        page = sent_to(browser, draft_id, page, target)
+        choose = dict.fromkeys(joined_ticks(page), "1")
+        saved_once(browser, draft_id, pressed(browser, draft_id, page, choose=choose))
+        draft_id, page = read_again(browser, monkeypatch, essay_listed(words))
+        pressed(browser, draft_id, page, "keep")
+        page = loaded(browser, draft_id)
+        page = typed_with(browser, draft_id, page, class_boxes(page, "History 8"), press)
+        typed = list(joined_ticks(page).values())
+        if press == "keep":
+            page = pressed(browser, draft_id, page)
+        shown = sent_to(browser, draft_id, page, target)
+        on_it = list(joined_ticks(shown).values())
+        assert going_to(shown) == [target]
+        before = record_tables(browser)
+        saved_once(browser, draft_id, shown)
+        after = record_tables(browser)
+
+    assert (typed, on_it) == ([True], [True])
+    assert after == before
+
+
+def test_a_date_both_the_school_s_card_and_a_note_give_is_named_as_the_school_s(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The school's Essay card and one week's note both due 11/20, and another week's note due
+    11/24, sent to one new Essay. With 11/24 chosen, the line for 11/20 says it is the school's,
+    since one of the cards read with it is the school's own."""
+    shots = [
+        (RED, essay_listed()),
+        (BLUE, note_under(THREE_WEEKS[0], DATED_ESSAY)),
+        (GREEN, note_under(THREE_WEEKS[2], NOTE_24)),
+    ]
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, *shots)
+        page = essay_cards_sent(browser, draft_id, answered(browser, draft_id, page), "new")
+        shown = due_answered(browser, draft_id, page, NOV_24)
+        saved_once(browser, draft_id, shown)
+        row, claims = english_row(browser)
+
+    said = import_review_cases.page_text(shown)
+    assert "The school's Fri 11/20 is kept beside it" in said, said
+    assert "The teacher's note's Fri 11/20" not in said, said
+    assert row.due_date == NOV_24
+    seen = {where for asserted, where in claims if asserted == NOTE_DUE.isoformat()}
+    assert seen - {None, intake.TEACHER_NOTE}, claims
+
+
+def test_a_typed_date_is_the_family_s_beside_a_saved_note_of_that_date_left_as_it_is(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The saved Essay holds the first week's note, due 11/20, and its due date is 11/24 since. That
+    note is read again beside another week's, due 11/27, on which 11/20 is typed. The saved note
+    gives no date of its own there, so with 11/24 kept the line for 11/20 says the family
+    entered it."""
+    with here(open_settings(tmp_path)) as browser:
+        target = first_week_saved(browser, monkeypatch, DATED_ESSAY)
+        due_from(browser, target, NOV_24, SourceChannel.PARENT_ENTRY)
+        again = (RED, note_under(THREE_WEEKS[0], DATED_ESSAY))
+        later = (BLUE, note_under(THREE_WEEKS[1], NOTE_27))
+        draft_id, page = read_review(browser, monkeypatch, again, later)
+        page = chosen_by_search(browser, draft_id, answered(browser, draft_id, page), target)
+        opened = opened_for_typing(
+            browser, draft_id, page, dict.fromkeys([f for f, _ in due_boxes(page)], "2026-12-01")
+        )
+        [own] = [f for f, _ in due_boxes(page) if box_holds(opened, f) == NOV_27.isoformat()]
+        page = dates_typed(browser, draft_id, page, {own: NOTE_DUE.isoformat()})
+        shown = due_answered(browser, draft_id, page, NOV_24)
+
+    said = import_review_cases.page_text(shown)
+    assert "The date you entered, Fri 11/20, will also be kept with this assignment." in said, said

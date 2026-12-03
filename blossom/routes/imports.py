@@ -103,10 +103,12 @@ from blossom.screenshot_posts import (
 )
 from blossom.screenshot_reading import ReadOutcome, read_screenshots
 from blossom.screenshot_review import (
+    JOINED,
     PIECE_DATES,
     UNJOINED,
     Corrections,
     answer_names,
+    assignment_of,
     beside_listed,
     change_told,
     clearing_key,
@@ -115,9 +117,13 @@ from blossom.screenshot_review import (
     days_among,
     dest_key,
     dest_kind,
+    joined_subject,
+    known_as_read_alone,
     names_a_set,
     offered_as_it_stands,
+    own_note,
     shared_due,
+    ticks_as_read_alone,
     typed_day,
     unit_name,
     value_json,
@@ -3681,44 +3687,58 @@ def with_selection_shown(post: ReviewPost, found: DraftSnapshot) -> ReviewPost:
 
 
 def typing_asks_again(review: ReviewState, post: ReviewPost) -> ReviewPost:
-    """The post with each destination its own typing made stale taken back before anything holds
-    or stores it: a saved assignment chosen on a card whose words changed since the choice, where
-    that correction leaves the assignment offered only through the card as read. Words changed
-    since the choice are those its page signed neither as shown nor as the basis of its choices
-    (``ReviewPost.unbased``): a plain load signs the saved words it draws as that basis, the
-    stored choices it shows having passed their own check against them on that load, so words no
-    review showed since reopening take nothing back while they stand as saved. Signatures travel
+    """The post with each destination its own typing made stale taken back before anything holds or
+    stores it: a saved assignment chosen on a card whose words changed since the choice, where that
+    correction leaves the assignment offered only through the card as read. A class typed on a
+    teacher's note card also takes back an assignment that has the note recorded for the class it
+    was read under and not for the one typed (``known_as_read_alone``), and a class typed on any
+    card takes back, from the press and from the review that kept it, the tick of each joined note
+    recorded that way where the card goes (``ticks_as_read_alone``). Neither rule for a class
+    touches new work, or an assignment that has the note for both classes or for neither. Words
+    changed since the choice are those its page signed neither as shown nor as the basis of its
+    choices (``ReviewPost.unbased``): a plain load signs the saved words it draws as that basis,
+    the stored choices it shows having passed their own check against them on that load, so words
+    no review showed since reopening take nothing back while they stand as saved. Signatures travel
     through every page that carries its post's (``ReviewPost.shown_signed``,
-    ``ReviewPost.basis_signed``), so words a review showed count as reviewed until they change,
-    and words changed and changed back take nothing back. The page asks again with nothing
-    chosen, and the same choice made on the page that shows the typing stands. Correct what was
-    read gives every choice back as posted, and so does every press refused whole before any
-    store, Save included (``ReviewPost.carries_its_page``), the next accepted press deciding.
-    Worked out from the read
-    the post was checked against, with no further read of the record."""
+    ``ReviewPost.basis_signed``), so words a review showed count as reviewed until they change, and
+    words changed and changed back take nothing back. The page asks again with nothing chosen, and
+    the same choice made on the page that shows the typing stands; the page Keep these answers
+    returns signs none of its typing as shown, so a choice made there is asked about once more.
+    Correct what was read gives every choice back as posted, and so does every press refused whole
+    before any store, Save included (``ReviewPost.carries_its_page``), the next accepted press
+    deciding. Worked out from the read the post was checked against, with no further read of the
+    record."""
     if post.press.startswith(CORRECT_PRESS) or post.carries_its_page or not post.unbased:
         return post
     typed = {key for key, _ in post.unbased}
+    classes = {key for key, field in post.unbased if field == "course"}
     pieces = {piece.name: piece for piece in review.pieces_with(post.corrections)}
-    retaken = frozenset(
-        answer.subject
-        for answer in post.answers
-        if answer.kind == "destination"
-        and (piece := pieces.get(answer.subject)) is not None
-        and typed & {piece.key, dates_key(piece.name)}
-        and not offered_as_it_stands(piece, value_of(answer.value), review.rows, review.picks)
-    )
-    if not retaken:
+    retaken: set[str] = set()
+    unticked: set[tuple[str, str]] = set()
+    for answer in post.answers:
+        piece = pieces.get(answer.subject) if answer.kind == "destination" else None
+        if piece is None or not typed & {piece.key, dates_key(piece.name)}:
+            continue
+        value = value_of(answer.value)
+        row = review.rows.get(assignment_of(value) or "") if piece.key in classes else None
+        if not offered_as_it_stands(piece, value, review.rows, review.picks) or (
+            row is not None and known_as_read_alone(own_note(piece), row)
+        ):
+            retaken.add(piece.name)
+        if row is not None:
+            tags = ticks_as_read_alone(piece, row)
+            unticked |= {("joined", joined_subject(piece.name, tag)) for tag in tags}
+    ticked = {(a.kind, a.subject) for a in post.answers if a.kind == "joined" and a.value == JOINED}
+    unticked &= ticked
+    if not retaken and not unticked:
         return post
+    gone = {*(("destination", name) for name in retaken), *unticked}
     return dataclasses.replace(
         post,
-        answers=tuple(
-            answer
-            for answer in post.answers
-            if answer.kind != "destination" or answer.subject not in retaken
-        ),
-        choices={**post.choices, **{answer_field("destination", name): () for name in retaken}},
-        retaken=retaken,
+        answers=tuple(a for a in post.answers if (a.kind, a.subject) not in gone),
+        withdrawn=tuple(sorted({*post.withdrawn, *unticked})),
+        choices={**post.choices, **{answer_field(*key): () for key in gone}},
+        retaken=frozenset(retaken),
         chosen_here=post.chosen_here - retaken,
     )
 

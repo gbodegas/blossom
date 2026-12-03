@@ -342,6 +342,25 @@ def own_note(piece: Piece) -> tuple[tuple[str, date, str], ...]:
     return () if task is None else intake.noted_as(task, piece.pair[0])
 
 
+def known_as_read_alone(noted: Sequence[tuple[str, date, str]], row: SavedRow) -> bool:
+    """Whether the record has a teacher's note here for the class it was read under and not for
+    the class its card has (``intake.noted_as``): what a page chose by itself for the first says
+    nothing of the second."""
+    return any(row.records(each) for each in noted[1:]) and not row.records(noted[0])
+
+
+def ticks_as_read_alone(piece: Piece, row: SavedRow) -> frozenset[str]:
+    """The ``note_tag`` of each teacher's note joined to a piece that a saved assignment has for
+    the class the note was read under and not for the class the card has
+    (``known_as_read_alone``)."""
+    tasks = () if piece.reading is None else piece.reading.joined_notes
+    return frozenset(
+        note_tag(task)
+        for task in tasks
+        if known_as_read_alone(intake.noted_as(task, piece.pair[0]), row)
+    )
+
+
 def holds_note(piece: Piece, row: SavedRow) -> bool:
     """Whether a saved assignment holds the words of the teacher's note task the piece was read
     from, kept for the class its card has under the school day the task was first listed under

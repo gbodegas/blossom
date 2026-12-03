@@ -2310,3 +2310,34 @@ def test_a_corrected_note_s_question_is_named_by_who_holds_it_for_either_class()
     assert named(history, twin) == ("which_homework", [])
     assert named(own, history) == ("destination", [own.assignment_id])
     assert named(own, english_twin) == ("which_homework", [])
+
+
+def test_a_note_is_known_by_the_class_read_alone_where_the_class_typed_is_not_recorded() -> None:
+    """A note read as English 8 with a class typed on its card, and a saved assignment with its day
+    recorded for neither class, one of them or both, the assignment of either class or a third:
+    only the class it was read under alone makes what a page chose by itself stale. A card with the
+    class it was read under, spaced otherwise too, never does."""
+    first, second = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ)
+    saved = essay_holding(first, None)
+    found = {}
+    for own in ("English 8", "History 8", "Religion 8"):
+        row = dataclasses.replace(saved, course=own)
+        read, shown = (
+            dataclasses.replace(row, noted=row.noted | {(ESSAY_PLAIN, NOV_16)})
+            if own == course
+            else dataclasses.replace(row, read_in=frozenset({(ESSAY_PLAIN, NOV_16, course)}))
+            for course in ("English 8", "History 8")
+        )
+        both = dataclasses.replace(
+            row, noted=read.noted | shown.noted, read_in=read.read_in | shown.read_in
+        )
+        for typed in ("History 8", "English 8", "English  8"):
+            noted = review.own_note(class_typed(second, typed))
+            found[own, typed] = [
+                review.known_as_read_alone(noted, each) for each in (row, read, shown, both)
+            ]
+
+    for (own, typed), known in found.items():
+        assert known == [False, typed == "History 8", False, False], (own, typed)
+    assert review.own_note(dataclasses.replace(second, reading=None)) == ()
+    assert not review.known_as_read_alone((), saved)

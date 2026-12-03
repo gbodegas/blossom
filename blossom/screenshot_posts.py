@@ -122,7 +122,8 @@ class ReviewPost:
     withdrawn: tuple[tuple[str, str], ...] = ()
     """Each confirmation, instruction choice or "These are her homework" the page asked for and
     the press left blank, by kind and subject: a box left unticked takes back the answer it
-    held."""
+    held. A joined note's tick the press's own typed class takes back is among them
+    (``typing_asks_again``)."""
     taken_back: frozenset[tuple[str, str]] = frozenset()
     """The due-date answers this press held or sent that don't stand under it, by kind and subject:
     taken back before the press is handled, so none of them is in ``answers`` or on its page. The
@@ -209,7 +210,8 @@ class ReviewPost:
     default, left unchosen by this press: the page it returns chooses nothing for them."""
     retaken: frozenset[str] = frozenset()
     """The cards, by piece name, whose destination this press's own typing left offered only
-    through the card as read: taken back from its answers, and asked again."""
+    through the card as read, or recorded for the class a teacher's note was read under and not
+    for the class typed: taken back from its answers, and asked again."""
     chosen_here: frozenset[str] = frozenset()
     """The cards, by piece name, whose posted destination differs from the one its page signed as
     shown chosen, a card its page showed with none chosen included: the family's choice on this

@@ -16,6 +16,8 @@ from typing import Final, NamedTuple
 
 import pytest
 
+from blossom.candidates import readings_for
+from blossom.captures import candidate_basis
 from blossom.intake import (
     CLAIMED,
     FAMILY_CONFIDENCE,
@@ -31,6 +33,7 @@ from blossom.intake import (
     IdentityAnswer,
     Kept,
     NotAsked,
+    Pick,
     Read,
     Reading,
     TaskAnswer,
@@ -2920,3 +2923,121 @@ def test_a_pasted_card_s_joined_note_is_shown_saved_where_it_was_linked_from_its
 
     assert change.assignment_id == row.assignment_id
     assert found == (frozenset({(0, 0)}) if shown else frozenset())
+
+
+@pytest.mark.parametrize("read_day", [16, LATER], ids=["its-linked-day", "another-day"])
+def test_a_link_made_for_a_class_the_assignment_has_since_been_given_counts_as_its_own(
+    tmp_path: pathlib.Path, read_day: int
+) -> None:
+    """A History 8 assignment of another title remembers the English 8 note for one day, and the
+    record gives the assignment English 8. Pasted under that day the note is saved already;
+    under another it lists that assignment and asks, and a save with no answer writes nothing."""
+    row = Linked("History 8", 9, ((16, "English 8"),), title="Book essay")
+    reading = essay_note(ESSAY_UNDATED, read_day)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked = linked_on_record(store, ESSAY_UNDATED, row, "assignment-linked")
+        [saved] = store.all_assignments()
+        store.upsert_assignments([saved.model_copy(update={"course": "English 8"})])
+        (change,) = changes_for((reading,), store)
+        made = keep((reading,), store, now=NOW, today=TODAY)
+        titles = [(item.course, item.title) for item in store.all_assignments()]
+    finally:
+        store.close()
+
+    if read_day == LATER:
+        assert change.identity_asked
+        assert change.identity_shown == (linked,)
+        assert isinstance(made, list)
+    else:
+        assert (change.assignment_id, change.state) == (linked, KNOWN)
+        assert made == Kept(added=0, updated=0, unchanged=1)
+    assert titles == [("English 8", "Book essay")]
+
+
+def test_an_assignment_linked_for_the_class_by_other_words_is_not_listed_for_these(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A History 8 assignment of another title remembers an English 8 note of other words. The
+    Essay note pasted for English 8 is new work and is asked nothing."""
+    row = Linked("History 8", 9, ((16, "English 8"),), title="Book essay")
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked_on_record(store, "Book essay. Bring your draft.", row, "assignment-linked")
+        (change,) = changes_for((essay_note(ESSAY_UNDATED, LATER),), store)
+    finally:
+        store.close()
+
+    assert (change.state, change.identity_asked, change.on_record) == (NEW, False, None)
+
+
+def test_a_linked_assignment_s_own_day_is_no_save_of_another_class_s_note(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A History 8 Essay with no due date keeps the words from one day and remembers them for
+    English 8 from another. The English 8 note pasted under the first day, answered as that
+    Essay, is no note saved there before: its due date is the Essay's."""
+    reading = essay_note(ESSAY_WORDS, LATER)
+    row = Linked("History 8", LATER, ((16, "English 8"),), due=None)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked = linked_on_record(store, ESSAY_WORDS, row, "assignment-linked")
+        (asked,) = changes_for((reading,), store)
+        named = IdentityAnswer(linked, asked.identity_shown, asked.identity_basis)
+        made = keep((reading,), store, identities={0: named}, now=NOW, today=TODAY)
+        dues = [item.due_date for item in store.all_assignments()]
+    finally:
+        store.close()
+
+    assert asked.identity_asked
+    assert made == Kept(added=0, updated=1, unchanged=0)
+    assert dues == [nov(20)]
+
+
+@pytest.mark.parametrize("by", ["nothing", "an-earlier-choice", "this-choice"])
+def test_an_assignment_the_family_chose_for_the_name_counts_its_own_days_whatever_its_class(
+    tmp_path: pathlib.Path, by: str
+) -> None:
+    """A History 8 assignment of another title keeps the words from one day and remembers them for
+    English 8 from another. The English 8 note pasted under the first day asks which homework it
+    is. Where the family chose that assignment for the note's name, before or on this card, it is
+    saved there already: nothing is asked, nothing is written and no choice is kept."""
+    reading = essay_note(ESSAY_UNDATED, LATER)
+    row = Linked("History 8", LATER, ((16, "English 8"),), title="Book essay")
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked = linked_on_record(store, ESSAY_UNDATED, row, "assignment-linked")
+        basis = candidate_basis(readings_for(store, store.all_assignments()))
+        picks = None
+        if by == "an-earlier-choice":
+            store.record_intake_decision(
+                DecisionToKeep(
+                    kind="renamed",
+                    course="English 8",
+                    title="Essay",
+                    due_date=None,
+                    lands_on=linked,
+                    shown=(linked,),
+                    basis=basis,
+                ),
+                authored_by="parent",
+                channel=SourceChannel.PARENT_ENTRY,
+                now=NOW,
+                today=TODAY,
+            )
+        elif by == "this-choice":
+            (asked,) = changes_for((reading,), store)
+            assert asked.offers is not None
+            picks = {0: Pick(linked, basis, asked.offers)}
+        (change,) = changes_for((reading,), store, picks=picks)
+        rows = store.all_assignments()
+    finally:
+        store.close()
+
+    if by == "nothing":
+        assert change.identity_asked
+        assert change.identity_shown == (linked,)
+    else:
+        assert (change.assignment_id, change.state, change.identity_asked) == (linked, KNOWN, False)
+        assert change.identity_decision is None
+    assert len(rows) == 1

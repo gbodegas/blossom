@@ -2565,12 +2565,13 @@ class _OnRecord:
 
     def linked_words(self, row: Assignment, course: str) -> set[str]:
         """The words, single-spaced, a row remembers for notes of this class under a school day
-        beside the one it first kept them under: its own further days where the class is its
-        own, and else those remembered for that class."""
-        if pair(row.course, row.title)[0] == course:
-            further = self._kept[2].further.get(row.assignment_id, frozenset())
-            return {" ".join(text.split()) for text, _ in further}
-        return {text for text, _ in self.read_in(row.assignment_id, course)}
+        beside the one it first kept them under: those remembered for that class, and its own
+        further days where the class is its own."""
+        linked = {text for text, _ in self.read_in(row.assignment_id, course)}
+        if pair(row.course, row.title)[0] != course:
+            return linked
+        further = self._kept[2].further.get(row.assignment_id, frozenset())
+        return linked | {" ".join(text.split()) for text, _ in further}
 
     def read_in(self, assignment_id: str, course: str) -> set[tuple[str, date | None]]:
         """The notes of this class a row of another one remembers, each by its words,
