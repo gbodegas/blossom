@@ -105,6 +105,7 @@ from blossom.screenshot_review import (
     PIECE_DATES,
     UNJOINED,
     Corrections,
+    beside_listed,
     change_told,
     dates_key,
     dest_key,
@@ -6350,7 +6351,10 @@ async def find(request: Request, draft_id: str, state: State) -> Response:
         fields = [
             ("version", str(found.version)),
             ("press", "keep"),
-            (answer_field("destination", piece.name), value_json({"found": row.assignment_id})),
+            (
+                answer_field("destination", piece.name),
+                value_json(beside_listed(piece, {"found": row.assignment_id}, review.rows)),
+            ),
             *carried[:1],
         ]
         fields.append(("offer", page_check(found.page_key, fields)))

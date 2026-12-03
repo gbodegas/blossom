@@ -746,11 +746,12 @@ def test_a_note_lists_offers_and_preselects_the_row_holding_its_words_and_school
     piece = note_piece("again", shot(note("Humanities 8", title=PROJECT)))
     saved = poster(piece, date(2026, 11, 16))
     rows = {saved.assignment_id: saved}
+    held = {"existing": saved.assignment_id, "beside": [saved.assignment_id]}
 
     assert review.listed(piece, [saved]) == [saved]
-    assert review.offerable(piece, {"existing": saved.assignment_id}, rows, [])
+    assert review.offerable(piece, held, rows, [])
     assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {
-        piece.name: {"existing": saved.assignment_id}
+        piece.name: held
     }
 
 
@@ -761,65 +762,149 @@ def test_next_week_s_identical_note_lists_that_row_and_starts_on_no_choice() -> 
     piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
     saved = poster(piece, date(2026, 11, 16))
     rows = {saved.assignment_id: saved}
+    same = {"existing": saved.assignment_id, "beside": [saved.assignment_id]}
 
     assert not review.holds_note(piece, saved)
     assert review.listed(piece, [saved]) == [saved]
-    assert review.offerable(piece, {"existing": saved.assignment_id}, rows, [])
+    assert review.offerable(piece, same, rows, [])
     assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {}
     assert review.earlier_occurrence(piece, saved)
 
 
-def test_a_new_slot_s_digest_holds_the_earlier_occurrences_it_was_chosen_beside() -> None:
-    """A destination's digest with no earlier occurrence listed is its corrections' alone, as
-    it is for every piece that lists none. A new slot stands beside each saved assignment the
-    piece lists as an earlier occurrence, in any order, so one chosen beside fewer, or none,
-    does not match; a saved assignment chosen stands beside none."""
-    piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
-    same_day = note_piece("again", shot(note("Humanities 8", title=PROJECT)))
+def two_posters(piece: Piece) -> dict[str, SavedRow]:
+    """Two saved assignments that keep the note's words under two other school days."""
     first = poster(piece, date(2026, 11, 16))
     second = dataclasses.replace(
         first,
         assignment_id="assignment-poster-again",
         noted=frozenset({(PROJECT, date(2026, 11, 9))}),
     )
-    rows = {row.assignment_id: row for row in (first, second)}
-    typed = {piece.key: {"title": "Poster"}}
-    alone = screenshot_save.correction_digest(typed[piece.key])
-    new, same = '{"new":1}', review.value_json({"existing": first.assignment_id})
-    both = screenshot_save.listed_beside(piece, new, rows)
-    beside_both = screenshot_save.piece_digest(piece, typed, both)
-    beside_one = screenshot_save.piece_digest(piece, typed, [first.assignment_id])
-
-    assert screenshot_save.piece_digest(piece, typed) == alone
-    assert screenshot_save.piece_digest(piece, typed, ()) == alone
-    assert sorted(both) == sorted(rows)
-    assert screenshot_save.listed_beside(piece, same, rows) == ()
-    assert screenshot_save.listed_beside(piece, "not a destination", rows) == ()
-    assert screenshot_save.listed_beside(same_day, new, {first.assignment_id: first}) == ()
-    assert len({alone, beside_one, beside_both}) == 3
-    assert beside_both == screenshot_save.piece_digest(piece, typed, reversed(both))
+    return {row.assignment_id: row for row in (first, second)}
 
 
-def test_an_earlier_occurrence_due_the_notes_own_day_is_not_listed() -> None:
-    """A dated note and a saved assignment keeping its words under another school day, both
-    due the same day: the assignment is not listed and the note stays new work, on a new slot.
-    With either undated, it is listed."""
+def test_a_note_s_destinations_name_the_saved_assignments_listed_for_its_card() -> None:
+    """Every destination a note's card offers is made by one constructor: it names the saved
+    assignments listed for the card, by id in order, whatever list the value came with. With
+    nothing listed the value names none, and a card read from the school's own list keeps its
+    value as it is."""
+    piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
+    card = note_piece("worksheet", shot(formal("Humanities 8", "Worksheet 3", 200)))
+    rows = two_posters(piece)
+    ids = sorted(rows)
+    first = ids[0]
+
+    assert review.beside_listed(piece, {"new": 1}, rows) == {"new": 1, "beside": ids}
+    assert review.beside_listed(piece, {"existing": first}, rows) == {
+        "existing": first,
+        "beside": ids,
+    }
+    assert review.beside_listed(piece, {"linked": first}, rows) == {"linked": first, "beside": ids}
+    assert review.beside_listed(piece, {"found": "other", "offer": "basis"}, rows) == {
+        "found": "other",
+        "offer": "basis",
+        "beside": ids,
+    }
+    assert review.beside_listed(piece, {"new": 2, "beside": [first]}, rows) == {
+        "new": 2,
+        "beside": ids,
+    }
+    assert review.beside_listed(piece, {"new": 1}, {}) == {"new": 1}
+    assert review.beside_listed(piece, {"new": 1, "beside": ids}, {}) == {"new": 1}
+    assert review.beside_listed(card, {"new": 1}, rows) == {"new": 1}
+    assert [e.value for e in review.entries(piece, [piece], rows, [], {}) if e.value] == [
+        *(review.value_json({"existing": found, "beside": ids}) for found in ids),
+        review.value_json({"new": 1, "beside": ids}),
+    ]
+
+
+def test_a_note_s_choice_is_offered_only_beside_the_list_it_names() -> None:
+    """A note's destination, new work or a saved assignment, can be offered only where the
+    saved assignments it names are exactly those listed for the card: one naming fewer, more,
+    others or none is refused, and a list that is no list is unequal and never an error. With
+    nothing listed the value naming none stands. A card read from the school's own list is
+    judged without any list."""
+    piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
+    card = note_piece("worksheet", shot(formal("Humanities 8", "Worksheet 3", 200)))
+    rows = two_posters(piece)
+    ids = sorted(rows)
+    first, second = ids
+    one = {first: rows[first]}
+
+    assert review.offerable(piece, {"new": 1, "beside": ids}, rows, [])
+    assert review.offerable(piece, {"existing": first, "beside": ids}, rows, [])
+    assert review.offerable(piece, {"new": 1, "beside": [first]}, one, [])
+    assert review.offerable(piece, {"new": 1}, {}, [])
+    for value in ({"new": 1}, {"existing": first}):
+        assert not review.offerable(piece, value, rows, [])
+        assert not review.offerable(piece, {**value, "beside": [first]}, rows, [])
+        assert not review.offerable(piece, {**value, "beside": [*ids, "another"]}, rows, [])
+        assert not review.offerable(piece, {**value, "beside": [second, first]}, rows, [])
+        assert not review.offerable(piece, {**value, "beside": ids}, one, [])
+        for malformed in (None, first, 7, {"ids": ids}, [ids], [None]):
+            assert not review.offerable(piece, {**value, "beside": malformed}, rows, [])
+    assert not review.offerable(piece, {"new": 1, "beside": ids}, {}, [])
+    assert not review.offered_as_it_stands(piece, {"existing": first, "beside": [first]}, rows, [])
+    assert review.offered_as_it_stands(piece, {"existing": first, "beside": ids}, rows, [])
+    assert review.offerable(card, {"new": 1}, rows, [])
+    assert review.offerable(card, {"new": 1, "beside": ["anything"]}, rows, [])
+
+
+def test_a_refused_new_assignment_holds_no_slot() -> None:
+    """New work kept for a note with no list, where the card lists a saved assignment, is
+    refused and counts as no slot in use: the card offers one new assignment, numbered 1. Kept
+    beside the list as it is, it stands, and a second slot follows it."""
+    piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
+    saved = poster(piece, date(2026, 11, 16))
+    rows = {saved.assignment_id: saved}
+    standing = {"new": 1, "beside": [saved.assignment_id]}
+
+    def slots(kept: dict[str, object]) -> list[tuple[int | None, str]]:
+        found = review.entries(piece, [piece], rows, [], {piece.name: kept})
+        return [(entry.slot, entry.value) for entry in found if entry.kind == "new_slot"]
+
+    assert slots({"new": 1}) == [(1, review.value_json(standing))]
+    assert slots({"new": 3, "beside": ["another"]}) == [(1, review.value_json(standing))]
+    assert slots(standing) == [
+        (1, review.value_json(standing)),
+        (2, review.value_json({**standing, "new": 2})),
+    ]
+    assert review.fresh_slots([piece], {piece.name: {"new": 4}}, piece.pair, 1, rows) == [1]
+    assert review.fresh_slots([piece], {piece.name: standing}, piece.pair, 1, rows) == [2]
+
+
+def test_an_earlier_occurrence_is_listed_whatever_the_titles_and_due_dates() -> None:
+    """What a note lists as an earlier occurrence reads only the class, the note's words and
+    the school day they are kept under: a saved assignment of the note's class keeping its
+    words under another school day is listed whether the two are due the same day, on
+    different days or on none, and under any title. One of another class, or keeping other
+    words, is not listed. A due date, a title or a class typed on the card takes no listed
+    assignment away, since the card as read still lists it."""
     piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
     assert piece.due is not None
     same_day = dataclasses.replace(poster(piece, date(2026, 11, 16)), due=piece.due)
     rows = {same_day.assignment_id: same_day}
     undated_row = dataclasses.replace(same_day, due=None)
     undated_piece = dataclasses.replace(piece, due=None)
+    retitled = dataclasses.replace(same_day, title="Book report")
+    other_class = dataclasses.replace(same_day, course="Science 8")
+    other_words = dataclasses.replace(
+        same_day, noted=frozenset({("Bring the poster.", date(2026, 11, 16))})
+    )
 
-    assert review.listed(piece, [same_day]) == []
-    assert not review.offerable(piece, {"existing": same_day.assignment_id}, rows, [])
-    assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {
-        piece.name: {"new": 1}
-    }
+    assert review.earlier_occurrence(piece, same_day)
+    assert review.listed(piece, [same_day]) == [same_day]
+    assert review.offerable(
+        piece, {"existing": same_day.assignment_id, "beside": [same_day.assignment_id]}, rows, []
+    )
+    assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {}
     assert review.listed(piece, [undated_row]) == [undated_row]
     assert review.listed(undated_piece, [same_day]) == [same_day]
     assert review.listed(undated_piece, [undated_row]) == [undated_row]
-    assert not review.earlier_occurrence(piece, same_day)
+    assert review.listed(piece, [retitled]) == [retitled]
+    assert review.listed(piece, [other_class]) == []
+    assert review.listed(piece, [other_words]) == []
+    assert not review.earlier_occurrence(piece, other_class)
+    assert not review.earlier_occurrence(piece, other_words)
 
 
 def test_a_note_read_again_under_its_own_school_day_is_still_preselected_already_saved() -> None:
@@ -833,7 +918,7 @@ def test_a_note_read_again_under_its_own_school_day_is_still_preselected_already
     assert review.holds_note(piece, saved)
     assert review.listed(piece, [saved]) == [saved]
     assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {
-        piece.name: {"existing": saved.assignment_id}
+        piece.name: {"existing": saved.assignment_id, "beside": [saved.assignment_id]}
     }
 
 

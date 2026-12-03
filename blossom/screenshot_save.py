@@ -61,7 +61,6 @@ from blossom.screenshot_review import (
     date_target,
     dates_key,
     defaults,
-    dest_kind,
     destination_kind,
     drawn_from,
     earlier_occurrences,
@@ -345,7 +344,7 @@ def chosen_answers(
         return {}
     return {
         change.key: IdentityAnswer(target, change.identity_shown, change.identity_basis)
-        for change in changes_for(readings, view, kinds=kinds)
+        for change in changes_for(readings, view, kinds=kinds, chosen=(target,))
         if change.identity_asked and target in change.identity_shown
     }
 
@@ -442,7 +441,9 @@ def writes_nothing_test(
         view = _view(record, target)
         readings = (landing(record, piece.reading, target),)
         answers = chosen_answers(readings, view, target, chosen)
-        [change] = changes_for(readings, view, kinds=chosen, identities=answers or None)
+        [change] = changes_for(
+            readings, view, kinds=chosen, identities=answers or None, chosen=(target,)
+        )
         return (
             change.on_record is not None
             and change.on_record.assignment_id == target
@@ -470,6 +471,7 @@ def instruction_question(
         view,
         occurrences=dict.fromkeys(range(len(readings)), UPDATE),
         identities=chosen_answers(readings, view, dest[1]) or None,
+        chosen=(dest[1],),
     )
     return next((c for c in changes if c.instructions_asked), None)
 
@@ -735,42 +737,16 @@ def correction_digest(
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
-def piece_digest(piece: Piece, corrections: Corrections, occurrences: Iterable[str] = ()) -> str:
+def piece_digest(piece: Piece, corrections: Corrections) -> str:
     """The digest a piece's destination answer is stored with: its row's corrections and its
     own dates, so an edit of another piece's date, or words typed for another piece's card read
-    with none, leaves it. A new slot given beside saved assignments listed as earlier
-    occurrences of the piece's teacher's note (``occurrences``, by id) holds them too, so new
-    work chosen while other assignments, or none, were listed does not match the piece
-    (``listed_beside``). With none it is the digest of the corrections alone."""
+    with none, leaves it."""
     row = {
         field: value
         for field, value in (corrections.get(piece.key) or {}).items()
         if (card := wordless_card(field)) is None or card in piece.cards
     }
-    base = correction_digest(row, corrections.get(dates_key(piece.name)))
-    listed = sorted(set(occurrences))
-    if not listed:
-        return base
-    text = json.dumps([base, listed], separators=(",", ":"))
-    return hashlib.sha256(text.encode()).hexdigest()[:12]
-
-
-def new_slot(value: str) -> bool:
-    """Whether a stored destination is a new slot; a value that is no destination is not."""
-    try:
-        return dest_kind(value_of(value)) == "new"
-    except ValueError:
-        return False
-
-
-def listed_beside(piece: Piece, value: str, rows: Mapping[str, SavedRow]) -> tuple[str, ...]:
-    """The saved assignments a destination answer stands beside (``piece_digest``), by id: for
-    a new slot, those the piece lists as earlier occurrences of its teacher's note, since new
-    work is the family's answer only where it was chosen with each of them listed; for a saved
-    assignment, which the answer names itself, none."""
-    if not new_slot(value):
-        return ()
-    return tuple(row.assignment_id for row in earlier_occurrences(piece, rows.values()))
+    return correction_digest(row, corrections.get(dates_key(piece.name)))
 
 
 # ------------------------------------------------------------------ the review's state
@@ -792,9 +768,6 @@ class ReviewState:
     picks: tuple[EarlierPick, ...]
     stored: Mapping[str, Destination]
     lost: frozenset[str]
-    """The pieces whose stored destination was given for other corrections than the piece has,
-    or, for a new slot, beside other saved assignments listed as earlier occurrences of its
-    teacher's note (``piece_digest``): each is asked again with nothing chosen."""
     defaults: Mapping[str, Destination]
     defaulted: frozenset[str]
     mapping: Mapping[str, Destination]
@@ -1031,23 +1004,10 @@ def _review_state(
     for (kind, subject), (value, digest) in tables.answers.items():
         if kind != "destination" or subject in saved or subject not in by_name:
             continue
-        piece = by_name[subject]
-        beside = listed_beside(piece, value, rows)
-        if digest != piece_digest(piece, corrections, beside):
+        if digest != piece_digest(by_name[subject], corrections):
             lost.add(subject)
             continue
         stored[subject] = value_of(value)
-    for name, value in (defaults_shown or {}).items():
-        # New work a page showed as its default is never drawn beside a listed earlier
-        # occurrence (``defaults``), so one sent for a piece that lists any was drawn before
-        # the list held it: it is asked, as a stored one is.
-        if (
-            name in by_name
-            and name not in saved
-            and name not in stored
-            and listed_beside(by_name[name], value, rows)
-        ):
-            lost.add(name)
     open_pieces = [p for p in pieces if p.name not in saved]
     groups: dict[tuple[str, str], list[Piece]] = {}
     for piece in open_pieces:
@@ -2032,6 +1992,7 @@ def _write(
             or pair == row.pair
             or piece.title == new_title
             or holds_note(piece, row)
+            or bool(earlier_occurrences(piece, [row]))
             or saved_under_another_title(piece, row)
         ):
             continue
@@ -2089,15 +2050,19 @@ def _keep(
     """``keep`` on the record with only ``target`` shown (or nothing, for a new slot), joined to
     the save's transaction, with the parent's choice of ``target`` as the answer where the
     record asks which homework a card is about: as written, then with each card's occurrence
-    answered ``update`` and the instruction choice when the record asks. Anything but a save
-    is a changed effect."""
+    answered ``update`` and the instruction choice when the record asks. ``target`` is named
+    to the record as the family's choice, so a teacher's note lands on it whatever its due
+    date and school day. Anything but a save is a changed effect, and so is a save that
+    adds an assignment where ``target`` was to take the cards."""
     view = _view(record, target)
     answers = chosen_answers(readings, view, target, kinds or None) or None
+    named = () if target is None else (target,)
     kept = keep(
         readings,
         view,
         kinds=kinds or None,
         identities=answers,
+        chosen=named,
         dates=dates,
         imported_by="parent",
         now=now,
@@ -2106,7 +2071,12 @@ def _keep(
     if not isinstance(kept, Kept):
         occurrences = dict.fromkeys(range(len(readings)), UPDATE)
         changes = changes_for(
-            readings, view, occurrences=occurrences, kinds=kinds or None, identities=answers
+            readings,
+            view,
+            occurrences=occurrences,
+            kinds=kinds or None,
+            identities=answers,
+            chosen=named,
         )
         chosen: dict[int, InstructionChoice] = {}
         carrier = next((c for c in changes if c.instructions_asked), None)
@@ -2123,10 +2093,11 @@ def _keep(
             kinds=kinds or None,
             instruction_answers=chosen,
             identities=answers,
+            chosen=named,
             dates=dates,
             imported_by="parent",
             now=now,
             today=today,
         )
-    if not isinstance(kept, Kept):
+    if not isinstance(kept, Kept) or (target is not None and kept.added):
         raise _Changed

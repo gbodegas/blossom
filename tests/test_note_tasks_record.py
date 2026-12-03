@@ -2368,3 +2368,62 @@ def test_answers_for_a_card_or_no_reading_are_ignored_and_the_rest_kept() -> Non
 
     assert read.items[2] == answered().items[2]
     assert read.answers == (kept,)
+
+
+def same_day_relisting() -> tuple[Reading, Reading]:
+    """The map project note first listed on Monday, and the same words first listed on the
+    Tuesday: two school days, one deadline, Wednesday, November 4."""
+    later = note_reading(one_task("Humanities", nov(3), "Map project due on Wednesday"), now=NOW)
+    return map_project(), later
+
+
+def test_the_same_words_listed_another_day_and_due_the_saved_rows_day_are_new_work(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A row that keeps the note's words under another school day and is due the note's day
+    is none of the note's rows: with no assignment named as chosen, the reading is new work
+    with no question, and kept it is a second row. Naming another assignment changes
+    nothing."""
+    first, later = same_day_relisting()
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        keep((first,), store, now=NOW, today=TODAY)
+        (change,) = changes_for((later,), store)
+        (beside,) = changes_for((later,), store, chosen=("assignment-another",))
+        kept = keep((later,), store, now=NOW, today=TODAY)
+        dues = [row.due_date for row in store.all_assignments()]
+    finally:
+        store.close()
+
+    assert (first.due_date, later.due_date) == (nov(4), nov(4))
+    for found in (change, beside):
+        assert (found.state, found.identity_asked) == (NEW, False)
+        assert found.assignment_id != first.assignment_id
+    assert kept == Kept(added=1, updated=0, unchanged=0)
+    assert dues == [nov(4), nov(4)]
+
+
+def test_the_same_words_listed_another_day_land_on_the_saved_row_the_family_chose(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The same reading with the saved row named as the family's choice (``chosen``): the
+    record's same-day rule does not take that row away, so the reading is about it, and kept
+    it adds no row, the first time or again."""
+    first, later = same_day_relisting()
+    named = (first.assignment_id,)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        keep((first,), store, now=NOW, today=TODAY)
+        (change,) = changes_for((later,), store, chosen=named)
+        kept = keep((later,), store, chosen=named, now=NOW, today=TODAY)
+        again = keep((later,), store, chosen=named, now=NOW, today=TODAY)
+        dues = [row.due_date for row in store.all_assignments()]
+    finally:
+        store.close()
+
+    assert change.assignment_id == first.assignment_id
+    assert (change.state, change.identity_asked) != (NEW, False)
+    assert isinstance(kept, Kept)
+    assert isinstance(again, Kept)
+    assert (kept.added, again.added) == (0, 0)
+    assert dues == [nov(4)]

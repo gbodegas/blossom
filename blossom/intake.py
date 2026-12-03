@@ -2089,6 +2089,7 @@ def _where(
     unchanged: Callable[[Assignment, Reading], bool],
     renamed: Sequence[Assignment] = (),
     noted_elsewhen: Callable[[Assignment, Reading], bool] = lambda item, reading: False,
+    chosen: Collection[str] = (),
 ) -> _Where:
     """Which homework a reading is about, by the rules the review page states. Text saved
     before is never asked about again: a reading whose every claim and report one candidate
@@ -2111,7 +2112,8 @@ def _where(
     A reading made from a teacher's note that no one row holds from a save before follows
     ``_where_noted`` instead, where its class and title alone put it on no row, and a row
     that keeps the note's words under another school day (``noted_elsewhen``) holds another
-    occurrence of the note."""
+    occurrence of the note. ``chosen`` names the rows the family chose as where the reading
+    lands, which that rule's same-day case leaves among the reading's rows."""
     named = {item.assignment_id for item in candidates}
     elsewhere = [item for item in renamed if item.assignment_id not in named]
     pool = [*candidates, *elsewhere]
@@ -2132,7 +2134,7 @@ def _where(
     if reading.teacher_note is not None:
         elsewhen = frozenset(item.assignment_id for item in pool if noted_elsewhen(item, reading))
         hers = frozenset(item.assignment_id for item in open_hers)
-        return _where_noted(reading, candidates, pool, decided, hers, elsewhen)
+        return _where_noted(reading, candidates, pool, decided, hers, elsewhen, chosen)
     if elsewhere:
         if not candidates and len(elsewhere) == 1:
             return _Where(lands=elsewhere[0], today=True)
@@ -2208,6 +2210,7 @@ def _where_noted(
     decided: tuple[IntakeDecision, ...],
     hers: frozenset[str],
     elsewhen: frozenset[str] = frozenset(),
+    chosen: Collection[str] = (),
 ) -> _Where:
     """Which homework a reading made from a teacher's note is about, when no row holds the
     note from a save before. Its class and title alone never put it on a row. ``pool`` is
@@ -2217,7 +2220,8 @@ def _where_noted(
     A row in ``elsewhen`` keeps the note's words under another school day: it holds another
     occurrence of the note, and equal words, title and deadline never make it this one. A
     dated reading is never placed there by a kept answer, and such a row due the reading's
-    date is none of its rows, so where no other row is, the reading is new work.
+    date is none of its rows, so where no other row is, the reading is new work. A row named
+    in ``chosen``, the family's own choice of where the reading lands, stays one of its rows.
 
     With a date: where the latest answer kept for the name and that date put it, while
     that answer showed every row of the name due that day; her homework asks; the one row
@@ -2233,7 +2237,9 @@ def _where_noted(
         repeated = {
             item.assignment_id
             for item in pool
-            if item.assignment_id in elsewhen and item.due_date == reading.due_date
+            if item.assignment_id in elsewhen
+            and item.due_date == reading.due_date
+            and item.assignment_id not in chosen
         }
         candidates = [item for item in candidates if item.assignment_id not in repeated]
         pool = [item for item in pool if item.assignment_id not in repeated]
@@ -2534,8 +2540,13 @@ def changes_for(
     identities: Mapping[int, IdentityAnswer] | None = None,
     picks: Mapping[int, Pick] | None = None,
     left_out: Collection[int] | None = None,
+    chosen: Collection[str] = (),
 ) -> list[Change]:
     """Compare each reading with the record: what is new, what is known, what a paste adds.
+
+    ``chosen`` names assignments the family chose as where these readings land. The
+    same-day rule for a teacher's note (``_where_noted``) takes none of them away; with
+    none named, every reading follows that rule.
 
     Which homework a reading is about follows ``_where``: where the record
     cannot tell, the card asks, lists the homework it could be, and lands
@@ -2729,6 +2740,7 @@ def changes_for(
             functools.partial(writes_nothing, kind=kind),
             list({item.assignment_id: item for item in remembered}.values()),
             noted_elsewhen,
+            chosen,
         )
         reply = identities.get(key)
         pick = picks.get(key)
@@ -3591,8 +3603,12 @@ def keep(
     shown_tasks: Mapping[int, str] | None = None,
     shown_joins: Mapping[int, str] | None = None,
     joins_each: Mapping[int, Sequence[tuple[tuple[Reading, ...], str]]] | None = None,
+    chosen: Collection[str] = (),
 ) -> Kept | ChangedSinceShown | NotAsked | NotOffered | list[Change]:
     """Compare and write as one: save what the record lacks, and say what changed.
+
+    ``chosen`` names assignments the family chose as where these readings land, and goes
+    to every comparison made here (``changes_for``).
 
     The comparison and the write happen while the store is held for this
     caller alone, so two savings of the same text, a double press or two
@@ -3674,6 +3690,7 @@ def keep(
                     identities=identities,
                     picks=picks,
                     left_out=left_out,
+                    chosen=chosen,
                 ),
                 submitted_answers(instruction_answers or {}),
                 asked,
@@ -3689,6 +3706,7 @@ def keep(
             identities=identities,
             picks=picks,
             left_out=left_out,
+            chosen=chosen,
         )
         refused = frozenset(change.key for change in changes if change.pick_refused is not None)
         # A choice made against instructions that have changed is refused before any other
@@ -3737,6 +3755,7 @@ def keep(
                     identities=identities,
                     picks=picks,
                     left_out=left_out,
+                    chosen=chosen,
                 ),
                 {card: said},
             )

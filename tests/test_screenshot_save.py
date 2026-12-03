@@ -18,7 +18,7 @@ import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
-from typing import Final
+from typing import Final, cast
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -2869,3 +2869,20 @@ def test_a_refused_confirmation_of_her_name_again_is_told_the_same_way(
     assert PRIVATE not in caplog.text
     assert untouched
     assert isinstance(after, Saved)
+
+
+def test_a_landing_on_a_chosen_assignment_that_adds_one_is_a_changed_effect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_keep`` with an assignment to land on: where the record answers that the write added
+    an assignment, the effect is a changed one, which refuses the Save. With no assignment to
+    land on, a new slot, an added assignment is the save itself."""
+    record = cast("ProjectStateStore", object())
+    now = datetime(2026, 11, 16, 12, tzinfo=ZoneInfo("America/New_York"))
+    added = intake.Kept(added=1, updated=0, unchanged=0)
+    monkeypatch.setattr(screenshot_save, "chosen_answers", lambda *_, **__: {})
+    monkeypatch.setattr(screenshot_save, "keep", lambda *_, **__: added)
+
+    with pytest.raises(screenshot_save._Changed):
+        screenshot_save._keep(record, "assignment-essay", (), None, {}, {}, now, now.date())
+    screenshot_save._keep(record, None, (), None, {}, {}, now, now.date())

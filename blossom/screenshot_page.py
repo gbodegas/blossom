@@ -40,6 +40,7 @@ from blossom.screenshot_review import (
     SavedRow,
     UnitCheck,
     Validation,
+    beside_listed,
     dates_key,
     dest_key,
     dest_kind,
@@ -52,6 +53,7 @@ from blossom.screenshot_review import (
     offers,
     reference,
     settles_due,
+    stands_beside,
     subject_for,
     title_holder,
     typed_day,
@@ -146,8 +148,7 @@ SAID: Final = {
     "nothing": "none",
     "lost_correction": "This card's corrections changed since you chose, so choose where it goes "
     "again.",
-    "lost_either": "This card's corrections or the saved homework changed since you chose, so "
-    "choose again.",
+    "choices_changed": "The homework choices changed. Choose again.",
     "where": "Where it goes",
     "same_homework": "Is this the same homework?",
     "which_homework": "Which homework is this?",
@@ -1751,7 +1752,11 @@ def _choices(
         out.append(Choice(entry.value, label, shown, entry.value == picked))
     for refusal in state.validation.of(piece.name).refusals:
         holder = refusal.named[1] if refusal.kind == "copy" else None
-        offered = None if holder is None else value_json({"found": holder})
+        offered = (
+            None
+            if holder is None
+            else value_json(beside_listed(piece, {"found": holder}, state.rows))
+        )
         if (
             holder is None
             or piece.name not in refusal.pieces
@@ -2326,7 +2331,9 @@ def rows_shown(
                 offer,
                 state.rework({**state.mapping, **{n: value_of(v) for n, v in offer.changes}})[1],
             )
-            for offer in offers(state.pieces, state.mapping, unit, entry_values, recheck)
+            for offer in offers(
+                state.pieces, state.mapping, unit, entry_values, recheck, state.rows
+            )
         ]
     labels = page_labels(state, [pair for found in reworked.values() for pair in found])
     names, waiting = _names(images, values, frozen, name_scope(state))
@@ -2454,8 +2461,9 @@ def rows_shown(
             piece_choices,
             finds[piece.name],
             piece.name in state.defaults and piece.name not in state.stored,
-            piece.name in state.validation.of(piece.name).stale,
-            _lost_said(state, piece.name, retaken),
+            piece.name in state.validation.of(piece.name).stale
+            and not _choices_changed(state, piece),
+            _asks_again(state, piece, retaken),
             choices_at[piece.name],
             question=_destination_question(state, piece),
         )
@@ -2622,7 +2630,11 @@ def rows_shown(
                 tuple(block for _, block in blocks),
                 has_destination or tick_kept or tick_offered,
                 is_selected and (has_destination or tick_kept),
-                _waits(unit, _asked_as(blocks)),
+                _waits(
+                    unit,
+                    _asked_as(blocks),
+                    [n for n in unit.stale if _choices_changed(state, state.by_name[n])],
+                ),
                 refusals,
                 tuple(shown_offers),
                 f"leave-{number}",
@@ -3395,16 +3407,24 @@ def _still_open(
     return still
 
 
-def _lost_said(state: ReviewState, name: str, retaken: frozenset[str]) -> str | None:
-    """Why a card asks where it goes again, if it does. A card whose typing took its
-    destination back, and a card read from the school's own card, say its corrections changed.
-    A choice made for a teacher's note also stands on the saved assignments listed for the
-    note (``piece_digest``), so its card names both and settles on neither."""
-    if name in retaken:
+def _choices_changed(state: ReviewState, piece: Piece) -> bool:
+    """Whether the piece's destination is refused because it names other saved assignments
+    than its teacher's note card lists (``stands_beside``): its card says so in place of the
+    line for a choice the page stopped offering."""
+    value = state.mapping.get(piece.name)
+    return (
+        value is not None
+        and piece.name in state.validation.of(piece.name).stale
+        and not stands_beside(piece, value, state.rows)
+    )
+
+
+def _asks_again(state: ReviewState, piece: Piece, retaken: frozenset[str]) -> str | None:
+    """Why a card asks where it goes again, if it does: its corrections changed since the
+    choice, or the choice was made beside other saved assignments than its card lists."""
+    if piece.name in state.lost | retaken:
         return SAID["lost_correction"]
-    if name not in state.lost:
-        return None
-    return SAID["lost_either"] if _from_a_note(state.by_name[name]) else SAID["lost_correction"]
+    return SAID["choices_changed"] if _choices_changed(state, piece) else None
 
 
 def _choose_first(state: ReviewState, piece: Piece) -> str:
@@ -3459,9 +3479,13 @@ def _note_standing(pieces: Iterable[Piece]) -> str:
     return ""
 
 
-def _waits(unit: UnitCheck, asked: Collection[str] = ()) -> tuple[str, ...]:
+def _waits(
+    unit: UnitCheck, asked: Collection[str] = (), changed: Collection[str] = ()
+) -> tuple[str, ...]:
     """What a group waits for. Where every card of it with no choice made asks one question
-    about an earlier occurrence of its teacher's note (``asked``), the line names it."""
+    about an earlier occurrence of its teacher's note (``asked``), the line names it. Where
+    each refused choice of it was made beside other saved assignments than its card lists
+    (``changed``, ``_choices_changed``), the line says the homework choices changed."""
     out = []
     if unit.unanswered:
         named = set(asked)
@@ -3470,7 +3494,8 @@ def _waits(unit: UnitCheck, asked: Collection[str] = ()) -> tuple[str, ...]:
         else:
             out.append(SAID["choose_each"])
     if unit.stale:
-        out.append(SAID["choose_again"])
+        told = "choices_changed" if set(unit.stale) <= set(changed) else "choose_again"
+        out.append(SAID[told])
     if unit.refusals:
         out.append(SAID["stays_open"])
     return tuple(out)

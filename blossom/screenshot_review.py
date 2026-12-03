@@ -53,7 +53,8 @@ KINDS: Final = ("HOMEWORK", "TASK")
 
 Destination = Mapping[str, Any]
 """A stored destination: ``{"existing": id}``, ``{"linked": id}``, ``{"found": id, "offer":
-basis}`` or ``{"new": slot}``."""
+basis}`` or ``{"new": slot}``. On a teacher's note card that lists saved assignments it also
+names them, ``"beside": [ids]`` (``beside_listed``)."""
 
 
 # ------------------------------------------------------------------ what the rules read
@@ -325,12 +326,9 @@ def earlier_occurrence(piece: Piece, row: SavedRow) -> bool:
     """Whether a saved assignment of the piece's class keeps the words of the teacher's note
     task the piece was read from under a school day other than the one the task was first
     listed under: another occurrence of the same words, which may be the same homework or new
-    work, so the family is asked. Never where the piece and the assignment are both dated and
-    due the same day: the piece stays new work, as it does on the School text review."""
+    work, so the family is asked, whatever the two titles and due dates."""
     noted = note_of(piece)
     if noted is None or row.pair[0] != piece.pair[0]:
-        return False
-    if piece.due is not None and row.due == piece.due:
         return False
     words, first_day = noted
     return any(text == words and day != first_day for text, day in row.noted)
@@ -536,13 +534,55 @@ def linked(
     return out
 
 
-def slots_shown(group: Sequence[Piece], mapping: Mapping[str, Destination]) -> list[int]:
-    """The slots the group's stored answers use, then one fresh slot per open piece after them."""
+def listed_for_note(piece: Piece, rows: Mapping[str, SavedRow]) -> list[str] | None:
+    """The saved assignments listed for a teacher's note card (``listed``), by id in order;
+    ``None`` for a piece read from the school's own cards, whose destinations name no list."""
+    if note_of(piece) is None:
+        return None
+    return sorted(row.assignment_id for row in listed(piece, rows.values()))
+
+
+def beside_listed(piece: Piece, value: Destination, rows: Mapping[str, SavedRow]) -> dict[str, Any]:
+    """A destination as the piece's card offers it, the one place such a value is made: for a
+    teacher's note card it names the saved assignments listed for the card (``beside``), so
+    the choice stands only beside that list (``stands_beside``); with nothing listed it names
+    none. A piece read from the school's own cards keeps the value as it is."""
+    names = listed_for_note(piece, rows)
+    if names is None:
+        return dict(value)
+    out = {key: held for key, held in value.items() if key != "beside"}
+    if names:
+        out["beside"] = names
+    return out
+
+
+def stands_beside(piece: Piece, value: Destination, rows: Mapping[str, SavedRow]) -> bool:
+    """Whether a destination names exactly the saved assignments listed for the piece's card
+    as it is (``beside_listed``): a choice made beside another list, or kept with none where
+    the card lists any, does not stand and is asked again. Anything that is no list is
+    unequal. Always true for a piece read from the school's own cards."""
+    names = listed_for_note(piece, rows)
+    if names is None:
+        return True
+    given = value.get("beside", [])
+    return isinstance(given, list) and given == names
+
+
+def slots_shown(
+    group: Sequence[Piece],
+    mapping: Mapping[str, Destination],
+    rows: Mapping[str, SavedRow] | None = None,
+) -> list[int]:
+    """The slots the group's stored answers use, then one fresh slot per open piece after them.
+    With ``rows``, an answer that does not stand beside its card's list (``stands_beside``)
+    uses no slot."""
     used = sorted(
         {
             int(mapping[p.name]["new"])
             for p in group
-            if p.name in mapping and "new" in mapping[p.name]
+            if p.name in mapping
+            and "new" in mapping[p.name]
+            and (rows is None or stands_beside(p, mapping[p.name], rows))
         }
     )
     top = max(used, default=0)
@@ -557,18 +597,23 @@ def entries(
     mapping: Mapping[str, Destination],
 ) -> list[ListEntry]:
     """The destination list: listed rows, linked rows, rows found for another piece of the
-    group, "Find under another name", and the new slots."""
+    group, "Find under another name", and the new slots, each value made by
+    ``beside_listed``."""
+
+    def offered(value: Destination) -> str:
+        return value_json(beside_listed(piece, value, rows))
+
     out: list[ListEntry] = []
     listed_rows = listed(piece, rows.values())
     out += [
-        ListEntry("listed", value_json({"existing": r.assignment_id}), r.assignment_id)
+        ListEntry("listed", offered({"existing": r.assignment_id}), r.assignment_id)
         for r in listed_rows
     ]
     shown = {r.assignment_id for r in listed_rows}
     for row in linked(piece, picks, rows):
         if row.assignment_id not in shown:
             out.append(
-                ListEntry("linked", value_json({"linked": row.assignment_id}), row.assignment_id)
+                ListEntry("linked", offered({"linked": row.assignment_id}), row.assignment_id)
             )
             shown.add(row.assignment_id)
     for other in sorted(group, key=lambda p: p.name):
@@ -577,11 +622,13 @@ def entries(
             continue
         target = str(value["found"])
         if target not in shown and target in rows:
-            out.append(ListEntry("found_for_another", value_json(value), target))
+            found = {key: held for key, held in value.items() if key != "beside"}
+            out.append(ListEntry("found_for_another", offered(found), target))
             shown.add(target)
     out.append(ListEntry("find", ""))
     out += [
-        ListEntry("new_slot", value_json({"new": k}), None, k) for k in slots_shown(group, mapping)
+        ListEntry("new_slot", offered({"new": k}), None, k)
+        for k in slots_shown(group, mapping, rows)
     ]
     return out
 
@@ -589,8 +636,11 @@ def entries(
 def offerable(
     piece: Piece, value: Destination, rows: Mapping[str, SavedRow], picks: Iterable[EarlierPick]
 ) -> bool:
-    """Whether a stored destination can still be offered to the piece."""
+    """Whether a stored destination can still be offered to the piece: for a teacher's note
+    card, only beside the saved assignments listed for the card as it is (``stands_beside``)."""
     kind = dest_kind(value)
+    if not stands_beside(piece, value, rows):
+        return False
     if kind == "new":
         return True
     target = str(value[kind])
@@ -613,7 +663,7 @@ def offered_as_it_stands(
     if kind not in ("existing", "linked"):
         return offerable(piece, value, rows, picks)
     target = str(value[kind])
-    if target not in rows:
+    if target not in rows or not stands_beside(piece, value, rows):
         return False
     if kind == "existing":
         return lists_row(piece, rows[target])
@@ -730,7 +780,7 @@ def defaults(
             [name] = names
             piece = next(p for p in pieces if p.name == name)
             same = rows[target].pair == piece.pair or holds_note(piece, rows[target])
-            out[name] = {("existing" if same else "linked"): target}
+            out[name] = beside_listed(piece, {("existing" if same else "linked"): target}, rows)
     for group in groups.values():
         if len(group) != 1:
             continue
@@ -1268,11 +1318,23 @@ def validate(
 
 
 def fresh_slots(
-    pieces: Sequence[Piece], mapping: Mapping[str, Destination], name: tuple[str, str], count: int
+    pieces: Sequence[Piece],
+    mapping: Mapping[str, Destination],
+    name: tuple[str, str],
+    count: int,
+    rows: Mapping[str, SavedRow] | None = None,
 ) -> list[int]:
-    """New slots of a name group numbered after the highest the mapping uses."""
-    pairs = {p.name: p.pair for p in pieces}
-    used = {int(v["new"]) for n, v in mapping.items() if "new" in v and pairs.get(n) == name}
+    """New slots of a name group numbered after the highest the mapping uses. With ``rows``,
+    an answer that does not stand beside its card's list (``stands_beside``) uses no slot."""
+    by_name = {p.name: p for p in pieces}
+    used = {
+        int(v["new"])
+        for n, v in mapping.items()
+        if "new" in v
+        and n in by_name
+        and by_name[n].pair == name
+        and (rows is None or stands_beside(by_name[n], v, rows))
+    }
     top = max(used, default=0)
     return [top + i for i in range(1, count + 1)]
 
@@ -1291,9 +1353,11 @@ def closure(
     mapping: Mapping[str, Destination],
     unit: UnitCheck,
     check: Callable[[Mapping[str, Destination]], Validation],
+    rows: Mapping[str, SavedRow] | None = None,
 ) -> dict[str, Destination]:
     """Every piece a refusal names moved to a new slot of its own, again for any unit that
-    becomes refused, until none is."""
+    becomes refused, until none is. With ``rows``, each new slot is made as its card offers it
+    (``beside_listed``)."""
     by_name = {p.name: p for p in pieces}
     moved_mapping: dict[str, Destination] = {k: dict(v) for k, v in mapping.items()}
     todo = sorted({n for r in unit.refusals for n in r.pieces})
@@ -1301,8 +1365,12 @@ def closure(
     for _ in range(len(pieces) + 1):
         for name in todo:
             if name not in moved:
-                [slot] = fresh_slots(pieces, moved_mapping, by_name[name].pair, 1)
-                moved_mapping[name] = {"new": slot}
+                [slot] = fresh_slots(pieces, moved_mapping, by_name[name].pair, 1, rows)
+                moved_mapping[name] = (
+                    {"new": slot}
+                    if rows is None
+                    else beside_listed(by_name[name], {"new": slot}, rows)
+                )
                 moved.add(name)
         result = check(moved_mapping)
         todo = sorted({n for u in result.units for r in u.refusals for n in r.pieces} - moved)
@@ -1318,9 +1386,12 @@ def offers(
     unit: UnitCheck,
     entry_values: Mapping[str, Sequence[str]],
     check: Callable[[Mapping[str, Destination]], Validation],
+    rows: Mapping[str, SavedRow] | None = None,
 ) -> list[Offer]:
     """Changes that clear the refused unit and refuse no other, the move to new slots always
-    among them, fewest pieces changed first; at most ``MOST_OFFERS``."""
+    among them, fewest pieces changed first; at most ``MOST_OFFERS``. A piece counts as changed
+    where its destination differs apart from the list it names, and the move's new slots are
+    made as each card offers them (``rows``, ``closure``)."""
     refused_before = {u.unit for u in check(mapping).units if u.refusals}
 
     def good(changed: Mapping[str, Destination]) -> bool:
@@ -1329,8 +1400,15 @@ def offers(
             for u in check(changed).units
         )
 
+    def place(value: Destination | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return {key: held for key, held in value.items() if key != "beside"}
+
     def as_offer(changed: Mapping[str, Destination]) -> Offer:
-        names = sorted(n for n in set(changed) | set(mapping) if changed.get(n) != mapping.get(n))
+        names = sorted(
+            n for n in set(changed) | set(mapping) if place(changed.get(n)) != place(mapping.get(n))
+        )
         return Offer(
             tuple((n, value_json(changed[n])) for n in names),
             tuple((n, value_json(mapping[n]) if n in mapping else None) for n in names),
@@ -1345,7 +1423,7 @@ def offers(
             changed[name] = value_of(value)
             if good(changed):
                 out.append(as_offer(changed))
-    moved = as_offer(closure(pieces, mapping, unit, check))
+    moved = as_offer(closure(pieces, mapping, unit, check, rows))
     ranked = sorted({o for o in out if o != moved}, key=lambda o: (len(o.changes), o.changes))
     return sorted([*ranked[: MOST_OFFERS - 1], moved], key=lambda o: (len(o.changes), o.changes))
 

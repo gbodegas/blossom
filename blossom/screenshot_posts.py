@@ -71,7 +71,6 @@ from blossom.screenshot_save import (
     correction_digest,
     correction_text,
     fold_reads,
-    listed_beside,
     own_wordless,
     piece_digest,
     read_digest,
@@ -458,43 +457,14 @@ def _answer(
     subject: str,
     value: str,
     corrections: Corrections,
-    offered: Collection[str] | None = None,
 ) -> AnswerToKeep:
-    """An answer with the digest it is kept under. A new slot's holds each saved assignment the
-    piece lists as an earlier occurrence of its teacher's note (``listed_beside``) that its
-    page listed too (``offered``, the values that page signed for the question), so new work
-    sent from a page drawn before such an assignment was listed does not stand as an answer
-    once it is (``piece_digest``). An offer's or a found row's post signs no such list
-    (``None``), so its new slot holds none."""
     piece = state.by_name.get(subject) if kind == "destination" else None
     if piece is not None:
-        signed = offered or ()
-        listed = tuple(
-            found
-            for found in listed_beside(piece, value, state.rows)
-            if value_json({"existing": found}) in signed
-        )
-        digest = piece_digest(piece, corrections, listed)
+        digest = piece_digest(piece, corrections)
     else:
         row = _row_of(state, kind, subject)
         digest = correction_digest(None if row is None else corrections.get(row))
     return AnswerToKeep(kind, subject, value, digest, _names_of(state, kind, subject))
-
-
-def _sent_before_listing(
-    state: ReviewState, answer: AnswerToKeep, offered: Mapping[str, Collection[str]]
-) -> bool:
-    """Whether an answer is a new slot sent from a page that did not list every saved
-    assignment its piece lists as an earlier occurrence of its teacher's note: the page that
-    comes back gives it back unchosen, and its digest matches no such listing (``_answer``)."""
-    piece = state.by_name.get(answer.subject) if answer.kind == "destination" else None
-    if piece is None:
-        return False
-    signed = offered.get(answer_field(answer.kind, answer.subject), ())
-    return any(
-        value_json({"existing": found}) not in signed
-        for found in listed_beside(piece, answer.value, state.rows)
-    )
 
 
 def _single(items: Sequence[tuple[str, str]]) -> dict[str, str]:
@@ -843,7 +813,7 @@ def read_review(
             value = _destination(values[0])
         else:
             value = values[0]
-        answers.append(_answer(state, kind, subject, value, corrections, offered.get(name, ())))
+        answers.append(_answer(state, kind, subject, value, corrections))
     blank = [
         _field(name)
         for name in offered
@@ -892,11 +862,6 @@ def read_review(
         choices={
             **_posted_choices(offered, chosen, rest),
             **{name: () for name in (*twice, *left_open) if name.startswith("answer:")},
-            **{
-                answer_field(answer.kind, answer.subject): ()
-                for answer in answers
-                if _sent_before_listing(state, answer, offered)
-            },
         },
         unresolved=tuple(unresolved),
         dropped=folded.dropped,
