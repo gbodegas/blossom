@@ -129,7 +129,11 @@ class ReviewPost:
     and subject: its page shows none of them."""
     dates_moved: frozenset[tuple[str, str]] = frozenset()
     """Those of them this press sent: a page that asks one again says that the available dates
-    changed, and a Save holds its cards."""
+    changed, unless it is in ``dates_unasked``, and a Save holds its cards."""
+    dates_unasked: frozenset[tuple[str, str]] = frozenset()
+    """Those of ``dates_moved`` whose question isn't asked under this press, as where it sent one
+    of its cards elsewhere: a page that still draws one chooses nothing and says nothing of the
+    dates."""
     ticked: bool = True
     """Whether the press posted the page's ticks; an offer or a found row posts none."""
     too_long: tuple[tuple[str, str], ...] = ()

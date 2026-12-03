@@ -2513,6 +2513,19 @@ async def state_of_review(
         )
 
 
+async def state_drawn(
+    state: ApplicationState,
+    snapshot: DraftSnapshot,
+    corrections: Corrections,
+    posted: ReviewPost | None,
+    withheld: frozenset[str],
+) -> ReviewState | None:
+    """The review's state as a page draws it (``rows_of``): with the answers ``posted`` gives it
+    held, and, on a page other than Review changes, the page defaults it sent unchanged."""
+    shown = None if posted is None or posted.press == "review" else posted.defaults
+    return await state_of_review(state, snapshot, corrections, posted, shown, withheld)
+
+
 def defaults_sent(post: ReviewPost) -> dict[str, str]:
     """The destinations a press sent as its page's defaults, unchanged, by piece: the defaults
     the page signed that no destination answer of the press differs from."""
@@ -2557,6 +2570,7 @@ async def rows_of(
     held_back: frozenset[str] = frozenset(),
     basis_signed: Mapping[str, tuple[str, ...]] | None = None,
     held_moved: frozenset[str] = frozenset(),
+    dates_unasked: frozenset[tuple[str, str]] = frozenset(),
 ) -> RowsShown | None:
     """The review's rows once anything is read, worked out from its stored state and the record
     as the save works them out, with the corrections and the groups ticked as saved for later
@@ -2586,7 +2600,8 @@ async def rows_of(
     choices back selects the group of each card whose destination it chose (``chosen_here``),
     unless it unticked that group (``left_off``). The cards a Save held back (``held_back``) wait
     for Review changes, as do those whose destination a press refused whole moved
-    (``held_moved``), with no update proposed for them."""
+    (``held_moved``), with no update proposed for them. A due date the press sent for a question
+    it doesn't ask (``dates_unasked``) is drawn unchosen where the question is still drawn."""
     if not any(r.kind == "homework_list" for r in snapshot.readings):
         return None
     kept = await saved_corrections(state, snapshot)
@@ -2596,10 +2611,7 @@ async def rows_of(
         # Review changes, whatever a review showed before the family left. Words carried beside a
         # date box keep their own signature (``unreviewed_words``).
         shown_signed = {}
-    shown_defaults = None if posted is None or posted.press == "review" else posted.defaults
-    review = await state_of_review(
-        state, snapshot, corrections, posted, shown_defaults, unchosen | retaken
-    )
+    review = await state_drawn(state, snapshot, corrections, posted, unchosen | retaken)
     if answers_read is not None:
         answers_read.append(None if review is None else (review.held, kept))
     open_keys = [row.key for row in snapshot.rows if row.state == "open"]
@@ -2649,6 +2661,7 @@ async def rows_of(
         held_back=held_back,
         basis_signed=basis_signed,
         held_moved=held_moved,
+        dates_unasked=dates_unasked,
     )
 
 
@@ -3547,13 +3560,19 @@ async def due_answers_settled(
     is worked out with the press's typing and its answers held as Review changes holds them.
 
     A press refused whole keeps nothing of itself, so it deletes only what stood until its own
-    typed dates. Its page shows no other held answer, and the next press deletes it.
+    typed dates, worked out with those dates and none of its other typing. An answer it sends is
+    judged by the page it returns, which draws all of that typing (``state_drawn``): chosen among
+    the dates its question offers there, it stays chosen and counts no clearing, also where a title
+    or a class shown by Review changes and not saved is what brings its cards together. That page
+    shows no other held answer, and the next press deletes it.
 
     One clearing is counted, in the same write, for each question whose answer the review held,
     or whose answer came from a page that knew of every clearing before it, so the same answer
     on a page open in another tab stands for nothing. An answer from a page drawn before a
     clearing is taken back from the press and counts none, and neither does a question the
-    press's own answer stands for. A page behind the review's version or progress revision
+    press's own answer stands for. One sent for a question the press doesn't ask, as where it sends
+    a card elsewhere, is named for its page to say nothing of the dates
+    (``ReviewPost.dates_unasked``). A page behind the review's version or progress revision
     takes nothing back from the review and counts nothing: its press writes nothing at that
     version, is a Save sent again that its receipt answers, or keeps its answers alone, with no
     due date from before a clearing. A review that moved, closed or expired since its read is
@@ -3589,27 +3608,32 @@ async def due_answers_settled(
             }.items()
             if name in stored.by_name
         )
-        review = await state_of_review(
+        by_dates = await state_of_review(
             state,
             found,
             dated,
             dataclasses.replace(post, press="review", answers=placed, withdrawn=()),
         )
+        review = by_dates
+        if sent:
+            held, withheld = destinations_held(post), post.unchosen | post.retaken
+            review = await state_drawn(state, found, post.corrections, held, withheld)
     else:
-        review = await state_of_review(
+        review = by_dates = await state_of_review(
             state, found, post.corrections, dataclasses.replace(post, press="review")
         )
-    if review is None:
+    if review is None or by_dates is None:
         return post
 
-    offered = review.due_offered.items()
-    standing = (sent if post.ticked else kept).items() & offered
+    standing = (sent if post.ticked else kept).items() & review.due_offered.items()
     ended = {key for key, _ in kept.items() - standing}
     moved = {key for key, _ in sent.items() - standing}
-    gone = ended
+    gone, lost = ended, moved
     if post.refused:
-        gone = {key for key, _ in (kept.items() & stored.due_offered.items()) - offered}
-    counted = {clearing_key(key[1]) for key in gone | {k for k in moved if not from_before(k)}}
+        until_its_dates = by_dates.due_offered.items()
+        gone = {key for key, _ in (kept.items() & stored.due_offered.items()) - until_its_dates}
+        lost = {key for key, _ in sent.items() - until_its_dates}
+    counted = {clearing_key(key[1]) for key in gone | {k for k in lost if not from_before(k)}}
     counted -= {clearing_key(subject) for (_, subject), _ in standing}
     if gone or counted:
         student = await asyncio.to_thread(state.project_state.student_id)
@@ -3624,20 +3648,25 @@ async def due_answers_settled(
             )
         except (ReviewChanged, DraftClosed, DraftExpired, DraftNotFound):
             return post
-    return without_due_answers(post, ended, moved)
+    return without_due_answers(post, ended, moved, moved - review.due_offered.keys())
 
 
 def without_due_answers(
-    post: ReviewPost, ended: Collection[tuple[str, str]], moved: Collection[tuple[str, str]]
+    post: ReviewPost,
+    ended: Collection[tuple[str, str]],
+    moved: Collection[tuple[str, str]],
+    unasked: Collection[tuple[str, str]] = (),
 ) -> ReviewPost:
     """The post without the due-date answers that don't stand under it: ``ended`` those the review
-    held, and ``moved`` those the press sent."""
+    held, and ``moved`` those the press sent, with those of them whose question the press doesn't
+    ask (``unasked``)."""
     return dataclasses.replace(
         post,
         answers=tuple(a for a in post.answers if (a.kind, a.subject) not in moved),
         held={key: value for key, value in (post.held or {}).items() if key not in ended},
         taken_back=frozenset({*ended, *moved}),
         dates_moved=frozenset(moved),
+        dates_unasked=frozenset(unasked),
     )
 
 
@@ -4272,11 +4301,10 @@ async def kept_past_empty_rows(
 
 def cleared_lines(dates_changed: bool, unshown: bool) -> list[str]:
     """What a page returned by a press says of the choices it sent and can't show as sent: that
-    the available dates changed where a due-date answer it sent, or the review held and it
-    sent again, comes back unchosen because the dates its question offers differ from those it
-    was chosen among (``dates_changed``), and that some choices can't be shown where another
-    choice it sent has no question or option on the page (``unshown``); both where both
-    hold."""
+    the available dates changed where a due-date answer it sent comes back unchosen though the
+    press still asks its question, which offers other dates than those it was chosen among or was
+    cleared since (``dates_changed``), and that some choices can't be shown where another choice
+    it sent has no question or option on the page (``unshown``); both where both hold."""
     return [
         *([PAGE_SAID["not_carried"]] if unshown else []),
         *([PAGE_SAID["dates_changed"]] if dates_changed else []),
@@ -4513,6 +4541,7 @@ async def with_typing(
             left_off=post.left_off if current else frozenset(),
             held_back=post.held_back - post.held_asking,
             held_moved=held_moved if current else frozenset(),
+            dates_unasked=post.dates_unasked,
         )
         said_lost = await choices_said_lost(
             state, draft_id, post, rows, own, current, behind, answers_read=answers_said_lost
@@ -4611,9 +4640,13 @@ async def with_typing(
     if post.unresolved and PAGE_SAID["not_carried"] not in lines:
         lines.append(PAGE_SAID["not_carried"])
     if rows is not None:
+        unasked = {answer_field(*key) for key in post.dates_unasked}
         sent_again = any(
-            values and field in rows.asked_again for field, values in post.choices.items()
-        ) or any(answer_field(*key) in rows.offered for key in post.dates_moved)
+            values and field in rows.asked_again and field not in unasked
+            for field, values in post.choices.items()
+        ) or any(
+            answer_field(*key) in rows.offered for key in post.dates_moved - post.dates_unasked
+        )
         not_shown = PAGE_SAID["not_carried"] in lines
         said_of = cleared_lines(rows.dates_changed or sent_again, not_shown)
         lines += [line for line in said_of if line not in lines]

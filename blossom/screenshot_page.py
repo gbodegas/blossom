@@ -2376,6 +2376,7 @@ def rows_shown(
     held_back: frozenset[str] = frozenset(),
     basis_signed: Mapping[str, tuple[str, ...]] | None = None,
     held_moved: frozenset[str] = frozenset(),
+    dates_unasked: frozenset[tuple[str, str]] = frozenset(),
 ) -> RowsShown:
     """The review's rows: the name questions, the split questions, and one group of what
     saving adds per unit, each destination as her week's card with the cards going there and
@@ -2415,7 +2416,8 @@ def rows_shown(
     digests and is not ready, so only Review changes leads to its Save. A group holding a card
     whose destination a press refused whole moved (``held_moved``) is held the same way, its
     destination left chosen, and proposes nothing, each of its cards shown as read and corrected,
-    until Review changes shows its effect; every other group keeps its signed digests. A group
+    until Review changes shows its effect; every other group keeps its signed digests. A due date
+    sent for a question the press doesn't ask (``dates_unasked``) is drawn unchosen. A group
     holding a card
     whose correction the page shows and doesn't sign as shown, words carried beside a date box
     apart, is not ready, and Save isn't offered beside it (``UnitShown.unreviewed``). Apart from
@@ -2775,6 +2777,7 @@ def rows_shown(
     shown_units = _unresolved_ticks(shown_units, unresolved or {})
     marks = own | {state.by_name[name].key for name in own if name in state.by_name}
     again = frozenset(answer_field(kind, subject) for kind, subject in state.asked_again)
+    unasked = frozenset(answer_field(kind, subject) for kind, subject in dates_unasked)
     names, splits, shown_units, not_carried, beyond_its_save, dates_changed = _carried(
         names,
         splits,
@@ -2785,6 +2788,7 @@ def rows_shown(
         again,
         among,
         state.cleared,
+        unasked,
     )
     asked_fields: list[tuple[str, Sequence[str]]] = [
         *((q.field, [o[0] for o in q.options]) for q in names),
@@ -3210,6 +3214,7 @@ def _carried(
     asked_again: frozenset[str] = frozenset(),
     among: Mapping[str, frozenset[str]] | None = None,
     cleared: Mapping[str, str] | None = None,
+    unasked: frozenset[str] = frozenset(),
 ) -> tuple[list[NameQuestion], tuple[Question, ...], list[UnitShown], bool, bool, bool]:
     """Everything on the page that asks, as a refused press sent it, for an instruction conflict or
     a kept row that isn't on the record: its choices checked as posted, "Not saved yet." on each
@@ -3228,7 +3233,9 @@ def _carried(
     whatever their order and whichever press brings the choices back, or from one drawn before
     the question was last cleared (``cleared``). The last value returned
     says whether there was one; such an answer never counts among the choices the page can't
-    show, whether or not the date it names is offered."""
+    show, whether or not the date it names is offered. An answer whose question the press doesn't
+    ask, though this page still draws it (``unasked``, by field), is drawn unchosen too, and
+    counts as neither."""
     if not choices:
         return list(names), tuple(splits), list(units), False, False, False
     seen: set[str] = set()
@@ -3259,6 +3266,9 @@ def _carried(
             if name.startswith("answer:confirm:") and choices.get(name) == (value,)
         )
         if asked.field not in choices:
+            return asked
+        if asked.field in unasked:
+            seen.add(asked.field)
             return asked
         signed = (among or {}).get(asked.field)
         offered = frozenset(value for value, _, _ in asked.options)
