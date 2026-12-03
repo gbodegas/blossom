@@ -50,7 +50,6 @@ from blossom.screenshot_review import (
     dest_kind,
     earlier_occurrences,
     facts,
-    family_dated,
     field_most,
     gives_a_date,
     holding_for_note,
@@ -1913,25 +1912,35 @@ def _whose_due(
     """Where a date the due question offered came from, as the line beside the chosen date
     names it: the saved assignment's as the family's or the student's where the record keeps
     that channel for its due date, then as the teacher's note's where the record keeps the date
-    as seen in one, else as the school's; a card's as the school's, or as the teacher's note's
-    where only a piece read from a note gives it."""
+    as seen in one, else as the school's; a card's as the teacher's note's where every card that
+    gives it as read (``_giving_as_read``) was read from a note, else as the school's."""
     if tag == "as_saved" and row is not None:
         channel = state.due_origins.get(row.assignment_id)
         if channel in SAVED_DUE_FROM:
             return SAVED_DUE_FROM[channel]
         noted = (SourceChannel.LMS, day.isoformat(), TEACHER_NOTE) in row.claims
         return "The teacher's note's" if noted else "The school's"
-    giving = [m for m in members if m.due == day]
+    giving = _giving_as_read(members, row, day)
     if giving and all(_from_a_note(m) for m in giving):
         return "The teacher's note's"
     return "The school's"
 
 
+def _giving_as_read(members: Sequence[Piece], row: SavedRow | None, day: date) -> list[Piece]:
+    """The cards that give a date (``gives_a_date``) and were read with it: a card the family
+    typed it on, a teacher's note or the school's own, is not among them."""
+    return [
+        m
+        for m in members
+        if m.due == day and gives_a_date(m, row) and (m.as_read is None or m.as_read.due == day)
+    ]
+
+
 def _family_set(members: Sequence[Piece], row: SavedRow | None, day: date) -> bool:
-    """Whether a date the due question offered from the cards is one the family entered:
-    every card that gives it (``gives_a_date``) has it in place of its note's own."""
-    giving = [m for m in members if m.due == day and gives_a_date(m, row)]
-    return bool(giving) and all(family_dated(m) for m in giving)
+    """Whether a date the due question offered from the cards is one the family entered: a card
+    gives it (``gives_a_date``), and none that gives it was read with it."""
+    given = any(m.due == day and gives_a_date(m, row) for m in members)
+    return given and not _giving_as_read(members, row, day)
 
 
 def _effect_lines(
@@ -3591,14 +3600,16 @@ def destination_question(piece: Piece, rows: Mapping[str, SavedRow], listed_save
     """How a piece's destination question is named (``PieceControl.question``), given the
     saved assignments on record and how many of them its card lists as choices: by the School
     text review's questions where the piece lists an earlier occurrence of its teacher's note,
-    "same" with one saved assignment among its choices and "which" with several. A piece whose
-    words one saved assignment holds under its own school day (``holds_note``) is that
-    occurrence, saved already, and keeps "where it goes"; where two or more hold it
-    (``holding_for_note``) the family is asked which homework it is."""
-    if len(holding_for_note(piece, rows)) > 1:
-        return "which_homework"
+    "same" with one saved assignment among its choices and "which" with several. Where one saved
+    assignment alone holds its words under its own school day for the class its card has
+    (``holds_note``), or none does and one holds them for the class it was read under
+    (``holding_for_note``), that is this occurrence, not an earlier one, and the question stays
+    "where it goes"; where two or more do, the family is asked which homework it is."""
     found = rows.values()
-    if not earlier_occurrences(piece, found) or any(holds_note(piece, row) for row in found):
+    holding = sum(holds_note(piece, row) for row in found) or len(holding_for_note(piece, rows))
+    if holding > 1:
+        return "which_homework"
+    if holding or not earlier_occurrences(piece, found):
         return "destination"
     return "same_homework" if listed_saved == 1 else "which_homework"
 

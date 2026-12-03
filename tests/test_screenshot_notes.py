@@ -1081,7 +1081,7 @@ def test_a_joined_note_is_shown_saved_only_where_its_row_proves_that_occurrence(
     that date seen in a teacher's note. Changed words, another week's occurrence, a date the
     family changed or cleared when the note was first saved, and a row holding only the date
     claim do not prove it."""
-    found = review.saved_notes([task], essay_row(noted, claims))
+    found = review.saved_notes([task], essay_row(noted, claims), "Religion 8")
 
     assert found == (frozenset({note_tag(task)}) if shown else frozenset())
 
@@ -2236,3 +2236,77 @@ def test_a_new_slot_is_numbered_after_a_choice_made_beside_a_linked_assignment()
     assert review.fresh_slots(both, before, third.pair, 1, rows, picks) == [1]
     assert review.slots_shown(both, stands, rows, picks) == [1, 2, 3]
     assert review.slots_shown(both, before, rows, picks) == [1, 2]
+
+
+def class_typed(piece: Piece, course: str) -> Piece:
+    """The piece with another class typed on its card, as read before that."""
+    return dataclasses.replace(piece, course=course)
+
+
+def test_a_corrected_note_s_day_is_linked_once_until_both_its_classes_are_recorded() -> None:
+    """A note read as English 8 with "History 8" typed, going to a saved assignment of either
+    class or of a third: its day is named once while the record has it for neither class or for
+    one of the two, and no more once it has both."""
+    first, second = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ)
+    typed = class_typed(second, "History 8")
+    words = second.words
+    saved = essay_holding(first, None)
+    for own in ("English 8", "History 8", "Religion 8"):
+        row = dataclasses.replace(saved, course=own)
+        read, shown = (
+            dataclasses.replace(row, noted=row.noted | {(ESSAY_PLAIN, NOV_16)})
+            if own == course
+            else dataclasses.replace(row, read_in=frozenset({(ESSAY_PLAIN, NOV_16, course)}))
+            for course in ("English 8", "History 8")
+        )
+        both = dataclasses.replace(
+            row, noted=read.noted | shown.noted, read_in=read.read_in | shown.read_in
+        )
+        assert words == {ESSAY_PLAIN}
+        assert [review.linked_days([typed], each) for each in (row, read, shown, both)] == [
+            (NOV_16,),
+            (NOV_16,),
+            (NOV_16,),
+            (),
+        ]
+        assert [review.holds_note(typed, each) for each in (row, read, shown, both)] == [
+            False,
+            False,
+            True,
+            True,
+        ]
+
+
+def test_a_corrected_note_s_question_is_named_by_who_holds_it_for_either_class() -> None:
+    """A note read as History 8 with "English 8" typed. Where no saved assignment holds its day
+    for either class, an earlier week asks whether it is the same homework. One that holds it
+    for a class of its own is that occurrence, so the card keeps "where it goes"; with several,
+    it asks which, unless one alone holds it for the class the card shows. Only that one is ever
+    chosen by itself."""
+    first, second = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ)
+    answer = shot(note("History 8", title=ESSAY_PLAIN), day=ESSAY_WEEKS[1])
+    typed = class_typed(note_piece("misread", answer), "English 8")
+    earlier = essay_holding(first, None)
+    as_read = dataclasses.replace(earlier, read_in=frozenset({(ESSAY_PLAIN, NOV_16, "History 8")}))
+    own = dataclasses.replace(
+        also_holding(earlier, second), assignment_id="assignment-essay-english"
+    )
+    history = dataclasses.replace(own, assignment_id="assignment-essay-history", course="History 8")
+    twin = dataclasses.replace(history, assignment_id="assignment-essay-history-2")
+    english_twin = dataclasses.replace(own, assignment_id="assignment-essay-english-2")
+
+    def named(*saved: SavedRow) -> tuple[str, list[str]]:
+        rows = {row.assignment_id: row for row in saved}
+        listed = len(review.listed(typed, rows.values()))
+        chosen = review.defaults(
+            [typed], {typed.pair: [typed]}, rows, [], {}, lambda piece, target: True
+        )
+        ids = [str(review.assignment_of(value)) for value in chosen.values()]
+        return screenshot_page.destination_question(typed, rows, listed), ids
+
+    assert named(earlier) == ("same_homework", [])
+    assert named(as_read) == ("destination", [])
+    assert named(history) == ("destination", [])
+    assert named(history, twin) == ("which_homework", [])
+    assert named(own, history) == ("destination", [own.assignment_id])
+    assert named(own, english_twin) == ("which_homework", [])

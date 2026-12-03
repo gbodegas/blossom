@@ -433,7 +433,13 @@ def earlier_picks(record: ProjectStateStore, pieces: Sequence[Piece]) -> list[Ea
 
 def landing(record: ProjectStateStore, reading: Reading, target: str) -> Reading:
     """The reading as it lands on ``target``: under the target's class and title when they
-    differ, as for a linked or found row."""
+    differ, as for a linked or found row. A teacher's note it was read from takes the class its
+    card has, the one the record recognizes it by (``intake.noted_as``), whatever class it was
+    read under and whatever the target's is."""
+    note = reading.teacher_note
+    if note is not None and intake.class_read(note) != reading.pair[0]:
+        corrected = dataclasses.replace(note, subject=reading.course)
+        reading = dataclasses.replace(reading, teacher_note=corrected)
     row = next((a for a in record.all_assignments() if a.assignment_id == target), None)
     if row is not None and intake.pair(row.course, row.title) != reading.pair:
         return dataclasses.replace(reading, course=row.course, title=row.title)
@@ -1257,7 +1263,7 @@ def _review_state(
         and piece.reading.joined_notes
         and piece.name in mapping
         and (row := rows.get(assignment_of(mapping[piece.name]) or "")) is not None
-        for tag in saved_notes(piece.reading.joined_notes, row)
+        for tag in saved_notes(piece.reading.joined_notes, row, piece.pair[0])
     )
     return ReviewState(
         tuple(pieces),
@@ -1989,13 +1995,13 @@ def _landed(
 ) -> None:
     """The one tail of a destination's write, for a new row and a saved one: every teacher's
     note the cards land with (``notes_landing``), a joined one the family selected among them,
-    has its school day remembered on the row it landed on, with the class it was read under
-    where that is not the row's own (``course``), then the after-keep step runs. The store
-    writes nothing for a day it holds already (``remember_instruction_day``), and joins the
-    save's transaction."""
+    has its school day remembered on the row it landed on for each of its classes, the row's own
+    (``course``) as empty, then the after-keep step runs. The store writes nothing for a day it
+    holds already for that class (``remember_instruction_day``), and joins the save's
+    transaction."""
     for piece in members:
-        for words, day, read in notes_landing(piece):
-            record.remember_instruction_day(target, words, day, "" if read == course else read)
+        for words, day, noted in notes_landing(piece):
+            record.remember_instruction_day(target, words, day, "" if noted == course else noted)
     hooks.after_keep(target)
 
 
@@ -2017,8 +2023,8 @@ def _write(
     title is the one this save gave the row. Where the family keeps no due date for a teacher's
     note (``keeps_no_due``), the note lands without the deadline it settles. The due date is left
     with the source the cards and the row give it (``_due_source``). Every teacher's note the
-    cards land with then has its school day remembered on the row it landed on, a new row or a
-    saved one, in the save's transaction (``_landed``)."""
+    cards land with then has its school day remembered for each of its classes on the row it
+    landed on, a new row or a saved one, in the save's transaction (``_landed``)."""
     by_name = state.by_name
     members = sorted((by_name[n] for n in names), key=lambda p: p.name)
     row = state.rows.get(dest[1]) if dest[0] != "new" else None

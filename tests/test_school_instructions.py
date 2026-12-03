@@ -1077,8 +1077,8 @@ def test_a_further_school_day_is_remembered_once_for_a_kept_instruction(
 def test_the_table_of_remembered_days_has_exactly_these_columns_all_of_them_its_key(
     tmp_path: pathlib.Path,
 ) -> None:
-    """A remembered day is a kept instruction, a school day and the class the note was read
-    under, empty for the assignment's own: one row for each three, none of them null."""
+    """A remembered day is a kept instruction, a school day and a class of the note, empty for
+    the assignment's own: one row for each three, none of them null."""
     store = practice_store(tmp_path / "record.sqlite3")
     rows = store._connection.execute("PRAGMA table_info(school_instruction_days)").fetchall()
 

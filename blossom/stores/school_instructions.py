@@ -94,8 +94,9 @@ CREATE_INSTRUCTION_DAYS: Final = """
         PRIMARY KEY (instruction, card_day, read_class)
     )
 """
-"""The school days a kept instruction was listed under beside its own, each with the class the
-note was read under, empty for the assignment's own."""
+"""The school days a kept instruction was listed under beside its own, each with the class of
+the note that listed it, as it was read or as the family corrected it, and empty for the
+assignment's own. A note with two classes has a row for each."""
 INSERT_INSTRUCTION: Final = """
     INSERT INTO school_instructions (
         assignment_id, text, channel, card, card_day, first_seen_at_utc, first_seen_on,
@@ -168,7 +169,7 @@ class InstructionReadings:
     (``remember_instruction_day``)."""
     read_in: dict[str, frozenset[tuple[str, date, str]]] = field(default_factory=dict)
     """By assignment, each kept text with a school day it was listed under in another class,
-    and that class as read."""
+    and that class."""
 
 
 def written_moment(moment: datetime) -> str:
@@ -454,8 +455,8 @@ class SchoolInstructionRecords:
         )
 
     def assignments_read_in(self, courses: Iterable[str]) -> set[str]:
-        """The assignments that remember a school day for a note read under one of these
-        classes, where that class is not their own."""
+        """The assignments that remember a school day for a note of one of these classes, where
+        that class is not their own."""
         wanted = sorted({course for course in courses if course})
         with self._lock:
             rows = self._connection.execute(
@@ -471,12 +472,13 @@ class SchoolInstructionRecords:
     ) -> bool:
         """Remember that the kept instruction of this assignment with these words, compared
         single-spaced, was listed under ``day`` as well, and say whether a day was written.
-        ``read_class`` is the class the note was read under where that is not the
-        assignment's own, and empty where it is. Nothing is written where no kept instruction
-        has the words, where the class is the assignment's own and one was first read under
-        ``day``, where ``day`` is remembered for one with the same class already, or where a
-        kept row of the assignment cannot be read. The write joins a transaction the store has
-        open, so a Save's remembered day is kept or undone with the rest of that Save."""
+        ``read_class`` is the note's class, or one of its two where the family corrected it, if
+        that is not the assignment's own, and empty if it is. Nothing is written where no kept
+        instruction has the words, where the class is the assignment's own and one was first
+        read under ``day``, where ``day`` is remembered for one with the same class already, or
+        where a kept row of the assignment cannot be read. The write joins a transaction the
+        store has open, so a Save's remembered day is kept or undone with the rest of that
+        Save."""
         if not isinstance(day, date) or isinstance(day, datetime):
             msg = "a school instruction is remembered under a school day"
             raise ValueError(msg)
