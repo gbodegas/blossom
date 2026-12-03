@@ -194,11 +194,12 @@ class ReviewPost:
     shown_signed: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
     """Each correction its page signed as shown on the card, by its box's subject, with the digests
     signed: a page that signs this post's digests in place of its own signs these as they stand,
-    so words a review showed stay reviewed until a page signs its own."""
+    so words a review showed stay reviewed until a page signs its own, a class only while its box
+    holds it."""
     basis_signed: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
     """Each correction its page signed as the basis of the choices it carries and not as shown
     (``BASIS``: the words a plain load drew), by its box's subject, with the digests signed: a
-    page carrying this post's signatures carries these too."""
+    page carrying this post's signatures carries these too, by the same rule."""
     unbased: frozenset[tuple[str, str]] = frozenset()
     """Each correction, by key and field, whose words its page signed neither as shown nor as the
     basis of its choices: words changed since the page's choices were made."""
@@ -267,10 +268,11 @@ class ReviewPost:
     @property
     def carries_its_page(self) -> bool:
         """Whether this press, whichever it is, Save included, is refused whole before any store
-        (``refused``), so its page's signatures and digests travel on as signed: no word typed on
-        it is signed as shown, no destination is taken back, and a Save from the page it returns
-        with that typing is refused as not reviewed. What was chosen and reviewed stands, and the
-        next accepted press decides on the words it finds."""
+        (``refused``), so its page's signatures and digests travel on as signed, a class only
+        while its box holds it: no word typed on it is signed as shown, no destination is taken
+        back, and a Save from the page it returns with that typing is refused as not reviewed.
+        What was chosen and reviewed stands, and the next accepted press decides on the words it
+        finds."""
         return self.refused
 
 

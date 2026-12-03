@@ -7091,3 +7091,18 @@ def test_a_school_card_about_homework_of_its_own_name_keeps_same_homework(
     [mine, different] = choices_named(page)
     assert mine[1].startswith("Same homework Due Wednesday, September 9, 2026. From her note: ")
     assert different == DIFFERENT_NAMED
+
+
+def test_markup_in_a_saved_title_and_class_is_text_in_the_one_homework_s_choice(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A saved assignment whose title and class hold markup characters, listed alone for an
+    English 8 note: the choice's label gives them as they were saved, escaped, inside the label."""
+    course, title = 'History <i>8</i> & "B"', "</label><b>Essay</b> & more"
+    with client_in(tmp_path, today="2026-11-16") as client:
+        details = essay_kept(client, "assignment-essay", course, title)
+        page = essay_asked(client)
+
+    assert choices_named(page)[0] == ("same:assignment-essay", f"{title}, {course} {details}")
+    assert "<b>Essay" not in page
+    assert "<i>8" not in page

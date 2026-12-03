@@ -3678,13 +3678,15 @@ def typing_asks_again(review: ReviewState, post: ReviewPost) -> ReviewPost:
     no review showed since reopening take nothing back while they stand as saved. Signatures travel
     through every page that carries its post's (``ReviewPost.shown_signed``,
     ``ReviewPost.basis_signed``), so words a review showed count as reviewed until they change, and
-    words changed and changed back take nothing back. The page asks again with nothing chosen, and
-    the same choice made on the page that shows the typing stands; the page Keep these answers
-    returns signs none of its typing as shown, so a choice made there is asked about once more.
-    Correct what was read gives every choice back as posted, and so does every press refused whole
-    before any store, Save included (``ReviewPost.carries_its_page``), the next accepted press
-    deciding. Worked out from the read the post was checked against, with no further read of the
-    record."""
+    a title, a date or an instruction changed and changed back takes nothing back. A class travels
+    only while its box holds it: the page drawn with another class, or with none, makes its choices
+    for that, so the first one typed again is judged as any class no page has shown. The page asks
+    again with nothing chosen, and the same choice made on the page that shows the typing stands;
+    the page Keep these answers returns signs none of its typing as shown, so a choice made there
+    is asked about once more. Correct what was read gives every choice back as posted, and so does
+    every press refused whole before any store, Save included (``ReviewPost.carries_its_page``), the
+    next accepted press deciding. Worked out from the read the post was checked against, with no
+    further read of the record."""
     if post.press.startswith(CORRECT_PRESS) or post.carries_its_page or not post.unbased:
         return post
     typed = {key for key, _ in post.unbased}
@@ -4385,8 +4387,9 @@ async def with_typing(
     Correct what was read, Review changes, or a Save refused for corrections no review showed
     (``as_posted``), comes back with its choices as posted at the page's version, the cards in
     ``opened`` open and ``signed_digests`` signed. Every page here signs the corrections its post's
-    page signed as shown (``ReviewPost.shown_signed``, ``rows_of``), past this press's own write
-    and past another tab's, and signs none it draws, apart from the page an accepted Review changes
+    page signed as shown (``ReviewPost.shown_signed``, ``rows_of``; a class only while its box
+    holds it), past this press's own write and past another tab's, and signs none
+    it draws, apart from the page an accepted Review changes
     press made (``reviewed``): only Review changes marks new wording as reviewed. An offer's or a
     found row's page, whose form carries no typing, signs the words it draws as the basis of its
     choices, as a plain load does (``basis_signed``). A page that stores nothing works

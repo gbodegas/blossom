@@ -2394,12 +2394,12 @@ def rows_shown(
     carries beside a date box. Any page given its post's signatures (``shown_signed``: a plain
     load, and every page with a post but one an accepted Review changes press made, a form that
     posts no ticks included) signs each correction its post's page signed as shown as that page
-    signed it, whatever the box
-    holds, and signs no correction of its own: words a review showed stay reviewed, and a Save
-    from it with other typing is refused as not reviewed. A group the family ticked (``selected``)
-    that waits for its
-    destination keeps its tick, signed with no digests, so the destination is the only thing
-    asked. A group asked whether its teacher's note is homework saved before
+    signed it, whatever the box holds, a class apart, signed only while its box holds it
+    (``_still_held``), and signs no correction of its own: words a review showed stay reviewed, and
+    a Save from it with other typing is refused as not reviewed. A group the family ticked
+    (``selected``) that waits for its destination keeps its tick, signed with no digests,
+    so the destination is the only thing asked. A group asked whether its teacher's note is
+    homework saved before
     (``OCCURRENCE_QUESTIONS``) is offered its tick unselected, signed the same way, so it can be
     ticked and saved with the question open: that Save is held. A card whose press's typing
     took its destination back (``retaken``) says why it asks, and a card whose press sent
@@ -2421,9 +2421,9 @@ def rows_shown(
     apart, is not ready, and Save isn't offered beside it (``UnitShown.unreviewed``). Apart from
     what it signs as shown, a page
     carrying its post's signatures carries the words its post's page signed as the basis of its
-    choices (``basis_signed``, ``BASIS``), and one given none (a plain load, or a form that posts
-    no ticks) signs the corrections it draws as that basis: the next press tells words changed
-    since a choice from words no review showed since the page was loaded."""
+    choices (``basis_signed``, ``BASIS``) by the same rule, and one given none (a plain load, or a
+    form that posts no ticks) signs the corrections it draws as that basis: the next press
+    tells words changed since a choice from words no review showed since the page was loaded."""
     values = dict(state.values)
     image_ids = image_ids or {}
     reworked: dict[tuple[str, ...], list[tuple[Offer, Sequence[PreviewEntry]]]] = {}
@@ -2846,10 +2846,12 @@ def rows_shown(
                     asked_fields.append((CLEARED_SHOWN + question.field, sorted(clearing)))
                 signed_marks += question.marks
     if shown_signed is not None:
-        # The words its post's page signed as shown travel as signed, whatever the boxes hold.
-        asked_fields += [(SHOWN + box, signed) for box, signed in shown_signed.items()]
-        # So do the words it signed as the basis of its choices.
-        asked_fields += [(BASIS + box, signed) for box, signed in (basis_signed or {}).items()]
+        # The words its post's page signed as shown travel as signed, and so do those it signed as
+        # the basis of its choices, apart from a class its box doesn't hold.
+        shown_on = _still_held(shown_signed, corrections)
+        asked_fields += [(SHOWN + box, signed) for box, signed in shown_on.items()]
+        based_on = _still_held(basis_signed or {}, corrections)
+        asked_fields += [(BASIS + box, signed) for box, signed in based_on.items()]
     # An answer sent twice is marked below (``_answers_twice``) with the values sent.
     answers_asked = {name for name, _ in asked_fields if name.startswith("answer:")}
     signed_marks += [
@@ -2941,6 +2943,23 @@ def _drawn_unsigned(
     key, field = json.loads(subject)
     fields = corrections.get(key, {})
     return field in fields and shown_digest(fields[field]) not in shown_signed.get(subject, ())
+
+
+def _still_held(
+    signed: Mapping[str, tuple[str, ...]], corrections: Corrections
+) -> dict[str, tuple[str, ...]]:
+    """The signatures of a post's page, by its boxes' subjects, that a page carrying them signs
+    again: each one, whatever its box holds, but a class box's only while the box holds the class
+    signed. With another class in it, the class as read or none, the page's choices are made for
+    that, so the class signed counts as changed when it is typed again
+    (``ReviewPost.unbased``)."""
+    kept = {}
+    for subject, digests in signed.items():
+        key, field = json.loads(subject)
+        fields = corrections.get(key, {})
+        if field != "course" or (field in fields and shown_digest(fields[field]) in digests):
+            kept[subject] = digests
+    return kept
 
 
 def _selected_by_default(state: ReviewState, unit: UnitCheck) -> bool:
