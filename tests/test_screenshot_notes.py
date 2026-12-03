@@ -2094,3 +2094,24 @@ def test_the_link_line_names_one_school_day_or_several_with_and_before_the_last(
         "Saving will link the notes for Monday, November 9, Monday, November 16 and "
         "Monday, November 23 to Essay."
     )
+
+
+def test_a_note_two_saved_assignments_hold_under_its_own_day_asks_which_homework_it_is() -> None:
+    """How a note card's destination question is named. One saved assignment holding the note
+    under the card's own school day is that occurrence, saved already: "where it goes", also
+    beside another that keeps the words under another day. Two or more holding it ask which
+    homework it is. With none holding it, one earlier occurrence asks whether it is the same
+    homework and several ask which."""
+    first, second = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ)
+    saved = essay_holding(first, None)
+    twin = dataclasses.replace(saved, assignment_id="assignment-essay-twin")
+    one = {saved.assignment_id: saved}
+    two = {**one, twin.assignment_id: twin}
+    one_holds_the_later = {**one, twin.assignment_id: also_holding(twin, second)}
+
+    assert screenshot_page.destination_question(first, one, 1) == "destination"
+    assert screenshot_page.destination_question(first, two, 2) == "which_homework"
+    assert screenshot_page.destination_question(second, one, 1) == "same_homework"
+    assert screenshot_page.destination_question(second, two, 2) == "which_homework"
+    assert screenshot_page.destination_question(second, one_holds_the_later, 2) == "destination"
+    assert screenshot_page.destination_question(first, one_holds_the_later, 2) == "which_homework"

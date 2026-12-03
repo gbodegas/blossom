@@ -48190,28 +48190,58 @@ def test_two_later_weeks_sent_to_the_saved_essay_are_one_update_and_each_week_is
 
 
 @pytest.mark.parametrize("swapped", [False, True], ids=["as-read", "screenshots-swapped"])
-def test_new_work_chosen_for_a_held_week_is_asked_with_nothing_chosen_when_read_again(
+def test_new_work_chosen_for_a_held_week_asks_which_homework_it_is_when_read_again(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, swapped: bool
 ) -> None:
     """The Essay saved under the first Monday, then that week and the next read together and
     both sent to one new Essay, the screenshots in either order. Two assignments hold the
-    first week's note: read again, it lists both beside new work, nothing chosen or ticked.
-    One assignment holds the next week's: read again, it is already saved."""
+    first week's note: read again, it asks "Which homework is this?" with both listed beside
+    new work and nothing chosen, its tick offered unticked and its lines naming the question.
+    Either assignment chosen is already saved, and its Save writes no homework. One
+    assignment holds the next week's: read again, it is already saved."""
+    first_week = note_under(THREE_WEEKS[0], UNDATED_ESSAY)
+    chosen_pages = []
     with here(open_settings(tmp_path)) as browser:
         first_week_saved(browser, monkeypatch, UNDATED_ESSAY)
         draft_id, page = notes_read(browser, monkeypatch, UNDATED_ESSAY, THREE_WEEKS[:2], swapped)
         shown = essay_cards_sent(browser, draft_id, page, "new")
         done = saved_once(browser, draft_id, shown)
         ids = english_ids(browser)
-        _, held_twice = read_again(browser, monkeypatch, note_under(THREE_WEEKS[0], UNDATED_ESSAY))
+        _, held_twice = read_again(browser, monkeypatch, first_week)
+        before = record_tables(browser)
+        for holder in ids:
+            again_id, again = read_again(browser, monkeypatch, first_week)
+            pick = {
+                field: value
+                for field, value, _, _ in destinations_drawn(again)
+                if json.loads(value).get("existing") == holder
+            }
+            sent = page_post(again, "review", choose=pick, tick=units_on(again))
+            reviewed = send(browser, again_id, sent).text
+            sent = page_post(reviewed, "save", tick=units_on(reviewed))
+            saved_again = followed(browser, send(browser, again_id, sent))
+            chosen_pages.append((holder, pick, reviewed, saved_again, record_tables(browser)))
         week_read_again_as_saved(browser, monkeypatch, UNDATED_ESSAY, THREE_WEEKS[1])
 
     said = import_review_cases.page_text(held_twice)
     assert says(done, imports.counted(1, 0, 0, 0)), import_review_cases.page_text(done)
     assert len(ids) == 2
+    assert destination_legends(held_twice) == [WHICH_HOMEWORK], said
+    assert UNIT_TICK.findall(review_form(held_twice)) == [""], said
     assert units_ticked(held_twice) == [], said
     assert [chosen for _, chosen in destinations_offered(held_twice)] == [False] * 3, said
+    assert says(held_twice, "Answer which homework this is first."), said
+    assert says(held_twice, "Answer which homework this is."), said
     assert screenshot_page.SAID["already"] not in html.unescape(review_form(held_twice)), said
+    for holder, pick, reviewed, saved_again, tables in chosen_pages:
+        shown_text = import_review_cases.page_text(reviewed)
+        assert len(pick) == 1, (holder, said)
+        assert screenshot_page.SAID["already"] in shown_text, (holder, shown_text)
+        assert says(saved_again, imports.counted(0, 0, 1, 0)), (
+            holder,
+            import_review_cases.page_text(saved_again),
+        )
+        assert tables == before, holder
 
 
 def found_drawn(page: str) -> list[tuple[dict[str, Any], bool]]:

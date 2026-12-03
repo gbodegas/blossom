@@ -51,6 +51,7 @@ from blossom.screenshot_review import (
     family_dated,
     field_most,
     gives_a_date,
+    holding_for_note,
     holds_note,
     joined_subject,
     kind_question,
@@ -3527,17 +3528,27 @@ def _choose_first(state: ReviewState, piece: Piece) -> str:
     return SAID["choose_first"]
 
 
-def _destination_question(state: ReviewState, piece: Piece) -> str:
-    """How a piece's destination question is named (``PieceControl.question``): by the School
+def destination_question(piece: Piece, rows: Mapping[str, SavedRow], listed_saved: int) -> str:
+    """How a piece's destination question is named (``PieceControl.question``), given the
+    saved assignments on record and how many of them its card lists as choices: by the School
     text review's questions where the piece lists an earlier occurrence of its teacher's note,
     "same" with one saved assignment among its choices and "which" with several. A piece whose
-    words a saved assignment holds under its own school day (``holds_note``) is that
-    occurrence, saved already, and keeps "where it goes"."""
-    rows = state.rows.values()
-    if not earlier_occurrences(piece, rows) or any(holds_note(piece, row) for row in rows):
+    words one saved assignment holds under its own school day (``holds_note``) is that
+    occurrence, saved already, and keeps "where it goes"; where two or more hold it
+    (``holding_for_note``) the family is asked which homework it is."""
+    if len(holding_for_note(piece, rows)) > 1:
+        return "which_homework"
+    found = rows.values()
+    if not earlier_occurrences(piece, found) or any(holds_note(piece, row) for row in found):
         return "destination"
+    return "same_homework" if listed_saved == 1 else "which_homework"
+
+
+def _destination_question(state: ReviewState, piece: Piece) -> str:
+    """A piece's destination question by name (``destination_question``), for the review's
+    record and the saved assignments its card lists."""
     saved = [e for e in state.entries.get(piece.name, []) if e.stands_for is not None]
-    return "same_homework" if len(saved) == 1 else "which_homework"
+    return destination_question(piece, state.rows, len(saved))
 
 
 def _asked_as(blocks: Iterable[tuple[int, BlockShown]]) -> set[str]:
