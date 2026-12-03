@@ -773,25 +773,6 @@ def listed_beside(piece: Piece, value: str, rows: Mapping[str, SavedRow]) -> tup
     return tuple(row.assignment_id for row in earlier_occurrences(piece, rows.values()))
 
 
-LISTINGS_TRIED: Final = 6
-"""How many of the saved assignments a new slot stands beside are tried, in every combination,
-to tell a list that changed from corrections that changed (``listed_before``)."""
-
-
-def listed_before(
-    piece: Piece, corrections: Corrections, digest: str, beside: Sequence[str]
-) -> bool:
-    """Whether a destination's digest is the piece's with these corrections beside fewer of the
-    saved assignments it stands beside, or none: the list changed after the choice and the
-    corrections did not. An assignment listed then and gone since is not recognized."""
-    tried = beside[:LISTINGS_TRIED]
-    return any(
-        digest == piece_digest(piece, corrections, some)
-        for size in range(len(tried))
-        for some in itertools.combinations(tried, size)
-    )
-
-
 # ------------------------------------------------------------------ the review's state
 
 
@@ -861,12 +842,6 @@ class ReviewState:
     )
     """These pieces worked out with other corrections, from the tables this state was read from,
     with no further read of the record."""
-    relisted: frozenset[str] = frozenset()
-    """Those of ``lost`` whose new slot matches the piece's corrections and was given beside
-    fewer saved assignments than the piece lists as earlier occurrences of its teacher's note
-    (``listed_before``), and each piece whose page default of a new slot was sent from a page
-    drawn before the list held one: the saved homework changed after the choice, and the page
-    says so."""
 
     @property
     def by_name(self) -> dict[str, Piece]:
@@ -1053,7 +1028,6 @@ def _review_state(
     picks = earlier_picks(record, pieces)
     stored: dict[str, Destination] = {}
     lost: set[str] = set()
-    relisted: set[str] = set()
     for (kind, subject), (value, digest) in tables.answers.items():
         if kind != "destination" or subject in saved or subject not in by_name:
             continue
@@ -1061,8 +1035,6 @@ def _review_state(
         beside = listed_beside(piece, value, rows)
         if digest != piece_digest(piece, corrections, beside):
             lost.add(subject)
-            if listed_before(piece, corrections, digest, beside):
-                relisted.add(subject)
             continue
         stored[subject] = value_of(value)
     for name, value in (defaults_shown or {}).items():
@@ -1076,7 +1048,6 @@ def _review_state(
             and listed_beside(by_name[name], value, rows)
         ):
             lost.add(name)
-            relisted.add(name)
     open_pieces = [p for p in pieces if p.name not in saved]
     groups: dict[tuple[str, str], list[Piece]] = {}
     for piece in open_pieces:
@@ -1301,7 +1272,6 @@ def _review_state(
         lambda typed: tuple(
             pieces_from(tables.readings, split, tables.discards, now, typed, due_read, joined)[0]
         ),
-        relisted=frozenset(relisted),
     )
 
 

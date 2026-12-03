@@ -773,8 +773,7 @@ def test_a_new_slot_s_digest_holds_the_earlier_occurrences_it_was_chosen_beside(
     """A destination's digest with no earlier occurrence listed is its corrections' alone, as
     it is for every piece that lists none. A new slot stands beside each saved assignment the
     piece lists as an earlier occurrence, in any order, so one chosen beside fewer, or none,
-    does not match and is told from corrections that changed; a saved assignment chosen stands
-    beside none."""
+    does not match; a saved assignment chosen stands beside none."""
     piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
     same_day = note_piece("again", shot(note("Humanities 8", title=PROJECT)))
     first = poster(piece, date(2026, 11, 16))
@@ -799,11 +798,6 @@ def test_a_new_slot_s_digest_holds_the_earlier_occurrences_it_was_chosen_beside(
     assert screenshot_save.listed_beside(same_day, new, {first.assignment_id: first}) == ()
     assert len({alone, beside_one, beside_both}) == 3
     assert beside_both == screenshot_save.piece_digest(piece, typed, reversed(both))
-    assert screenshot_save.listed_before(piece, typed, alone, both)
-    assert screenshot_save.listed_before(piece, typed, beside_one, both)
-    assert not screenshot_save.listed_before(piece, typed, beside_both, both)
-    assert not screenshot_save.listed_before(piece, {}, beside_one, both)
-    assert not screenshot_save.listed_before(piece, typed, alone, ())
 
 
 def test_an_earlier_occurrence_due_the_notes_own_day_is_not_listed() -> None:

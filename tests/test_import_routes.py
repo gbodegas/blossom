@@ -46051,7 +46051,7 @@ def test_a_later_weeks_repeat_is_refused_where_its_saved_assignment_changed_afte
 WHICH_HOMEWORK: Final = "Which homework is this?"
 """The legend over a note's destinations where several saved assignments keep its words under
 other school days."""
-HOMEWORK_CHANGED: Final = "The saved homework changed since this choice was made, so choose again."
+HOMEWORK_CHANGED: Final = screenshot_page.SAID["lost_either"]
 """What a card says where new work was chosen for it before a saved assignment that keeps its
 note's words was listed."""
 

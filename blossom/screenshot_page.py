@@ -146,7 +146,8 @@ SAID: Final = {
     "nothing": "none",
     "lost_correction": "This card's corrections changed since you chose, so choose where it goes "
     "again.",
-    "lost_listing": "The saved homework changed since this choice was made, so choose again.",
+    "lost_either": "This card's corrections or the saved homework changed since you chose, so "
+    "choose again.",
     "where": "Where it goes",
     "same_homework": "Is this the same homework?",
     "which_homework": "Which homework is this?",
@@ -3395,11 +3396,15 @@ def _still_open(
 
 
 def _lost_said(state: ReviewState, name: str, retaken: frozenset[str]) -> str | None:
-    """Why a card asks where it goes again, if it does: its corrections changed since the
-    choice, or the saved assignments listed for its teacher's note did."""
-    if name in state.relisted and name not in retaken:
-        return SAID["lost_listing"]
-    return SAID["lost_correction"] if name in state.lost | retaken else None
+    """Why a card asks where it goes again, if it does. A card whose typing took its
+    destination back, and a card read from the school's own card, say its corrections changed.
+    A choice made for a teacher's note also stands on the saved assignments listed for the
+    note (``piece_digest``), so its card names both and settles on neither."""
+    if name in retaken:
+        return SAID["lost_correction"]
+    if name not in state.lost:
+        return None
+    return SAID["lost_either"] if _from_a_note(state.by_name[name]) else SAID["lost_correction"]
 
 
 def _choose_first(state: ReviewState, piece: Piece) -> str:
