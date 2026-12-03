@@ -3544,11 +3544,11 @@ async def due_answers_settled(
     or whose answer came from a page that knew of every clearing before it, so the same answer
     on a page open in another tab stands for nothing. An answer from a page drawn before a
     clearing is taken back from the press and counts none, and neither does a question the
-    press's own answer stands for. A page behind the review's version or progress revision takes nothing back from the
-    review and counts nothing: its press writes nothing at that version, is a Save sent again
-    that its receipt answers, or keeps its answers alone, with no due date from before a
-    clearing. A review that moved, closed or expired since its read is left to the press's own
-    check."""
+    press's own answer stands for. A page behind the review's version or progress revision
+    takes nothing back from the review and counts nothing: its press writes nothing at that
+    version, is a Save sent again that its receipt answers, or keeps its answers alone, with no
+    due date from before a clearing. A review that moved, closed or expired since its read is
+    left to the press's own check."""
     if post.version != found.version:
         return post
     kept = stored.due_kept

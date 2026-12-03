@@ -2605,11 +2605,7 @@ def carry(
         result.marks,
         result.aside_insert,
         result.aside_delete,
-        frozenset(
-            clearing_key(subject)
-            for kind, subject in result.delete
-            if kind == "due" and (kind, subject) in answers
-        ),
+        frozenset(clearing_key(subject) for kind, subject in result.delete if kind == "due"),
     )
 
 

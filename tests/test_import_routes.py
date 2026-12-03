@@ -49833,6 +49833,56 @@ def test_an_old_answer_about_other_cards_counts_no_clearing_of_a_question_answer
         assert essay_page_shows(english_homework(browser), group.answer)
 
 
+@pytest.mark.parametrize("cards", [1, 2])
+def test_a_page_drawn_between_two_moves_of_the_saved_date_is_held_after_the_second(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, cards: int
+) -> None:
+    """The saved date moved to November 27 and back, then November 20 reviewed on a page drawn
+    after that, then the saved date moved and put back again: that page's Save holds the Essay
+    and saves the Science card, and November 25 stays saved."""
+    with here(open_settings(tmp_path)) as browser:
+        group = saved_date_asked_beside_a_ready_card(browser, monkeypatch, cards)
+        draft_id = group.draft_id
+        saved_date_written(browser, NOV_27)
+        saved_date_written(browser, NOV_25)
+        sent = page_post(group.asked, "keep", tick=units_on(group.asked))
+        page = send(browser, draft_id, sent).text
+        older = due_answered(browser, draft_id, page, NOTE_DUE)
+        assert chosen_due(older) == offered_with(group.offered, NOTE_DUE)
+        saved_date_written(browser, NOV_27)
+        saved_date_written(browser, NOV_25)
+        sent = page_post(older, "save", tick=units_on(older))
+        held = followed(browser, send(browser, draft_id, sent))
+        row, labs = english_row(browser)[0], science_shown(browser)
+
+    holds_the_question_unanswered(held, group.offered)
+    assert (row.due_date, labs) == (NOV_25, LAB_SAVED)
+
+
+@pytest.mark.parametrize("press", ["review", "correct"])
+@pytest.mark.parametrize("shape", ["two-saved", "two-new", "against-one"])
+def test_an_answer_with_no_record_of_its_dates_taken_back_in_another_tab_holds_an_older_page(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, shape: str, press: str
+) -> None:
+    """A due date kept with no record of the dates it was chosen among, and shown on an older
+    page; another tab's load asks for it with none chosen, and a press there, which sends no
+    answer to it, takes it back: the older page's Save holds that group and saves the Science
+    card, and the date chosen then saves once."""
+    with here(open_settings(tmp_path)) as browser:
+        group, older = older_group(browser, monkeypatch, Older(shape, "older-record"))
+        kept_before_dates_were_recorded(browser, group.draft_id, "no-dates")
+        page = loaded(browser, group.draft_id)
+        assert chosen_due(page) == offered_with(group.offered, None)
+        named = correct_presses(page)[0] if press == "correct" else press
+        send(browser, group.draft_id, page_post(page, named, tick=units_on(page)))
+        before = english_homework(browser)
+        sent = page_post(older, "save", tick=units_on(older))
+        held = followed(browser, send(browser, group.draft_id, sent))
+        holds_the_question_unanswered(held, group.offered)
+        assert (science_shown(browser), english_homework(browser)) == (LAB_SAVED, before)
+        answered_afresh_and_saved_once(browser, group.draft_id, held, group.other)
+
+
 @pytest.mark.parametrize("press", ["later", "keep"])
 def test_a_page_behind_the_saved_progress_alone_keeps_a_due_date_that_stands(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
