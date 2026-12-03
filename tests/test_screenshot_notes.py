@@ -1995,3 +1995,102 @@ def test_a_due_date_answer_s_digest_names_the_set_it_was_chosen_among_in_any_ord
     assert review.offered_digest(offered) != review.offered_digest(offered[:1])
     assert review.offered_digest(offered) != review.offered_digest(["2026-11-20", "2026-11-27"])
     assert review.offered_digest(["none", "2026-11-20"]) != review.offered_digest(["2026-11-20"])
+
+
+# ------------------------------------------------------------------ the school days a Save links
+
+NOV_16, NOV_23 = date(2026, 11, 16), date(2026, 11, 23)
+
+
+def essay_preview(members: list[Piece], saved: SavedRow | None) -> review.PreviewEntry:
+    """The one preview entry of these cards sent together to the saved assignment, or to one
+    new assignment where none is given, the same for every order of the cards."""
+    rows = {} if saved is None else {saved.assignment_id: saved}
+    choice: dict[str, object] = {"new": 1} if saved is None else {"existing": saved.assignment_id}
+    found = []
+    for order in itertools.permutations(members):
+        mapping = {p.name: review.beside_listed(p, choice, rows) for p in order}
+        checked = review.validate(list(order), mapping, rows, [], {}, {})
+        [entry] = review.preview(checked, list(order), mapping, rows, {}, (), {})
+        found.append(entry)
+    assert all(each == found[0] for each in found), found
+    return found[0]
+
+
+def also_holding(saved: SavedRow, piece: Piece) -> SavedRow:
+    """The saved assignment holding this piece's note under its school day as well."""
+    noted = review.note_of(piece)
+    assert noted is not None
+    return dataclasses.replace(saved, noted=saved.noted | {noted})
+
+
+def test_a_preview_names_each_school_day_saving_links_to_the_saved_assignment() -> None:
+    """A note whose words the saved assignment keeps under another school day is linked by
+    the Save: the preview names that note's school day, each day once and in date order for a
+    group, and the Save writes something. A note the assignment holds under its own day
+    links nothing and its Save writes nothing; notes going to a new assignment link nothing."""
+    first, second, third = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ, AS_READ)
+    saved = essay_holding(first, None)
+
+    assert essay_preview([second], saved).links == (NOV_16,)
+    assert not essay_preview([second], saved).writes_nothing
+    assert essay_preview([third, second], saved).links == (NOV_16, NOV_23)
+    assert essay_preview([first, second], saved).links == (NOV_16,)
+    assert not essay_preview([first, second], saved).writes_nothing
+    assert essay_preview([first, second, third], saved).links == (NOV_16, NOV_23)
+    assert essay_preview([first], saved).links == ()
+    assert essay_preview([first], saved).writes_nothing
+    assert essay_preview([second], also_holding(saved, second)).links == ()
+    assert essay_preview([second], also_holding(saved, second)).writes_nothing
+    assert essay_preview([first, second], also_holding(saved, second)).writes_nothing
+    assert essay_preview([first, second], None).links == ()
+    assert not essay_preview([first, second], None).writes_nothing
+
+
+def test_a_card_with_no_school_day_to_link_keeps_its_signed_preview() -> None:
+    """The digest of a card whose Save links no school day holds no fact about links: a card
+    from the school's own list as a new assignment and on its saved assignment, a note its
+    saved assignment holds, and two notes going to one new assignment each keep the literal
+    digest pinned here. A card that links a day is signed with the day, so its digest differs
+    from the same card's once the assignment holds that day."""
+    worksheet = note_piece("worksheet", shot(formal("Humanities 8", "Worksheet 3", 200)))
+    kept = SavedRow(
+        "assignment-worksheet-3",
+        "Humanities 8",
+        "Worksheet 3",
+        worksheet.due,
+        None,
+        worksheet.words,
+    )
+    first, second = essay_weeks(ESSAY_PLAIN, AS_READ, AS_READ)
+    saved = essay_holding(first, None)
+
+    assert [
+        essay_preview([worksheet], None).digest,
+        essay_preview([worksheet], kept).digest,
+        essay_preview([first], saved).digest,
+        essay_preview([first, second], None).digest,
+    ] == [
+        "e662df57617b93aece390743ef6375779bb8734b3c3bb181754068f17e014345",
+        "5af45e2cf692c6c71ed69aa02ccbf4fc0ad97d18715e983e077be101f01f46d4",
+        "e7e7d42a6c38e516391919b479a86236f13d5c5cf4e4a23bc6c53406199a907e",
+        "1c65e1ee6661c24e914e797f63bf947926d26a93ea13273e7c806f7ea02458a8",
+    ]
+    linking = essay_preview([second], saved)
+    assert linking.digest != essay_preview([second], also_holding(saved, second)).digest
+
+
+def test_the_link_line_names_one_school_day_or_several_with_and_before_the_last() -> None:
+    """The card's line for a Save that links notes to a saved assignment names the note's
+    school day and the assignment's title; two days are joined by "and", three or more are
+    listed with "and" before the last."""
+    assert screenshot_page.link_line("Essay", (NOV_16,)) == (
+        "Saving will link the note for Monday, November 16 to Essay."
+    )
+    assert screenshot_page.link_line("Essay", (NOV_16, NOV_23)) == (
+        "Saving will link the notes for Monday, November 16 and Monday, November 23 to Essay."
+    )
+    assert screenshot_page.link_line("Essay", (date(2026, 11, 9), NOV_16, NOV_23)) == (
+        "Saving will link the notes for Monday, November 9, Monday, November 16 and "
+        "Monday, November 23 to Essay."
+    )

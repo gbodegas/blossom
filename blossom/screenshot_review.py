@@ -1627,6 +1627,33 @@ class PreviewEntry:
     beside_new: bool = False
     """Whether its typed title is asked because a new assignment of this review would share it
     (``renames_beside_new``)."""
+    links: tuple[date, ...] = ()
+    """The school days saving links to the saved assignment (``linked_days``); empty where it
+    links none."""
+
+    @property
+    def writes_nothing(self) -> bool:
+        """Whether saving writes nothing at all there: no homework and no school day linked."""
+        return self.nothing_new and not self.links
+
+
+def linked_days(members: Sequence[Piece], row: SavedRow | None) -> tuple[date, ...]:
+    """The school days saving links to a saved assignment, in date order: for each teacher's
+    note among the cards, the school day it is listed under, where the assignment keeps the
+    note's words under another school day (``earlier_occurrences``) and does not hold them
+    under this one (``holds_note``). Saving remembers each of those days on the assignment.
+    Empty for a new assignment, for cards read from the school's own list, and for a note
+    whose words the assignment does not keep, which lands with its words and day together."""
+    if row is None:
+        return ()
+    days = set()
+    for piece in members:
+        noted = note_of(piece)
+        if noted is None or noted[1] is None or holds_note(piece, row):
+            continue
+        if earlier_occurrences(piece, [row]):
+            days.add(noted[1])
+    return tuple(sorted(days))
 
 
 def digest_of(fields: Mapping[str, Any]) -> str:
@@ -1650,8 +1677,11 @@ def preview(
     kinds: Mapping[str, str] | None = None,
     writes_nothing: Callable[[Piece, str], bool] = lambda p, t: True,
 ) -> list[PreviewEntry]:
-    """One entry per chosen destination. "Nothing new" holds only when saving writes nothing at
-    all there: no words, no date moved or filled, no kind, no title, no open question. Where
+    """One entry per chosen destination. "Nothing new" holds only when saving writes no
+    homework there: no words, no date moved or filled, no kind, no title, no open question.
+    The school days saving links to the saved assignment are named apart (``linked_days``)
+    and enter the digest only where there are any, so saving writes nothing at all only
+    where both say so (``PreviewEntry.writes_nothing``). Where
     the family keeps no due date for a teacher's note, the record's test reads the note as it
     lands then, without its deadline (``undated_landing``). Its digest
     holds everything its lines read: the dates, words and proposed title it writes, the kind the
@@ -1734,6 +1764,9 @@ def preview(
         }
         if new_title is not None:
             fields["new_title"] = new_title
+        links = linked_days(members, row)
+        if links:
+            fields["links"] = [day.isoformat() for day in links]
         out.append(
             PreviewEntry(
                 unit.unit,
@@ -1755,6 +1788,7 @@ def preview(
                 None if row is None else row.kind,
                 new_title,
                 row is not None and row.assignment_id in beside_new,
+                links,
             )
         )
     return out

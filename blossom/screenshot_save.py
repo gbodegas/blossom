@@ -1457,11 +1457,11 @@ def _homework_transaction(
             entry = by_entry[dest]
             if dest[0] == "new":
                 added += 1
-            elif entry.nothing_new:
+            elif entry.writes_nothing:
                 unchanged += 1
             else:
                 updated += 1
-            if dest[0] == "new" or not entry.nothing_new:
+            if dest[0] == "new" or not entry.writes_nothing:
                 written += names
     status, answer, form = identity
     if answer == "hers":
@@ -1955,6 +1955,21 @@ def _identity(
     return "matches", "shown", next(iter(matched)) if len(matched) == 1 else None
 
 
+def _landed(
+    record: ProjectStateStore, members: Sequence[Piece], target: str, hooks: SaveHooks
+) -> None:
+    """The one tail of a destination's write, for a new row and a saved one: every teacher's
+    note among the cards has its school day remembered on the row it landed on, then the
+    after-keep step runs. The store writes nothing for the day the kept instruction itself
+    carries or a day it holds already (``remember_instruction_day``), and joins the save's
+    transaction."""
+    for piece in members:
+        noted = note_of(piece)
+        if noted is not None and noted[1] is not None:
+            record.remember_instruction_day(target, noted[0], noted[1])
+    hooks.after_keep(target)
+
+
 def _write(
     record: ProjectStateStore,
     state: ReviewState,
@@ -1971,9 +1986,9 @@ def _write(
     the words and school day of the teacher's note it was read from, the row is one saved under
     another title that the review asked about (``saved_under_another_title``), or the card's title
     is the one this save gave the row. Where the family keeps no due date for a teacher's note
-    (``keeps_no_due``), the note lands without the deadline it settles. A teacher's note landed
-    on a row that keeps its words under another school day has its own school day remembered
-    for those words, in the save's transaction (``remember_instruction_day``)."""
+    (``keeps_no_due``), the note lands without the deadline it settles. Every teacher's note
+    among the cards then has its school day remembered on the row it landed on, a new row or
+    a saved one, in the save's transaction (``_landed``)."""
     by_name = state.by_name
     members = sorted((by_name[n] for n in names), key=lambda p: p.name)
     row = state.rows.get(dest[1]) if dest[0] != "new" else None
@@ -2000,7 +2015,7 @@ def _write(
             readings = tuple(landing(record, p.reading, target) for p in rest if p.reading)
             dates = dict.fromkeys(range(len(readings)), (due, assigned))
             _keep(record, target, readings, None, dates, kinds(len(readings)), now, today)
-        hooks.after_keep(target)
+        _landed(record, members, target, hooks)
         return target
     target = dest[1]
     choice = None
@@ -2019,16 +2034,10 @@ def _write(
     _keep(record, target, readings, choice, dates, kinds(len(readings)), now, today)
     if due is None and row is not None and row.due is not None:
         _cleared_due(record, target)
-    for piece in members:
-        noted = note_of(piece)
-        if noted is None or noted[1] is None or row is None:
-            continue
-        if earlier_occurrences(piece, [row]):
-            record.remember_instruction_day(target, noted[0], noted[1])
     new_title = proposed_title(members, row, state.rows)
     if new_title is not None:
         _titled(record, target, new_title)
-    hooks.after_keep(target)
+    _landed(record, members, target, hooks)
     named = {p.pair: p for p in members if p.reading is not None}
     for pair, piece in sorted(named.items()):
         if (

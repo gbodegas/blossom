@@ -183,6 +183,8 @@ SAID: Final = {
     "unreadable": "The date given was \u201c{value}\u201d, which is not a date Blossom can read.",
     "new_assignment": "New assignment.",
     "already": "Already saved. Nothing new is written.",
+    "links_note": "Saving will link the note for {days} to {title}.",
+    "links_notes": "Saving will link the notes for {days} to {title}.",
     "updates": "Updates {title}.",
     "new_title": "Its title becomes “{title}”.",
     "titles_differ": "Different titles were typed for this assignment: {titles}. Type one title "
@@ -347,6 +349,16 @@ def day_text(day: date | None) -> str:
 def long_day(day: date) -> str:
     """A day as her week's card says it: "Thursday, October 8"."""
     return f"{day:%A, %B} {day.day}"
+
+
+def link_line(title: str, days: Sequence[date]) -> str:
+    """What a card says of the school days saving links to a saved assignment: the note's
+    day, two days joined by "and", or a list with "and" before the last."""
+    named = [long_day(day) for day in days]
+    if len(named) == 1:
+        return SAID["links_note"].format(days=named[0], title=title)
+    listed = f"{', '.join(named[:-1])} and {named[-1]}"
+    return SAID["links_notes"].format(days=listed, title=title)
 
 
 def card_text(places: Mapping[str, int], card: CardPlace) -> str:
@@ -1789,7 +1801,11 @@ def _choices(
                 fact_text(f.kind, f.entry_date, f.piece_date, labels.get(str(f.about), ""))
                 for f in facts(piece, row, state.rows, state.picks)
             )
-            out.append(Choice(picked, f"Found under another name: {labels[target]}", shown, True))
+            stands = stands_beside(piece, chosen, state.rows)
+            as_listed = value_json(beside_listed(piece, {"found": target}, state.rows))
+            drawn = picked if stands else as_listed
+            label = f"Found under another name: {labels[target]}"
+            out.append(Choice(drawn, label, shown, stands))
     return tuple(out)
 
 
@@ -1983,7 +1999,10 @@ def _card_head(
     question that offers keeping no due date is open (``DUE_OR_NONE``) it says nothing of
     what saving does: that depends on the answer, which a page shows before a Save applies
     it. While a due-date question between dates is open it states no due date and nothing of
-    what saving does: the date is the family's to choose."""
+    what saving does: the date is the family's to choose. Where saving links a teacher's
+    note's school day to the saved assignment (``PreviewEntry.links``) it says so
+    (``link_line``): in place of "Already saved" where that is all saving writes, and after
+    what saving does otherwise."""
     row = state.rows.get(entry.stands_for) if entry.stands_for else None
     members = sorted((state.by_name[n] for n in entry.pieces), key=lambda p: p.name)
     lead = members[0]
@@ -1991,8 +2010,9 @@ def _card_head(
     due_open = "due" in entry.open_questions
     due = f"Due {long_day(entry.due)}" if entry.due else SAID["no_due_line"]
     words: tuple[tuple[str, str], ...] = ()
+    linked = link_line(row.title, entry.links) if row is not None and entry.links else None
     if entry.nothing_new:
-        effect = SAID["already"]
+        effect, linked = linked or SAID["already"], None
     else:
         effect = SAID["new_assignment"] if row is None else SAID["updates"].format(title=row.title)
         if entry.new_title is not None:
@@ -2003,6 +2023,8 @@ def _card_head(
     quiet = [_assigned_line(entry, row, members)]
     if DUE_OR_NONE not in entry.open_questions and not due_open:
         quiet.append(effect if kind is None else f"{effect} {kind}")
+        if linked is not None:
+            quiet.append(linked)
     if not entry.nothing_new and not entry.adds:
         quiet.insert(0, SAID["no_new_words"])
     quiet += note_lines(members)
