@@ -70469,20 +70469,27 @@ def test_an_open_due_question_signs_what_no_answer_to_it_signs(
 ) -> None:
     """A group as a page signs it (``unit_digests``) with its due-date question open, and with
     each answer the question offers held in turn: one note sent to an Essay saved with no due
-    date, which offers the note's date and keeping none, and two notes sent to one Essay saved
-    with a date. The open group's signed value equals none of the answered ones."""
-    essay = "Essay due Friday 11/20/2026, 250 words."
-    shapes: dict[str, tuple[date | None, list[str]]] = {
-        "one-card": (None, [essay]),
-        "two-cards": (NOV_27, [essay, "Essay due Thursday 11/19/2026, one page."]),
+    date, which offers the note's date and keeping none, and two cards of the school's list, of
+    one title and the same words with two due dates, sent to one Essay saved with a third. The
+    due date is the one question each group asks, and the open group's signed value equals none
+    of the answered ones."""
+    school = {"course": "English 8", "title": "Essay", "instruction": "Write one page."}
+    shapes: dict[str, tuple[date | None, list[dict[str, object]]]] = {
+        "one-card": (None, [note_card("English 8", "Essay due Friday 11/20/2026.", 30)]),
+        "two-cards": (
+            NOV_27,
+            [
+                homework_card(**school, footer="Due (11/20/2026)", y_top=30, y_bottom=90),
+                homework_card(**school, footer="Due (11/19/2026)", y_top=110, y_bottom=170),
+            ],
+        ),
     }
-    for shape, (due, words) in shapes.items():
+    for shape, (due, cards) in shapes.items():
         folder = tmp_path / shape
         folder.mkdir()
         with here(open_settings(folder)) as browser:
             target = book_essay(browser, due, "Essay")
             heading = {"text": LATER_WEEK[0], "y": 10, "uncertain": None}
-            cards = [note_card("English 8", each, 30 + 80 * i) for i, each in enumerate(words)]
             answer = homework_answer(headings=[heading], cards=cards)
             draft_id, page = read_again(browser, monkeypatch, answer)
             pieces = dict.fromkeys(fields_named(review_form(page), "answer:destination:"))
@@ -70492,7 +70499,13 @@ def test_an_open_due_question_signs_what_no_answer_to_it_signs(
             [subject] = fields_named(review_form(page), "answer:due:")
             values = [value for value, _ in options_of(page, f"answer:due:{subject}")]
             assert (screenshot_review.NO_DUE in values) == (due is None), values
-            as_open = screenshot_save.unit_digests(review_on_record(browser, draft_id))
+            assert len(values) == (2 if due is None else 3), values
+            assert len(pieces) == len(cards), pieces
+            assert fields_named(review_form(page), "answer:instructions:") == []
+            state = review_on_record(browser, draft_id)
+            [unit] = state.validation.units
+            assert (len(unit.questions), len(unit.kind_questions)) == (1, 0), unit
+            as_open = screenshot_save.unit_digests(state)
             assert len(as_open) == 1, as_open
             for value in values:
                 keep(browser, draft_id, ("due", subject, value))
