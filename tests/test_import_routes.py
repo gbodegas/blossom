@@ -48784,6 +48784,7 @@ def test_a_due_answer_with_no_record_of_its_dates_never_writes_over_a_saved_date
     [
         ("two-saved", "switched", "kept"),
         ("two-new", "switched-back", "posted"),
+        ("two-saved", "switched-back", "kept"),
         ("three-saved", "first", "posted"),
     ],
 )
@@ -67921,31 +67922,20 @@ def joined_note_saved(browser: TestClient, monkeypatch: pytest.MonkeyPatch, word
 
 
 @pytest.mark.parametrize(
-    ("stood", "press", "words"),
+    ("press", "words"),
     [
-        pytest.param(
-            None,
-            "later",
-            JOINED_WORDS["more-with-no-date"],
-            id="only-shown-later-more-with-no-date",
-        ),
-        pytest.param(
-            "keep",
-            "keep",
-            JOINED_WORDS["title-and-date-alone"],
-            id="kept-keep-title-and-date-alone",
-        ),
+        pytest.param("later", JOINED_WORDS["more-with-no-date"], id="later-more-with-no-date"),
+        pytest.param("keep", JOINED_WORDS["title-and-date-alone"], id="keep-title-and-date-alone"),
     ],
 )
 def test_a_joined_note_ticked_for_the_class_read_is_unticked_once_another_class_is_typed(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
-    stood: str | None,
     press: str,
     words: str,
 ) -> None:
     """The school's Essay card and its joined note, saved and read again: the note is ticked by
-    itself, left so or kept. "History 8" typed on the card unticks it, also after a reload where
+    itself and kept so. "History 8" typed on the card unticks it, also after a reload where
     the class was saved. The same Essay chosen again with the tick left alone, the Save remembers
     no day and adds no words. Ticked on the page that shows the class, the note's day is remembered
     for History 8. Keep these answers saves no class, so there Review changes shows it before the
@@ -67958,9 +67948,8 @@ def test_a_joined_note_ticked_for_the_class_read_is_unticked_once_another_class_
         for ticked in (False, True):
             draft_id, page = read_again(browser, monkeypatch, essay_listed(words))
             started = list(joined_ticks(page).values())
-            if stood is not None:
-                pressed(browser, draft_id, page, stood)
-                page = loaded(browser, draft_id)
+            pressed(browser, draft_id, page, "keep")
+            page = loaded(browser, draft_id)
             again = list(joined_ticks(page).values())
             typed = typed_with(browser, draft_id, page, class_boxes(page, "History 8"), press)
             after = list(joined_ticks(typed).values())
