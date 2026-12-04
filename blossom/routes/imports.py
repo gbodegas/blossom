@@ -4166,9 +4166,10 @@ async def unreviewed_effects(
     a page Review changes made signs them with every answer of its post held (``as_kept`` on a
     Review changes press), an answer that replaces a kept one included, so a group matching those
     is reviewed too. Every card of a group that matches neither, apart from one whose due date
-    doesn't stand under the press or is answered where its page signed the answer it showed alone
-    (``due_answered_for``), which is held. A group its page signed with no digests, its destination
-    asked or the group held back, shows no effect to compare and is never written by this press:
+    doesn't stand under the press or is answered where its page signed the answer it showed alone,
+    or the question as open (``due_answered_for``), which is held. A group its page signed with
+    no digests, its destination asked or the group held back, shows no effect to compare and is
+    never written by this press:
     ``unreviewed_shown`` checks its corrections, and it is held. Empty where each group matches,
     where the post carries no correction, and where the review has moved past the page, which its
     stale-record refusal answers."""
@@ -4202,7 +4203,8 @@ async def unreviewed_effects(
         differ -= {unit for unit in unplaced if as_kept_here.get(unit) == as_reviewed.get(unit)}
     # A group whose due date was taken back is asked or shown again, and never written by this
     # press, so it refuses no other. Neither does one whose due date this press answers where its
-    # page signed only the answer shown: another effect than the one signed holds it.
+    # page signed only the answer shown, or that the question was open: another effect than the
+    # one signed holds it.
     left = {
         unit
         for unit in differ
@@ -4220,8 +4222,8 @@ def dates_taken_back(post: ReviewPost) -> frozenset[str]:
 
 def signed_as_shown_alone(post: ReviewPost, answer: AnswerToKeep) -> bool:
     """Whether an answer is a due date whose group its page signed with the answer it showed and
-    no other (``signed_values``): that of a destination of two or more cards (``shared_due``), or
-    of a question that offered keeping no due date."""
+    no other, or as open where it showed none (``signed_values``): that of a destination of two
+    or more cards (``shared_due``), or of a question that offered keeping no due date."""
     return shared_due(answer.kind, answer.subject) or (
         answer.kind == "due"
         and NO_DUE in post.among.get(answer_field(answer.kind, answer.subject), ())
@@ -5623,8 +5625,8 @@ def cards_selected(review: ReviewState | None, post: ReviewPost) -> frozenset[st
 def type_answered(post: ReviewPost, unit: str) -> bool:
     """Whether this press gives a card in the group a Type answer the review doesn't hold, or
     gives the group a due date answer the review doesn't hold, or one its page signed with the
-    answer it showed alone (``signed_as_shown_alone``), which may be another than the review
-    holds: each may move the effect its page signed (``types_moved``)."""
+    answer it showed alone or as open (``signed_as_shown_alone``), which may be another than the
+    review holds, or a first answer: each may move what its page signed (``types_moved``)."""
     names = unit.split("+")
     held = post.held or {}
     return any(
@@ -5652,7 +5654,9 @@ async def types_moved(
 ) -> frozenset[str]:
     """The groups in ``typed`` whose digests, with this press's answers held, are none its page
     signed: worked out with its page's default destinations left as defaults, as a loaded page
-    signs them, and then held as answers, as a page Review changes made signs them."""
+    signs them, and then held as answers, as a page Review changes made signs them. A group
+    whose page signed a due-date question as open (``ReviewState.waiting``) is among them
+    whichever answer the press gives it: no answer's digests equal the open ones."""
     if not typed or post.version != found.version:
         return frozenset()
     chosen = tuple(

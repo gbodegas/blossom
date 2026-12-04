@@ -70235,3 +70235,252 @@ def test_a_review_drawn_before_another_review_changed_the_saved_choices_asks_aga
     assert any(each.get("linked") == GRAMMAR_PRACTICE.assignment_id for each in offered), offered
     assert after == before
     assert labs == ["Lab write-up"]
+
+
+def previews_of_one_load(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, draft_id: str
+) -> tuple[int, str]:
+    """How many previews one load of the review works out, and the page it draws."""
+    worked: list[int] = []
+    real = cast("Callable[..., object]", screenshot_review.preview)
+
+    def counted(*given: object, **named: object) -> object:
+        worked.append(1)
+        return real(*given, **named)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(screenshot_save, "preview", counted)
+        page = loaded(browser, draft_id)
+    return len(worked), page
+
+
+def practice_split_by_day(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, shape: str, count: int
+) -> tuple[str, str, list[str]]:
+    """One Math 8 "Practice set" row read under two or more school days and kept as one
+    assignment for each day, with ``count`` saved Practice sets on record and each choice of
+    homework kept, so one group asks ``count`` questions of one shape:
+
+    - ``no-date``: ``count`` teacher's notes that give November 20, each sent to its own saved
+      Practice set with no due date, ask between that date and keeping none;
+    - ``two-cards``: each day's card and a Quiz due November 19 go to one saved Practice set due
+      November 20, which asks the due date of its two cards;
+    - ``two-dates``: each day's card goes alone to a saved Practice set due November 27;
+    - ``assigned``: each day's card goes alone to one assigned twenty days before it;
+    - ``kind``: the row is kept as a task and each day's card goes to saved homework.
+
+    The review's id, the page a load draws, and the questions' fields."""
+    first = date(2026, 11, 9)
+    days = [first + timedelta(days=i) for i in range(2 if shape == "no-date" else max(count, 2))]
+    notes = [f"Practice set due Friday 11/20, {20 + k} problems." for k in range(count)]
+    shots = []
+    for i, day in enumerate(days):
+        cards = [{**practice_card("Problems 1 to 10."), "y_top": 20, "y_bottom": 60}]
+        if shape == "two-cards" and i < count:
+            quiz = {"title": f"Quiz {i + 1}", "footer": "Due (11/19/2026)"}
+            cards.append({**practice_card("Read."), **quiz, "y_top": 60, "y_bottom": 100})
+        if shape == "no-date":
+            cards += [
+                {**note_card("Math 8", words, 0), "y_top": 70 + 12 * k, "y_bottom": 110 + 12 * k}
+                for k, words in enumerate(notes)
+            ]
+        heading = {"text": f"{day:%A} {day:%m/%d/%Y}", "y": 10, "uncertain": None}
+        image = png(color=(20 * i + 5, 200 - 15 * i, 60 + 10 * i))
+        shots.append((image, homework_answer(headings=[heading], cards=cards)))
+    saved = []
+    for i in range(count):
+        day = days[min(i, len(days) - 1)]
+        dates: dict[str, tuple[date | None, date | None]] = {
+            "no-date": (None, None),
+            "two-cards": (NOTE_DUE, day),
+            "two-dates": (NOV_27, day),
+            "assigned": (NOTE_DUE, day - timedelta(days=20)),
+            "kind": (NOTE_DUE, day),
+        }
+        due, assigned_on = dates[shape]
+        named = {"assignment_id": f"assignment-practice-{i:04d}0000", "course": "Math 8"}
+        placed = {"title": "Practice set", "due_date": due, "assigned_on": assigned_on}
+        row = GRAMMAR_PRACTICE.model_copy(update={**named, **placed})
+        state_of(browser).project_state.upsert_assignments([row])
+        saved.append(str(row.assignment_id))
+    draft_id, page = read_review(browser, monkeypatch, *shots)
+    page = answered(browser, draft_id, page)
+    apart = dict.fromkeys(fields_of(page, "answer:split:"), THE_DAYS_ARE_APART)
+    page = pressed(browser, draft_id, page, "keep", apart)
+    names = list(dict.fromkeys(fields_named(review_form(page), "answer:destination:")))
+    drawn = destinations_drawn(page)
+
+    def to_saved(name: str, target: str) -> str:
+        listed = [
+            value
+            for field, value, _, _ in drawn
+            if field == f"answer:destination:{name}" and json.loads(value).get("existing") == target
+        ]
+        return listed[0] if listed else json.dumps({"found": target}, separators=(",", ":"))
+
+    def to_new(name: str, slot: int) -> str:
+        offered = [
+            value
+            for field, value, _, _ in drawn
+            if field == f"answer:destination:{name}" and "new" in json.loads(value)
+        ]
+        return offered[0] if "|note-" in name else json.dumps({"new": slot}, separators=(",", ":"))
+
+    form = review_form(page)
+    answers: dict[str, str] = {}
+    left = iter(saved)
+    slots = iter(range(1, 99))
+    for name in sorted(names, key=lambda each: ("|note-" in each, each)):
+        if "|" not in name:
+            box = box_of(form, "correct:" + json.dumps([name, "title"], separators=(",", ":")))
+            assert box is not None, name
+            answers[name] = to_saved(name, saved[int(box[1].removeprefix("Quiz ")) - 1])
+        elif ("|note-" in name) == (shape == "no-date") and (target := next(left, None)):
+            answers[name] = to_saved(name, target)
+        else:
+            answers[name] = to_new(name, next(slots))
+    kept = [("destination", name, value) for name, value in answers.items()]
+    if shape == "kind":
+        kept.append(("kind", names[0].split("|")[0], "TASK"))
+    keep(browser, draft_id, *kept)
+    page = loaded(browser, draft_id)
+    asked = {"assigned": "assigned", "kind": "kind"}.get(shape, "due")
+    row_key = names[0].split("|")[0]
+    subjects = [
+        each for each in fields_named(review_form(page), f"answer:{asked}:") if each != row_key
+    ]
+    fields = [f"answer:{asked}:{each}" for each in subjects]
+    assert len(fields) == count, import_review_cases.page_text(page)
+    return draft_id, page, fields
+
+
+@pytest.mark.parametrize(("shape", "many"), [("no-date", 5), ("two-cards", 3)])
+def test_open_due_questions_held_until_reviewed_cost_one_load_no_more_previews(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, shape: str, many: int
+) -> None:
+    """One group asking one and several due-date questions whose first answer a Save holds until
+    Review changes has shown it, between a note's date and keeping none or for two cards of one
+    saved assignment: one load works out the same number of previews for one question as for
+    several."""
+    worked = []
+    for count in (1, many):
+        folder = tmp_path / str(count)
+        folder.mkdir()
+        with here(open_settings(folder)) as browser:
+            draft_id, _, _ = practice_split_by_day(browser, monkeypatch, shape, count)
+            worked.append(previews_of_one_load(browser, monkeypatch, draft_id)[0])
+
+    assert worked[0] == worked[1], worked
+
+
+@pytest.mark.parametrize("shape", ["two-dates", "assigned", "kind"])
+def test_a_question_answered_and_saved_in_one_press_is_previewed_with_each_answer(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """Two questions of one group that a Save answers and writes in one press: one card's due date
+    between two dates, an assigned date, and "Homework or task?". One load works out a preview
+    for each combination of their answers and one for the page, five in all, and a Save sending a
+    first answer to each writes them in that press."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, _, fields = practice_split_by_day(browser, monkeypatch, shape, 2)
+        worked, page = previews_of_one_load(browser, monkeypatch, draft_id)
+        chosen = {field: options_of(page, field)[0][0] for field in fields}
+        sent = page_post(page, "save", choose=chosen, tick=units_on(page))
+        done = followed(browser, send(browser, draft_id, sent))
+        rows = [
+            row
+            for row in state_of(browser).project_state.all_assignments()
+            if row.assignment_id.startswith("assignment-practice-")
+        ]
+
+    assert worked == 5
+    assert says(done, imports.counted(0, 2, 0, 0)), import_review_cases.page_text(done)
+    written = {
+        "two-dates": [str(row.due_date) for row in rows],
+        "assigned": [str(row.assigned_on) for row in rows],
+        "kind": [str(row.kind.value) for row in rows],
+    }[shape]
+    assert sorted(written) == sorted(chosen.values())
+
+
+def test_an_open_due_question_signs_what_no_answer_to_it_signs(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group as a page signs it (``unit_digests``) with its due-date question open, and with
+    each answer the question offers held in turn: one note sent to an Essay saved with no due
+    date, which offers the note's date and keeping none, and two notes sent to one Essay saved
+    with a date. The open group's signed value equals none of the answered ones."""
+    essay = "Essay due Friday 11/20/2026, 250 words."
+    shapes: dict[str, tuple[date | None, list[str]]] = {
+        "one-card": (None, [essay]),
+        "two-cards": (NOV_27, [essay, "Essay due Thursday 11/19/2026, one page."]),
+    }
+    for shape, (due, words) in shapes.items():
+        folder = tmp_path / shape
+        folder.mkdir()
+        with here(open_settings(folder)) as browser:
+            target = book_essay(browser, due, "Essay")
+            heading = {"text": LATER_WEEK[0], "y": 10, "uncertain": None}
+            cards = [note_card("English 8", each, 30 + 80 * i) for i, each in enumerate(words)]
+            answer = homework_answer(headings=[heading], cards=cards)
+            draft_id, page = read_again(browser, monkeypatch, answer)
+            pieces = dict.fromkeys(fields_named(review_form(page), "answer:destination:"))
+            found = json.dumps({"found": target}, separators=(",", ":"))
+            keep(browser, draft_id, *[("destination", piece, found) for piece in pieces])
+            page = loaded(browser, draft_id)
+            [subject] = fields_named(review_form(page), "answer:due:")
+            values = [value for value, _ in options_of(page, f"answer:due:{subject}")]
+            assert (screenshot_review.NO_DUE in values) == (due is None), values
+            as_open = screenshot_save.unit_digests(review_on_record(browser, draft_id))
+            assert len(as_open) == 1, as_open
+            for value in values:
+                keep(browser, draft_id, ("due", subject, value))
+                answered_so = screenshot_save.unit_digests(review_on_record(browser, draft_id))
+                assert answered_so.keys() == as_open.keys(), (shape, value)
+                assert answered_so != as_open, (shape, value)
+
+
+@pytest.mark.parametrize("answer", ["none", "date"])
+def test_a_first_due_answer_sent_with_save_holds_its_card_until_a_review_shows_it(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """The dated note read a week after it was saved with no due date and sent to the saved
+    Essay, beside a ready Science card: the page asks between November 20 and keeping no due
+    date, with none chosen. A Save from that page carrying a first answer and a title no review
+    showed is refused and writes nothing. A Save carrying the first answer alone saves the
+    Science card and holds the Essay with the answer chosen; Review changes shows it, and the
+    next Save writes that due date once."""
+    value = {"none": screenshot_review.NO_DUE, "date": NOTE_DUE.isoformat()}[answer]
+    asked = [(NOTE_DUE.isoformat(), False), (screenshot_review.NO_DUE, False)]
+    for typing in (True, False):
+        folder = tmp_path / str(typing)
+        folder.mkdir()
+        with here(open_settings(folder)) as browser:
+            first_week_saved(browser, monkeypatch, DATED_ESSAY, "")
+            draft_id, page = later_week_read(browser, monkeypatch, DATED_ESSAY, lab_card())
+            page = pressed(browser, draft_id, page, "review", repeat_choice(page, "existing"))
+            field, offered = due_asked(page)
+            assert sorted(offered) == asked
+            before = english_homework(browser)
+            if typing:
+                [box] = [each for each, _ in due_boxes(page) if note_box(page, each)]
+                typed = {title_box_beside(page, box): "My essay"}
+                opened = opened_for_typing(browser, draft_id, page, typed)
+                ticked = units_on(opened)
+                sent = page_post(opened, "save", choose={field: value}, typed=typed, tick=ticked)
+                refused = send(browser, draft_id, sent)
+                assert refused.status_code == 200
+                assert says(refused.text, imports.PRESS_SAID["not_reviewed"])
+                assert (science(browser), english_homework(browser)) == ([], before)
+                continue
+            sent = page_post(page, "save", choose={field: value}, tick=units_on(page))
+            held = followed(browser, send(browser, draft_id, sent))
+            group_held_and_science_saved(browser, held)
+            assert english_homework(browser) == before
+            assert (value, True) in chosen_due(held), import_review_cases.page_text(held)
+            shown = send(browser, draft_id, page_post(held, "review", tick=units_on(held))).text
+            assert (value, True) in chosen_due(shown)
+            saved_once(browser, draft_id, shown)
+            row, _ = english_row(browser)
+            assert row.due_date == (None if answer == "none" else NOTE_DUE)
+            assert science(browser) == ["Lab write-up"]

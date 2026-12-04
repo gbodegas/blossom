@@ -870,11 +870,20 @@ class ReviewState:
     )
     """By unit name, where its destinations ask which due or assigned date applies, whether it is
     homework or a task, or which instructions apply, the preview of the pieces its check reads
-    (``checked_beside``) with each combination of the
-    answers the date and kind questions offer, the instruction question counted as answered with
-    no choice held, at the joined notes' ticks the check covers too, the question answered or
-    not: the unit's check is those previews' digests (``unit_digests``), so each date typed for
-    one of its options is in them."""
+    (``checked_beside``) with each combination of the answers its date and kind questions sign
+    (``signed_values``), the instruction question counted as answered with no choice held, at the
+    joined notes' ticks the check covers too: every answer of a question a Save answers and
+    writes in one press, answered or not, and for a due-date question whose answer a Save
+    writes only after a page has shown it, the answer held alone, or the question left open
+    where none is held (``waiting``). The unit's check is those previews' digests
+    (``unit_digests``), so each date typed for one of the options previewed is in them."""
+    waiting: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+    """By unit name, a mark for each due-date question of its check that signs the held answer
+    alone (``signed_values``) and has none held: the question's subject and the answers it
+    offers. The unit's check holds each mark in place of the question's effects
+    (``unit_digests``). No answer's effect equals a mark, so the check of a unit whose question is
+    open equals none of the same unit answered, keeping no due date included, though the preview
+    with the question open and the one keeping no due date say the same."""
     ready_answered: frozenset[str] = frozenset()
     """The units of ``answered_ways`` ready to save whichever of those answers is given: the page
     offers each one's tick beside its questions."""
@@ -1228,29 +1237,34 @@ def _review_state(
     )
     joined_previews = tuple(shown_there for _, _, shown_there in joined_worked)
 
-    def signed_values(question: DateQuestion) -> tuple[str, ...]:
+    def signed_values(question: DateQuestion) -> tuple[str | None, ...]:
         """The answers of a date question whose effects a page signs: each one it offers, so
-        an answer and a tick save in one press. Two questions sign only the answer held, where
-        one is, so a Save press carrying another answer is not what its page signed, and holds
-        this group and no other: one that offers keeping no due date, whose answer decides
-        whether saving writes anything, and the due date of a destination of two or more cards
-        (``shared_due``)."""
+        an answer and a tick save in one press. Two questions sign only the answer held, or, with
+        none held, that the question is open (``None``), so a Save press carrying an answer its
+        page didn't show is not what the page signed, and holds this group and no other: one
+        that offers keeping no due date, whose answer decides whether saving writes anything, and
+        the due date of a destination of two or more cards (``shared_due``). Such a question
+        adds one preview to its group's check however many answers it offers; one card choosing
+        between two dates, an assigned date and "Homework or task?" sign every answer."""
         key = (question.kind, question.subject)
-        held = dates.get(key)
-        if (question.no_date or shared_due(*key)) and held in date_values(question):
-            return (held,)
+        if question.no_date or shared_due(*key):
+            held = dates.get(key)
+            return (held if held in date_values(question) else None,)
         return date_values(question)
+
+    waiting: dict[str, set[str]] = {}
 
     def ways(
         these: Sequence[Piece], checked: Validation, shown_there: tuple[PreviewEntry, ...]
     ) -> dict[str, tuple[list[tuple[PreviewEntry, ...]], bool, bool]]:
         """By unit name: the previews of these pieces with each combination of the answers its
-        date and kind questions offer where it asks any of those or which instructions apply,
-        that question counted as answered with no choice held (``instructed``), or as they stand
-        where it asks none; whether it is ready under each; and whether it asks any. Each
-        combination's preview is worked out over the pieces the unit's check and preview read
-        (``checked_beside``): its answers are the unit's own, so no other unit's entry is read
-        from it."""
+        date and kind questions sign (``signed_values``) where it asks any of those or which
+        instructions apply, that question counted as answered with no choice held
+        (``instructed``), or as they stand where it asks none; whether it is ready under each;
+        and whether it asks any. A due-date question that signs no answer while it is open is
+        left open in every combination and marked in ``waiting``. Each combination's preview is
+        worked out over the pieces the unit's check and preview read (``checked_beside``): its
+        answers are the unit's own, so no other unit's entry is read from it."""
         out: dict[str, tuple[list[tuple[PreviewEntry, ...]], bool, bool]] = {}
         for unit in checked.units:
             name = unit_name(unit.unit)
@@ -1265,11 +1279,17 @@ def _review_state(
             beside = checked_beside(unit.unit, these, checked, mapping, rows, saved)
             found: list[tuple[PreviewEntry, ...]] = []
             ready_each = True
-            for days in itertools.product(*(signed_values(q) for q in unit.questions)):
+            signed = [signed_values(q) for q in unit.questions]
+            for q, values in zip(unit.questions, signed, strict=True):
+                if values == (None,):
+                    mark = json.dumps(["open", q.kind, q.subject, *date_values(q)])
+                    waiting.setdefault(name, set()).add(mark)
+            for days in itertools.product(*signed):
                 for kinds_given in itertools.product(*(KINDS for _ in unit.kind_questions)):
                     dated = {
                         (q.kind, q.subject): day
                         for q, day in zip(unit.questions, days, strict=True)
+                        if day is not None
                     } | {
                         ("kind", q.subject): kind
                         for q, kind in zip(unit.kind_questions, kinds_given, strict=True)
@@ -1283,14 +1303,18 @@ def _review_state(
         return out
 
     # A group whose destinations ask which due or assigned date applies, whether it is homework
-    # or a task, or which instructions apply, is checked by the preview with each answer the date
-    # and kind questions offer, the instruction question counted as answered with no choice held
-    # (its answer writes exactly the instructions ticked among those it shows), at each joined
-    # note's ticks the check covers too, answered or not: the page that asks and a Save that
-    # answers sign and compare the same digests, and a date or words typed for the group are in
-    # each of them, so a Save carrying a value no review showed never matches what its page
-    # signed. Previews per group: the product of its date questions' option counts, times two
-    # per kind question, times the joined notes' tick sets; signed: one SHA-256 per group.
+    # or a task, or which instructions apply, is checked by the preview with each answer its date
+    # and kind questions sign (``signed_values``), the instruction question counted as answered
+    # with no choice held (its answer writes exactly the instructions ticked among those it
+    # shows), at each joined note's ticks the check covers too. For a question a Save answers and
+    # writes in one press, the page that asks and the Save that answers sign and compare the same
+    # digests. A due-date question that signs the held answer alone is signed as open while none
+    # is held (``waiting``), so a Save that answers it first matches nothing its page signed and
+    # its group waits for Review changes. A date or words typed for the group are in each
+    # preview, so a Save carrying a value no review showed never matches what its page signed.
+    # Previews per group: the product of the option counts of its date questions that sign every
+    # answer (one for each that signs the held answer alone or that it is open), times two per
+    # kind question, times the joined notes' tick sets; signed: one SHA-256 per group.
     every_way = [ways(pieces, validation, shown), *(ways(*each) for each in joined_worked)]
     asking_units = {name for each in every_way for name, (_, _, asks) in each.items() if asks}
     answered_ways = {
@@ -1338,6 +1362,7 @@ def _review_state(
         joined_previews,
         due_origins,
         answered_ways,
+        {name: tuple(sorted(marks)) for name, marks in waiting.items()},
         ready_answered,
         lambda typed: tuple(
             pieces_from(tables.readings, split, tables.discards, now, typed, due_read, joined)[0]
@@ -1355,8 +1380,11 @@ def unit_digests(state: ReviewState) -> dict[str, tuple[str, ...]]:
     once, so a joined note's tick changed, alone or beside another, leaves them as they were
     while saving does what the page showed for each. Where a unit's destinations ask which due or
     assigned date applies, its digest is one SHA-256 of the digests of the preview with each
-    answer offered, at those joined notes' ticks too (``answered_ways``), each once, whether the
-    question is answered or not, so the page signs one value however many answers it offers."""
+    answer signed, at those joined notes' ticks too (``answered_ways``), each once, so the page
+    signs one value however many answers it offers. A due-date question signed as open adds its
+    mark after them (``ReviewState.waiting``): a unit with none open signs the digests alone,
+    and a mark is no digest, so the value signed for an open question is never the value signed
+    for an answer to it."""
     out: dict[str, list[str]] = {}
     for entry in state.preview:
         out.setdefault(unit_name(entry.unit), []).append(entry.digest)
@@ -1370,6 +1398,7 @@ def unit_digests(state: ReviewState) -> dict[str, tuple[str, ...]]:
                     if unit_name(entry.unit) == name
                 }
             )
+            each += state.waiting.get(name, ())
             out[name] = [hashlib.sha256(json.dumps(each).encode()).hexdigest()]
     if not state.joined_previews and not state.answered_ways:
         return {name: tuple(sorted(found)) for name, found in out.items()}
