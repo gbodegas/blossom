@@ -1234,7 +1234,7 @@ class AnswerKept:
     instructions were ticked to apply, or that none does. ``unshown`` counts the
     instructions ticked by reference to a row, whose text a page that reads no store cannot
     read. ``homework`` is the id of the homework chosen as the one the card is about, or
-    ``different`` says it's other homework with the same title; ``notes`` are the words of
+    ``different`` says it's other homework than any listed; ``notes`` are the words of
     her notes ticked to link, as the page showed them."""
 
     key: str
@@ -2229,6 +2229,9 @@ def preview_page(
             "same_as": choice_value,
             "came_from": came_from,
             "reads_the_same": reads_the_same,
+            "all_read_the_same": lambda rows, named: all(
+                reads_the_same((row.course, row.title), named) for row in rows
+            ),
             "kept_note": any(change.note_change == "kept" for change in shown),
             "waiting": any(change.waiting for change in shown),
             "links_ticked": {

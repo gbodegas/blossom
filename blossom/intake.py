@@ -163,8 +163,8 @@ DIFFERENT: Final = "different"
 WOULD_BE_NEW: Final = "new"
 """How a card that would save a new assignment stands when it offers to find homework
 already here under another name."""
-"""The review form's word for different homework with the same title. Homework on record
-is sent with a prefix, so no id can be read as this word."""
+"""The review form's word for different homework than any the question lists. Homework on
+record is sent with a prefix, so no id can be read as this word."""
 KEPT_NOTE: Final = (
     "Her note will stay. Your note won't be saved to this assignment. The other changes can "
     "still be saved."
@@ -1446,9 +1446,10 @@ def saved_joined_notes(
     """Each note joined to a card, by the card's key and the note's place among its
     ``joined_notes``, that the record shows saved where the card lands, so selecting it adds
     nothing: the card lands on one row, and that row keeps the note's words, single-spaced,
-    as a school instruction under the note's first school day and, where the note settles a
-    date, a claim of that date seen in a teacher's note. Changed words, another school day's
-    occurrence, and a note whose words were never kept as an instruction, such as one that
+    as a school instruction under the note's first school day, the day it was first kept under or
+    a further one remembered for the note's class (``_OnRecord.noted``), and, where the note
+    settles a date, a claim of that date seen in a teacher's note. Changed words, another school
+    day's occurrence, and a note whose words were never kept as an instruction, such as one that
     added only a date claim, which carries no school day, are not shown saved."""
     landed = {
         change.key: change.on_record
@@ -2530,6 +2531,7 @@ class _OnRecord:
     ) -> None:
         self._store = store
         self._names = [row.assignment_id for row in rows]
+        self._classes = {row.assignment_id: pair(row.course, row.title)[0] for row in rows}
         self._placed: dict[str, list[Mapping[str, str | None]]] = {}
         for answers in decided.values():
             for item in answers:
@@ -2583,19 +2585,23 @@ class _OnRecord:
         }
 
     def noted(self, assignment_id: str, course: str) -> set[tuple[str, date | None]]:
-        """The school's instructions kept under a row, each by its words, single-spaced,
-        and the day it was first read under, and again with each further school day
-        remembered for it, in its own class or for a note of the class ``course``; none where
-        they can't be read, so nothing is taken as saved there."""
+        """The school's instructions kept under a row that count for a note of the class
+        ``course``, each by its words, single-spaced, and a school day. The day the words were
+        first kept under has no recorded class, so it counts for any note that comes to the row,
+        one linked there from another class included. A further day counts for the class it was
+        remembered for alone, the row's own further days for its own class. None where they can't
+        be read, so nothing is taken as saved there."""
         standing = self._kept[2].readable.get(assignment_id)
         if standing is None:
             return set()
         first: set[tuple[str, date | None]] = {
             (" ".join(item.text.split()), item.card_day) for item in standing.kept
         }
+        noted = first | self.read_in(assignment_id, course)
+        if self._classes[assignment_id] != course:
+            return noted
         further = self._kept[2].further.get(assignment_id, frozenset())
-        own = first | {(" ".join(text.split()), day) for text, day in further}
-        return own | self.read_in(assignment_id, course)
+        return noted | {(" ".join(text.split()), day) for text, day in further}
 
 
 def changes_for(
@@ -2667,7 +2673,8 @@ def changes_for(
     A reading made from a teacher's note meets the record by rules of its own.
     It is the note saved before on the one row of its class that keeps the
     note's words under the school day the note was first listed under, or of
-    another class that remembers that day for a note of this one,
+    another class that remembers that day for a note of this one, or that the
+    family chose for the note's name and that first kept the words under that day,
     whatever that row's title or due date: there it brings no instruction, and
     the row's due date stands with no claim beside it, unless the family gave
     the date the reading carries. Where two or more rows keep them under that
@@ -2761,8 +2768,9 @@ def changes_for(
         item: Assignment, note: NoteTask, by_link: Collection[str]
     ) -> tuple[date, set[date | None]]:
         """The school day a teacher's note was first listed under, and every one a row keeps the
-        note's words under. A row of another class in ``by_link``, which only a remembered day
-        ties to the note, counts the days remembered for the note's class and none of its own."""
+        note's words under for a note of its class (``_OnRecord.noted``). A row of another class in
+        ``by_link``, which only a remembered day ties to the note, counts the days remembered for
+        the note's class and not the one it first kept the words under."""
         words, first_day, course = noted_as(note, class_read(note))[0]
         found = saved.read_in if item.assignment_id in by_link else saved.noted
         noted = found(item.assignment_id, course)

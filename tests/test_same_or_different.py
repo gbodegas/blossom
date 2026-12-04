@@ -3224,7 +3224,8 @@ def test_a_failed_save_shows_the_homework_chosen_and_the_notes_ticked(
     assert "Her notes ticked to link:" in card_0
     assert STRIPED in card_0
     assert "Ask for the rubric too." in card_0
-    assert card_1.startswith("Card 1: different homework with the same title")
+    assert card_1.startswith("Card 1: different homework")
+    assert "with the same title" not in card_1
     assert "Her note ticked to link: Graph paper, not lined.." in card_1
 
 
