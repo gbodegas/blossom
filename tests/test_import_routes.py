@@ -69432,3 +69432,247 @@ def test_new_work_chosen_stays_beside_a_row_found_for_another_card_until_a_link_
     else:
         assert chosen == []
         assert titles == before, import_review_cases.page_text(done)
+
+
+# ------------------------------------------------- a card's instruction beside its ticked note
+
+
+LISTED_ESSAY: Final = JOINED_WORDS["more-and-its-date"]
+"""The teacher's note joined to the school's Essay card, which is also that card's instruction."""
+BOOK_WORDS: Final = "Write about a book you have read."
+"""What the parent types in that card's Instructions box."""
+
+
+def essay_saying_its_note() -> dict[str, Any]:
+    """The school's "Essay" card of ``essay_listed``, its instruction word for word the teacher's
+    note beneath it."""
+    shot: dict[str, Any] = essay_listed(LISTED_ESSAY)
+    shot["cards"][0]["instruction"] = LISTED_ESSAY
+    return shot
+
+
+def essay_corrected_and_reviewed(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, typed: str, *, ticked: bool, target: str
+) -> tuple[str, str]:
+    """That screenshot read, with this typed in the card's Instructions box, the note ticked or
+    left as it is and the card sent to ``target`` or to new work, shown by Review changes, and
+    every instruction chosen where the page asks which apply: the review's id and the page."""
+    draft_id, page = read_again(browser, monkeypatch, essay_saying_its_note())
+    choose = {
+        field: value
+        for field, value, _, _ in destinations_drawn(page)
+        if json.loads(value).get("existing" if target else "new") == (target or 1)
+    }
+    assert len(choose) == 1, destinations_offered(page)
+    if ticked:
+        choose[joined_tick_of(page, LISTED_ESSAY)] = "1"
+    box = {f"correct:{box_subject(page, 'instruction:0')}": typed}
+    shown = typed_with(browser, draft_id, page, box, choose=choose)
+    for subject in fields_named(review_form(shown), "answer:instructions:"):
+        field = f"answer:instructions:{subject}"
+        added = [(field, option_for(shown, subject, words)) for words in (typed, LISTED_ESSAY)]
+        sent = page_post(shown, "review", tick=units_on(shown))
+        answer = send(browser, draft_id, import_review_cases.raw_post(sent, added=added))
+        shown = page_after(browser, draft_id, answer)
+    return draft_id, shown
+
+
+@pytest.mark.parametrize("onto", ["new", "saved"])
+@pytest.mark.parametrize(
+    ("typed", "ticked"),
+    [
+        pytest.param(BOOK_WORDS, True, id="corrected"),
+        pytest.param("", True, id="cleared"),
+        pytest.param(BOOK_WORDS, False, id="corrected-with-the-note-unticked"),
+    ],
+)
+def test_a_card_s_instruction_typed_over_leaves_its_ticked_note_s_words_and_day(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typed: str,
+    ticked: bool,
+    onto: str,
+) -> None:
+    """The school's Essay card whose instruction is its teacher's note word for word, corrected or
+    cleared, saved as a new assignment or on a saved one that keeps no words. With the note
+    ticked, the assignment keeps the note's words and school day beside the corrected instruction,
+    on its page too; where it was saved before, the page links that day and the Save is one
+    update. The identical screenshot read again has the note ticked and the card already saved,
+    and its Save changes no table. With the note unticked, typing selects nothing: neither its
+    words nor its day are kept, and it starts unticked when read again."""
+    kept = [words for words in (typed, LISTED_ESSAY if ticked else "") if words]
+    with here(open_settings(tmp_path)) as browser:
+        target = book_essay(browser, NOTE_DUE, "Essay") if onto == "saved" else ""
+        draft_id, shown = essay_corrected_and_reviewed(
+            browser, monkeypatch, typed, ticked=ticked, target=target
+        )
+        done = saved_once(browser, draft_id, shown)
+        [saved] = english_ids(browser)
+        days = noted_days(browser, saved)
+        on_its_page = instructions_on_its_page(browser, saved)
+        again_id, again = read_again(browser, monkeypatch, essay_saying_its_note())
+        before = record_tables(browser)
+        resaved = pressed(browser, again_id, again, "save") if ticked else ""
+        after = record_tables(browser)
+
+    text = import_review_cases.page_text(shown)
+    again_text = import_review_cases.page_text(again)
+    assert actions_of(shown) == ["save"], text
+    assert list(joined_ticks(shown).values()) == [ticked], text
+    assert (link_line(WEEK_DAYS[1]) in text) is (ticked and bool(target)), text
+    assert len(LINKING.findall(text)) == int(ticked and bool(target)), text
+    counts = (0, 1) if target else (1, 0)
+    assert says(done, imports.counted(*counts, 0, 0)), import_review_cases.page_text(done)
+    assert days == {(words, WEEK_DAYS[1]) for words in kept}
+    assert sorted(on_its_page) == sorted(kept)
+    assert list(joined_ticks(again).values()) == [ticked], again_text
+    if ticked:
+        assert screenshot_page.SAID["already"] in again_text, again_text
+        assert LINKING.findall(again_text) == [], again_text
+        assert says(resaved, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(resaved)
+    assert after == before
+
+
+def test_the_same_instruction_typed_again_beside_its_ticked_note_saves_nothing_new(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Essay card whose instruction is its note's words, corrected and saved on a saved
+    assignment with the note ticked. The same screenshot read again with the same correction
+    typed again links no day, its Save says one assignment is already up to date, and no table
+    of the homework record changes."""
+    with here(open_settings(tmp_path)) as browser:
+        target = book_essay(browser, NOTE_DUE, "Essay")
+        for _ in range(2):
+            before = record_tables(browser)
+            draft_id, shown = essay_corrected_and_reviewed(
+                browser, monkeypatch, BOOK_WORDS, ticked=True, target=target
+            )
+            done = saved_once(browser, draft_id, shown)
+        after = record_tables(browser)
+
+    text = import_review_cases.page_text(shown)
+    assert LINKING.findall(text) == [], text
+    assert screenshot_page.SAID["already"] in text, text
+    assert says(done, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(done)
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    ("began", "typed", "unsure"),
+    [
+        pytest.param(
+            "Practice set. Show your work.", BOOK_WORDS, False, id="the-note-s-words-corrected"
+        ),
+        pytest.param("Problems 1 to 10.", "", True, id="other-words-cleared-beside-an-unsure-note"),
+    ],
+)
+def test_a_split_row_s_note_with_its_own_card_keeps_its_words_whatever_the_school_card_s_box_says(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    began: str,
+    typed: str,
+    unsure: bool,
+) -> None:
+    """Math 8's "Practice set" listed on the Monday and the Tuesday with its teacher's note under
+    both days, answered "These are different assignments", so the note is a card of its own.
+    What is typed in the school card's Instructions box changes or empties the words of the two
+    school cards alone: the note's own assignment keeps the note's words and its first school day,
+    on its page too, whether or not the school's card began with the same words. Where the reader
+    wasn't sure of the note's words, typing there doesn't answer for them: a Save writes nothing
+    until they are confirmed as read. The saved page gives nothing back as typed and not kept."""
+    words = "Practice set. Show your work."
+    marks = [{"field": "instruction", "reason": "faint"}] if unsure else []
+    note = note_card("Math 8", words, 400) | {
+        "title": None,
+        "instruction": words,
+        "uncertain": marks,
+    }
+    shots = [
+        (
+            shot,
+            homework_answer(
+                headings=[{"text": day, "y": 150, "uncertain": None}],
+                cards=[practice_card(began), note],
+            ),
+        )
+        for shot, day in ((RED, "Monday 11/16/2026"), (BLUE, "Tuesday 11/17/2026"))
+    ]
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, *shots)
+        page = answered(browser, draft_id, page)
+        [row] = fields_of(page, "answer:split:")
+        page = pressed(browser, draft_id, page, "keep", {row: THE_DAYS_ARE_APART})
+        cards = sorted(fields_named(review_form(page), "answer:destination:"))
+        choose = {f"answer:destination:{c}": f'{{"new":{n}}}' for n, c in enumerate(cards, 1)}
+        box = {f"correct:{box_subject(page, 'instruction:0')}": typed}
+        shown = typed_with(browser, draft_id, page, box, choose=choose)
+        if unsure:
+            save_writes_nothing(browser, draft_id, shown)
+            [subject] = fields_named(review_form(shown), "answer:confirm:")
+            confirmed = {f"answer:confirm:{subject}": "as_read"}
+            shown = pressed(browser, draft_id, shown, "review", confirmed)
+        done = saved_once(browser, draft_id, shown)
+        kept = sorted(
+            (
+                str(row.due_date),
+                noted_days(browser, str(row.assignment_id)),
+                instructions_on_its_page(browser, str(row.assignment_id)),
+            )
+            for row in state_of(browser).project_state.all_assignments()
+            if row.course == "Math 8"
+        )
+
+    school = [typed] if typed else []
+    assert len(cards) == 3
+    assert says(done, imports.counted(3, 0, 0, 0)), import_review_cases.page_text(done)
+    assert not says(done, TYPED_SAID), import_review_cases.page_text(done)
+    assert [(due, on_page) for due, _, on_page in kept] == [
+        ("2026-11-20", school),
+        ("2026-11-20", school),
+        ("None", [words]),
+    ]
+    assert kept[-1][1] == {(words, WEEK_DAYS[1])}
+
+
+@pytest.mark.parametrize(
+    ("weeks", "saved_due", "left"),
+    [
+        pytest.param(LATER_WEEK[1:], NOTE_DUE, NOTE_DUE, id="a-new-week"),
+        pytest.param(LATER_WEEK[1:], NOV_27, NOV_27, id="a-new-week-beside-another-saved-date"),
+        pytest.param(LATER_WEEK, NOTE_DUE, NOTE_DUE, id="the-saved-week-and-a-new-one"),
+        pytest.param(LATER_WEEK, NOV_27, NOV_27, id="both-beside-another-saved-date"),
+        pytest.param(LATER_WEEK[:1], NOTE_DUE, None, id="the-saved-week-alone"),
+    ],
+)
+def test_a_new_week_s_note_with_its_date_cleared_leaves_the_saved_due_date(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    weeks: Sequence[str],
+    saved_due: date,
+    left: date | None,
+) -> None:
+    """The Essay saved from its note of one Monday, and the same note read for the next one, alone
+    or beside the saved week's, sent to it with every card's due date cleared. Clearing takes
+    away the date the new week's note proposes: Review changes shows the saved date as what saving
+    leaves and the Save keeps it, the note's own date or another. The saved week's note read alone
+    with its date cleared leaves the Essay with no due date."""
+    with here(open_settings(tmp_path)) as browser:
+        target = first_week_saved(browser, monkeypatch, DATED_ESSAY)
+        due_from(browser, target, saved_due, SourceChannel.LMS)
+        draft_id, page = notes_read(browser, monkeypatch, DATED_ESSAY, weeks, False)
+        shown = dates_typed(browser, draft_id, page, dict.fromkeys(dict(due_boxes(page)), ""))
+        choose = {
+            field: value
+            for field, value, checked, _ in destinations_drawn(shown)
+            if json.loads(value).get("existing") == target and not checked
+        }
+        assert len(choose) == int(LATER_WEEK[1] in weeks), destinations_offered(shown)
+        if choose:
+            shown = pressed(browser, draft_id, shown, "review", choose)
+        saved_once(browser, draft_id, shown)
+        homework = english_homework(browser)
+
+    proposed = "No due date" if left is None else due_line(left)
+    assert actions_of(shown) == ["save"], import_review_cases.page_text(shown)
+    assert preview_cards(shown) == [("English 8", "Essay", proposed)]
+    assert essay_page_shows(homework, left), homework

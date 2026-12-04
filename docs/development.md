@@ -908,7 +908,11 @@ with a class and words, no label and no due line, under a day heading, as a
 teacher's note by the same rules, with that review's own ticks, title and
 date corrections, and recognition by words and school day; its words are
 shown there and not edited, and one with no day heading above it is listed
-with the cards whose date couldn't be told.
+with the cards whose date couldn't be told. A note that joins a school card
+there adds its words and school day only where its own tick is selected.
+Typing in the card's Instructions box changes or empties the card's own
+words and leaves the note's, even where the two read the same; it never
+selects the note.
 
 The teacher's instruction under a card is the school's, kept apart from
 anyone's note, line breaks and all, once for its assignment however many

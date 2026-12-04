@@ -579,6 +579,12 @@ def noting(piece: Piece, field: str) -> tuple[JoinedSource, ...]:
     return tuple(sorted(marking, key=lambda source: source.tag))
 
 
+def words_kept_as_read(piece: Piece) -> bool:
+    """Whether a piece was read from a teacher's note, whose words have no Instructions box: an
+    instruction correction of its row is another card's and changes nothing of it."""
+    return piece.reading is not None and piece.reading.teacher_note is not None
+
+
 def fold_answers(piece: Piece, field: str, corrections: Corrections) -> bool:
     """Whether a correction Blossom can use answers an unsure field: the row's box for its
     class, title or instructions, and the piece's own box for its due date (``footer``) or
@@ -590,8 +596,9 @@ def fold_answers(piece: Piece, field: str, corrections: Corrections) -> bool:
     card of the piece is marked so, an instruction correction answers where it takes effect:
     for a text the row has, or for one of the row's cards read with no words. In saved
     progress of shape 3, the field's own correction answers it. A field one of the piece's
-    selected joined notes marks (``noting``) is answered by no correction."""
-    if noting(piece, field):
+    selected joined notes marks (``noting``) is answered by no correction, and neither are the
+    instructions of a piece with no Instructions box (``words_kept_as_read``)."""
+    if noting(piece, field) or (field == "instruction" and words_kept_as_read(piece)):
         return False
     row = corrections.get(piece.key, {})
     dates = corrections.get(dates_key(piece.name), {})
@@ -1679,10 +1686,12 @@ def stored_corrections(
     correction speaks for its own piece, as does, with ``as_read``, a date left as read on a piece
     it wrote (``dates_left_as_read``). Any other speaks for its row, so every piece of the row must
     have been written and hold it, as must, with ``as_read``, a class, title or instructions box
-    left as read (``texts_left_as_read``). Nothing else is claimed, so what a choice left off, what
-    an earlier press wrote and a field with no match aren't here. A failure of the file is raised,
-    as any in this transaction is, since SQLite may have ended it: the save fails and rolls back.
-    Any other error here costs only the evidence, on record by its type and place."""
+    left as read (``texts_left_as_read``). An instruction correction speaks for the row's pieces
+    it can change, which one read from a teacher's note never is (``words_kept_as_read``). Nothing
+    else is claimed, so what a choice left off, what an earlier press wrote and a field with no
+    match aren't here. A failure of the file is raised, as any in this transaction is, since SQLite
+    may have ended it: the save fails and rolls back. Any other error here costs only the evidence,
+    on record by its type and place."""
     targets = dict(pairs)
     try:
         held = values_on_record(record, set(targets.values()))
@@ -1695,16 +1704,22 @@ def stored_corrections(
             where_it_failed(error),
         )
         return ()
-    row_pieces: dict[str, list[str]] = {}
+    row_pieces: dict[str, list[Piece]] = {}
     for piece in state.pieces:
-        row_pieces.setdefault(piece.key, []).append(piece.name)
+        row_pieces.setdefault(piece.key, []).append(piece)
     found = []
     for key, fields in corrections.items():
-        names = [key.removeprefix("date:")] if key.startswith("date:") else row_pieces.get(key, [])
-        if not names or any(name not in targets for name in names):
-            continue
         for field, text in fields.items():
             kind = field.partition(":")[0]
+            names = [
+                piece.name
+                for piece in row_pieces.get(key, [])
+                if kind != "instruction" or not words_kept_as_read(piece)
+            ]
+            if key.startswith("date:"):
+                names = [key.removeprefix("date:")]
+            if not names or any(name not in targets for name in names):
+                continue
             if text is not None and all(
                 text in held.get(targets[name], {}).get(kind, ()) for name in names
             ):

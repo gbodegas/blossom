@@ -2103,8 +2103,16 @@ def corrected(
     teacher's note through ``intake.with_family_deadline``, which also takes none where its
     own date is given as none; on any other reading through ``intake.family_due``, every
     claim the school gave kept at its own date and source. A due date given as none on a
-    reading made from no note is passed over."""
+    reading made from no note is passed over, and so is every instruction correction on one
+    made from a teacher's note: a note's words have no box, so one kept for its row is another
+    card's."""
     fields, dates = fields or {}, dates or {}
+    if reading.teacher_note is not None:
+        fields = {
+            field: value
+            for field, value in fields.items()
+            if field != "instruction" and not instruction_field(field)
+        }
     if not fields and not dates:
         return reading
     change: dict[str, Any] = {}
@@ -2219,10 +2227,12 @@ def pieces_from(
     answered "These are different assignments" gives one piece per assigned day and one for its
     undated cards, each read from its own cards and dated by them alone. Each piece keeps its
     fields with no correction beside the corrected ones. A piece takes what each joined note
-    the family selected adds, by piece name and note tag in ``joined`` (``with_joined``), before
-    its corrections, so the page, a refusal and the save read one reading; with it, the places
-    of those notes' cards (``Piece.noted_cards``) and their uncertain fields, and the notes
-    themselves beside its own cards' marks (``Piece.noted``, ``Piece.own_uncertain``)."""
+    the family selected adds, by piece name and note tag in ``joined`` (``with_joined``), after
+    its corrections (``corrected``), so a correction changes the card's own words and never a
+    note's, even where the two are the same, and the page, a refusal and the save read one
+    reading; with it, the places of those notes' cards (``Piece.noted_cards``) and their
+    uncertain fields, and the notes themselves beside its own cards' marks (``Piece.noted``,
+    ``Piece.own_uncertain``)."""
     rows = list(homework_assembly(list(readings), now=now).rows)
     placed = cards_placed(readings)
     corrections = corrections or {}
@@ -2245,13 +2255,14 @@ def pieces_from(
         mine = [card for card in (*wordless, *carried) if card in cards]
         tags = {tag for piece_name, tag in joined if piece_name == name}
         fixed = corrected(
-            with_joined(reading, tags, now) if tags else reading,
+            reading,
             corrections.get(row.key),
             corrections.get(dates_key(name)),
             texts,
             mine,
             now=now,
         )
+        fixed = with_joined(fixed, tags, now)
         read = AsRead(
             row.reading.course,
             row.reading.title,

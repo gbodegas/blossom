@@ -666,6 +666,61 @@ def test_a_split_row_s_joined_note_no_one_piece_takes_is_a_note_reading_of_its_o
     assert set(own.cards).isdisjoint(row.sources)
 
 
+def words_typed_beside_notes(
+    began: str | None, fields: dict[str, str | None], *notes: str, ticked: bool = True
+) -> list[str]:
+    """The instruction texts, sorted, of "Practice set" read with these words, or none, and these
+    notes beneath it, with these corrections of its row and every note ticked or none."""
+    card = {**practice(""), "instruction": began}
+    beneath = [note("Math 8", title=words, y_top=300 + 100 * at) for at, words in enumerate(notes)]
+    images = stored("typed", shot(card, *beneath))
+    row = only_row(homework_assembly(images, now=NOW))
+    assert sorted(task.words for task in row.reading.joined_notes) == sorted(notes)
+    joined = {(row.key, note_tag(task)) for task in row.reading.joined_notes if ticked}
+    [piece], _, _ = review.pieces_from(
+        images, {}, frozenset(), NOW, {row.key: fields}, joined=joined
+    )
+    assert piece.reading is not None
+    texts = sorted(seen.text for seen in piece.reading.instructions)
+    assert piece.words == frozenset(texts)
+    return texts
+
+
+def test_an_instruction_correction_of_older_saved_progress_leaves_a_ticked_note_s_words() -> None:
+    """Saved progress that holds one instruction for the whole card: it replaces or adds the
+    card's own words and never a ticked note's, whether the card began with the note's words, with
+    others or with none. Unticked, the note adds nothing."""
+    typed: dict[str, str | None] = {"instruction": "Odd problems only."}
+
+    for began in (PRACTICE_NOTE, "Problems 1 to 10.", None):
+        ticked = words_typed_beside_notes(began, typed, PRACTICE_NOTE)
+        unticked = words_typed_beside_notes(began, typed, PRACTICE_NOTE, ticked=False)
+        assert ticked == ["Odd problems only.", PRACTICE_NOTE], began
+        assert unticked == ["Odd problems only."], began
+
+
+def test_a_typed_instruction_and_a_ticked_note_are_one_text_only_where_they_are_the_same() -> None:
+    """Words typed that differ from the ticked note's in spacing alone are kept beside them;
+    the note's own words typed are kept once. With two notes ticked, each note's words stay
+    beside what is typed, or alone where the card's instruction is cleared."""
+    spaced = PRACTICE_NOTE.replace(". ", ".  ")
+    second = "Practice set. Bring a ruler."
+
+    def typed(words: str | None, *notes: str) -> list[str]:
+        return words_typed_beside_notes(PRACTICE_NOTE, {"instruction:0": words}, *notes)
+
+    assert typed(spaced, PRACTICE_NOTE) == sorted([spaced, PRACTICE_NOTE])
+    assert words_typed_beside_notes(
+        "Problems 1 to 10.", {"instruction:0": PRACTICE_NOTE}, PRACTICE_NOTE
+    ) == [PRACTICE_NOTE]
+    assert typed("Odd problems only.", PRACTICE_NOTE, second) == [
+        "Odd problems only.",
+        second,
+        PRACTICE_NOTE,
+    ]
+    assert typed(None, PRACTICE_NOTE, second) == [second, PRACTICE_NOTE]
+
+
 # ------------------------------------------------------------------ the text path's words
 
 
