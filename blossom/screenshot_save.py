@@ -885,8 +885,9 @@ class ReviewState:
     open equals none of the same unit answered, keeping no due date included, though the preview
     with the question open and the one keeping no due date say the same."""
     ready_answered: frozenset[str] = frozenset()
-    """The units of ``answered_ways`` ready to save whichever of those answers is given: the page
-    offers each one's tick beside its questions."""
+    """The units of ``answered_ways`` ready to save under each of those previews: the page offers
+    each one's tick beside its questions. A unit with a due-date question left open in them
+    (``waiting``) is not ready and not here, whichever answer it would be ready under."""
     pieces_with: Callable[[Corrections], tuple[Piece, ...]] = dataclasses.field(
         default=lambda _: (), compare=False
     )
