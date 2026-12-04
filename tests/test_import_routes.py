@@ -69254,15 +69254,16 @@ def test_a_saved_date_with_no_source_is_named_as_replaced_and_the_note_s_as_kept
     assert "November 9" not in own_page
 
 
-@pytest.mark.parametrize("case", ["note-unticked", "note-ticked", "card-corrected"])
+@pytest.mark.parametrize("case", ["note-ticked-on-save", "note-ticked", "card-corrected"])
 def test_a_saved_date_is_said_to_be_replaced_only_where_the_save_keeps_no_claim_of_it(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """The saved Essay due November 20 with no source and no claim of that date, and the school's
-    own card due November 27, with the note "Essay due November 20." joined to it. November 27
-    chosen, the line before Save says the saved date is replaced, and after Save the record has no
-    word of it. With the note ticked, or with the card read as due November 20 and November 27
-    typed on it, the Save keeps a claim of November 20, and the line names who gave it instead."""
+    own card due November 27, with the note "Essay due November 20." joined to it, or read as due
+    November 20 with November 27 typed on it. November 27 is chosen. The Save keeps a claim of
+    November 20 from the ticked note or from the card as read, and the line before it names who
+    gave it. With the note unticked the line says only the date chosen, since the note may still
+    be ticked on the Save press, as it is here."""
     footer = "Due (11/20/2026)" if case == "card-corrected" else "Due (11/27/2026)"
     listed = homework_card(title="Essay", instruction=None, footer=footer, y_top=320, y_bottom=400)
     note = [] if case == "card-corrected" else [note_card("English 8", DATED_ESSAY, 200)]
@@ -69286,18 +69287,19 @@ def test_a_saved_date_is_said_to_be_replaced_only_where_the_save_keeps_no_claim_
         ]
         page = typed_and_reviewed(browser, draft_id, page, typed, choose | dict(existing))
         shown = due_answered(browser, draft_id, page, NOV_27)
-        saved_once(browser, draft_id, shown)
+        ticked = {joined_field(shown): "1"} if case == "note-ticked-on-save" else None
+        sent = page_post(shown, "save", choose=ticked, tick=units_on(shown))
+        followed(browser, send(browser, draft_id, sent))
         row, claims = english_row(browser)
 
     text = import_review_cases.page_text(shown)
     whose = {"note-ticked": "The teacher's note's", "card-corrected": "The school's"}.get(case)
-    said = f"{whose} Fri 11/20 is kept beside it, and {SOURCES_DISAGREE_TOLD}."
-    if whose is None:
-        said = "The saved Fri 11/20 is replaced."
-    assert f"Due Fri 11/27, as you chose. {said}" in text, text
-    assert (SOURCES_DISAGREE_TOLD in text) is (case != "note-unticked"), text
+    kept = f" {whose} Fri 11/20 is kept beside it, and {SOURCES_DISAGREE_TOLD}."
+    assert f"Due Fri 11/27, as you chose.{'' if whose is None else kept}" in text, text
+    assert (SOURCES_DISAGREE_TOLD in text) is (whose is not None), text
+    assert "is replaced" not in text, text
     assert row.due_date == NOV_27
-    assert (NOTE_DUE.isoformat() in {day for day, _ in claims}) is (case != "note-unticked"), claims
+    assert NOTE_DUE.isoformat() in {day for day, _ in claims}, claims
 
 
 # ----------------------------------- words with no school day, and new work beside a found row

@@ -2020,7 +2020,9 @@ def _effect_lines(
         # One sentence per date not chosen, naming who gave it; that her page will say the
         # sources disagree is told once, after the last of them saving keeps. A saved date with
         # no source and no claim on the record isn't kept unless these cards bring a claim of it,
-        # so its sentence says it is replaced and names no one.
+        # so its sentence says it is replaced and names no one. Where a joined note on them gives
+        # that date and isn't ticked, its sentence stops at the date chosen: ticked on the Save
+        # press, the note's date is kept.
         kept_days = [
             other
             for tag, other in others
@@ -2031,7 +2033,14 @@ def _effect_lines(
         for tag, other in others:
             chosen = f"Due {day_text(entry.due)}, as you chose. "
             if other not in kept_days:
-                lines.append(chosen + SAID["saved_date_replaced"].format(day=day_text(other)))
+                offered = any(
+                    task.deadline == other
+                    for m in members
+                    if m.reading is not None
+                    for task in m.reading.joined_notes
+                )
+                replaced = SAID["saved_date_replaced"].format(day=day_text(other))
+                lines.append(chosen.rstrip() if offered else chosen + replaced)
                 continue
             last = other == kept_days[-1]
             if not _on_record(state, row, tag, other) and _family_set(members, row, other):
