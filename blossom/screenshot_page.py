@@ -51,6 +51,7 @@ from blossom.screenshot_review import (
     dest_kind,
     earlier_occurrences,
     facts,
+    family_dated,
     field_most,
     gives_a_date,
     holding_for_note,
@@ -114,6 +115,7 @@ SAID: Final = {
     "no_due": "no due date",
     "keep_no_due": "Keep no due date",
     "family_date_kept": "The date you entered, {day}, will also be kept with this assignment.",
+    "saved_date_replaced": "The saved {day} is replaced.",
     "sources_disagree": "Her page will say the sources disagree.",
     "use_note_date": "Use {day} from the screenshot",
     "has_words": "Has this card's words",
@@ -1911,19 +1913,50 @@ SAVED_DUE_FROM: Final = {
     SourceChannel.PARENT_ENTRY: "The family's",
     SourceChannel.STUDENT_REPORT: "Her report's",
 }
-"""Whose a saved due date is, by the channel the record keeps for it; any other channel, or
-none, is the school's, or a teacher's note's (``_whose_due``)."""
+"""Whose a saved due date is, by the channel the record keeps for it; any other channel is the
+school's, or a teacher's note's (``_whose_due``)."""
+
+
+def _on_record(state: ReviewState, row: SavedRow | None, tag: str, day: date) -> bool:
+    """Whether a date the due question offered is the saved assignment's, with a source for it or
+    a claim of that date on the record: what saving keeps beside another date."""
+    return (
+        tag == "as_saved"
+        and row is not None
+        and (
+            row.assignment_id in state.due_origins
+            or any(claimed == day.isoformat() for _, claimed, _ in row.claims)
+        )
+    )
+
+
+def _claims_of(
+    members: Sequence[Piece], row: SavedRow | None, day: date
+) -> list[tuple[SourceChannel, str | None]]:
+    """The claims of a date that saving these cards keeps, each by its channel and where it was
+    seen: what a card's reading says of it, the school's own date under one the family typed and
+    the date of a joined note that is ticked included. A teacher's note the saved assignment holds
+    adds none, unless the family set its date."""
+    return [
+        (said.channel, said.seen_in)
+        for m in members
+        if m.reading is not None and (row is None or not holds_note(m, row) or family_dated(m))
+        for said in m.reading.claims
+        if said.asserted_value == day.isoformat()
+    ]
 
 
 def _whose_due(
     state: ReviewState, row: SavedRow | None, members: Sequence[Piece], tag: str, day: date
 ) -> str:
     """Where a date the due question offered came from, as the line beside the chosen date
-    names it: the saved assignment's as the family's or the student's where the record keeps
-    that channel for its due date, then as the teacher's note's where the record keeps the date
-    as seen in one, else as the school's; a card's as the teacher's note's where every card that
-    gives it as read (``_giving_as_read``) was read from a note, else as the school's."""
-    if tag == "as_saved" and row is not None:
+    names it: the saved assignment's, where the record has a source or a claim of it
+    (``_on_record``), as the family's or the student's where the record keeps that channel for
+    its due date, then as the teacher's note's where the record keeps the date as seen in one,
+    else as the school's; a card's as the teacher's note's where every card that gives it as read
+    (``_giving_as_read``) was read from a note, or where no card does and saving keeps it from
+    joined notes alone (``_claims_of``), else as the school's."""
+    if row is not None and _on_record(state, row, tag, day):
         channel = state.due_origins.get(row.assignment_id)
         if channel in SAVED_DUE_FROM:
             return SAVED_DUE_FROM[channel]
@@ -1932,7 +1965,8 @@ def _whose_due(
     giving = _giving_as_read(members, row, day)
     if giving and all(_from_a_note(m) for m in giving):
         return "The teacher's note's"
-    return "The school's"
+    seen = {where for _, where in _claims_of(members, row, day)}
+    return "The teacher's note's" if not giving and seen == {TEACHER_NOTE} else "The school's"
 
 
 def _giving_as_read(members: Sequence[Piece], row: SavedRow | None, day: date) -> list[Piece]:
@@ -1984,15 +2018,28 @@ def _effect_lines(
     if "due" in asked and entry.due is not None and "due" not in entry.open_questions:
         others = [(tag, d) for tag, d in asked["due"].options if d != entry.due]
         # One sentence per date not chosen, naming who gave it; that her page will say the
-        # sources disagree is told once, after the last of them.
-        for at, (tag, other) in enumerate(others, 1):
+        # sources disagree is told once, after the last of them saving keeps. A saved date with
+        # no source and no claim on the record isn't kept unless these cards bring a claim of it,
+        # so its sentence says it is replaced and names no one.
+        kept_days = [
+            other
+            for tag, other in others
+            if tag != "as_saved"
+            or _on_record(state, row, tag, other)
+            or _claims_of(members, row, other)
+        ]
+        for tag, other in others:
             chosen = f"Due {day_text(entry.due)}, as you chose. "
-            if tag != "as_saved" and _family_set(members, row, other):
+            if other not in kept_days:
+                lines.append(chosen + SAID["saved_date_replaced"].format(day=day_text(other)))
+                continue
+            last = other == kept_days[-1]
+            if not _on_record(state, row, tag, other) and _family_set(members, row, other):
                 kept = SAID["family_date_kept"].format(day=day_text(other))
-                told = f" {SAID['sources_disagree']}" if at == len(others) else ""
+                told = f" {SAID['sources_disagree']}" if last else ""
                 lines.append(chosen + kept + told)
                 continue
-            told = ", and her page will say the sources disagree" if at == len(others) else ""
+            told = ", and her page will say the sources disagree" if last else ""
             lines.append(
                 f"{chosen}{_whose_due(state, row, members, tag, other)} {day_text(other)} is "
                 f"kept beside it{told}."

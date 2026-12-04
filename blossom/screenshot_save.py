@@ -1183,9 +1183,10 @@ def _review_state(
     def signed_values(question: DateQuestion) -> tuple[str, ...]:
         """The answers of a date question whose effects a page signs: each one it offers, so
         an answer and a tick save in one press. Two questions sign only the answer held, where
-        one is, so a Save press carrying another answer is not what its page signed: one that
-        offers keeping no due date, whose answer decides whether saving writes anything, and
-        the due date of a destination of two or more cards (``shared_due``)."""
+        one is, so a Save press carrying another answer is not what its page signed, and holds
+        this group and no other: one that offers keeping no due date, whose answer decides
+        whether saving writes anything, and the due date of a destination of two or more cards
+        (``shared_due``)."""
         key = (question.kind, question.subject)
         held = dates.get(key)
         if (question.no_date or shared_due(*key)) and held in date_values(question):
@@ -2148,10 +2149,7 @@ def _due_source(
     current = next(a for a in record.all_assignments() if a.assignment_id == target)
     if current.due_date != due or current.origins.get("due_date") == source:
         return
-    origins = {name: channel for name, channel in current.origins.items() if name != "due_date"}
-    if source is not None:
-        origins["due_date"] = source
-    record.put_on_record([current.model_copy(update={"origins": origins})], {})
+    record.set_due_source(target, source)
 
 
 def _cleared_due(record: ProjectStateStore, target: str) -> None:
@@ -2161,8 +2159,8 @@ def _cleared_due(record: ProjectStateStore, target: str) -> None:
     current = next(a for a in record.all_assignments() if a.assignment_id == target)
     if current.due_date is None:
         return
-    origins = {name: channel for name, channel in current.origins.items() if name != "due_date"}
-    record.put_on_record([current.model_copy(update={"due_date": None, "origins": origins})], {})
+    record.put_on_record([current.model_copy(update={"due_date": None})], {})
+    record.set_due_source(target, None)
 
 
 def _keep(

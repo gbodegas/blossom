@@ -287,7 +287,8 @@ class ReviewChanged(RuntimeError):
 
 
 class ProgressBehind(RuntimeError):
-    """Another save for later landed since the page was made. Nothing was stored."""
+    """Another press moved the saved progress on, or cleared a due-date answer, since the page was
+    made or the review was read. Nothing was stored."""
 
 
 class DraftFrozen(RuntimeError):
@@ -1121,6 +1122,8 @@ class ImportDraftsStore:
         draft_id: str,
         *,
         version: int,
+        progress_revision: int,
+        cleared: Mapping[str, str],
         subjects: Collection[str],
         counted: Collection[str] = (),
         wait: float = STORE_WAIT_SECONDS,
@@ -1128,9 +1131,18 @@ class ImportDraftsStore:
         """Delete these due-date answers, by subject, at the page's version, and count one
         clearing of each question in ``counted`` (``COUNT_CLEARING``), in one write. It raises no
         version or revision: each answer stands for no question as the press that takes it back
-        works the review out, and the count alone tells a page drawn before it."""
+        works the review out, and the count alone tells a page drawn before it. Where another
+        press moved the saved progress on since the read this one is judged by, or cleared any
+        due-date question since it (``cleared`` is every count that read gave), nothing is deleted
+        or counted (``ProgressBehind``)."""
         with self._writing(wait) as now:
-            self._at_version(student_id, draft_id, version, now)
+            draft = self._at_version(student_id, draft_id, version, now)
+            counts = {
+                str(key): str(count)
+                for key, count in self._connection.execute(CLEARINGS_OF, (draft_id,))
+            }
+            if int(draft["progress_revision"]) != progress_revision or counts != dict(cleared):
+                raise ProgressBehind
             self._connection.executemany(
                 "DELETE FROM import_draft_answers "
                 "WHERE draft_id = ? AND kind = 'due' AND subject = ?",

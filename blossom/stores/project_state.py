@@ -1242,6 +1242,23 @@ class ProjectStateStore(
             for assignment_id, said in (reports or {}).items():
                 self._record_status_reports_locked(assignment_id, said)
 
+    def set_due_source(self, assignment_id: str, source: SourceChannel | None) -> None:
+        """Record where an assignment's due date came from, or that nothing on record says, leaving
+        its other origins as they are: the one write that can leave an assignment with none. A
+        caller inside ``comparing_and_writing`` is joined, as ``put_on_record`` joins it."""
+        with self._lock, self._writing():
+            found = self._connection.execute(
+                "SELECT origins FROM assignments WHERE assignment_id = ?", (assignment_id,)
+            ).fetchone()
+            origins = {} if found is None or found[0] is None else json.loads(str(found[0]))
+            origins.pop("due_date", None)
+            if source is not None:
+                origins["due_date"] = source.value
+            self._connection.execute(
+                "UPDATE assignments SET origins = ? WHERE assignment_id = ?",
+                (json.dumps(origins) if origins else None, assignment_id),
+            )
+
     def record_status_reports(self, assignment_id: str, reports: Iterable[StatusReport]) -> None:
         """Keep what a school channel reported about one assignment, once per day, status, and
         date as written, and set the row's reported status from the latest report, in one
@@ -2312,6 +2329,7 @@ class ProjectStateStore(
         """Write each row, over the row with its id when there is one. A note or origins
         the new row lacks leave the saved ones standing: a row written without them, a
         set read from a file among them, never erases what a parent or a paste put there.
+        ``set_due_source`` is how a due date's source is taken off the record.
 
         A school note, by the ``note_by`` rule, is never written to the note field. It
         is kept as the school's instruction, by the store's rule, which refuses the

@@ -2064,11 +2064,21 @@ def test_a_due_answer_is_taken_back_at_its_version_with_nothing_else_and_no_rais
     held = kept_answers(world, drafts[0])
     with pytest.raises(ReviewChanged):
         world.store.take_back_due_answers(
-            world.student, drafts[0], version=before.version - 1, subjects=[subject]
+            world.student,
+            drafts[0],
+            version=before.version - 1,
+            progress_revision=before.progress_revision,
+            cleared={},
+            subjects=[subject],
         )
     refused = kept_answers(world, drafts[0])
     world.store.take_back_due_answers(
-        world.student, drafts[0], version=before.version, subjects=[subject]
+        world.student,
+        drafts[0],
+        version=before.version,
+        progress_revision=before.progress_revision,
+        cleared={},
+        subjects=[subject],
     )
     after = world.store.snapshot(world.student, drafts[0])
 
@@ -2092,9 +2102,10 @@ def test_a_clearing_is_counted_at_its_version_with_no_raise_and_never_read_as_an
     world: World,
 ) -> None:
     """One clearing of each question named is counted, with or without an answer to delete, at
-    the page's version alone, for that review alone and raising nothing. No read of the
-    answers lists the count, the press that keeps answers next leaves it, and the sweep
-    deletes it with the review at expiry."""
+    the page's version, the progress revision and the clearings counted as the press read them,
+    for that review alone and raising nothing: where any of them differs, nothing is deleted or
+    counted. No read of the answers lists the count, the press that keeps answers next leaves it,
+    and the sweep deletes it with the review at expiry."""
     subject, key = '[["id","a1"],["r1","r2"]]', '["id","a1"]'
     drafts = [world.draft("a"), world.draft("b")]
     for draft_id, label in zip(drafts, ("a", "b"), strict=True):
@@ -2108,17 +2119,31 @@ def test_a_clearing_is_counted_at_its_version_with_no_raise_and_never_read_as_an
     before = world.store.snapshot(world.student, drafts[0])
     held = kept_answers(world, drafts[0])
 
-    def take_back(version: int, *subjects: str) -> None:
+    def take_back(version: int, revision: int, cleared: Mapping[str, str], *subjects: str) -> None:
         world.store.take_back_due_answers(
-            world.student, drafts[0], version=version, subjects=subjects, counted=[key]
+            world.student,
+            drafts[0],
+            version=version,
+            progress_revision=revision,
+            cleared=cleared,
+            subjects=subjects,
+            counted=[key],
         )
 
+    revision = before.progress_revision
     with pytest.raises(ReviewChanged):
-        take_back(before.version - 1, subject)
+        take_back(before.version - 1, revision, {}, subject)
+    for moved, cleared in [(revision + 1, {}), (revision, {key: "1"}), (revision, {"other": "1"})]:
+        with pytest.raises(ProgressBehind):
+            take_back(before.version, moved, cleared, subject)
     assert (clearings(world), kept_answers(world, drafts[0])) == ({}, held)
-    take_back(before.version, subject)
+    take_back(before.version, revision, {}, subject)
     assert (clearings(world), kept_answers(world, drafts[0])) == ({(drafts[0], key): "1"}, {})
-    take_back(before.version)
+    for cleared in ({}, {key: "2"}, {key: "1", "other": "1"}):
+        with pytest.raises(ProgressBehind):
+            take_back(before.version, revision, cleared)
+    assert clearings(world) == {(drafts[0], key): "1"}
+    take_back(before.version, revision, {key: "1"})
     after = world.store.snapshot(world.student, drafts[0])
     world.store.keep_answers(
         world.student, drafts[0], version=after.version, answers=[answer("0:r1")]

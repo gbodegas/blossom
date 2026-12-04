@@ -1085,11 +1085,6 @@ def clearing_of(subject: str, cleared: Mapping[str, str]) -> frozenset[str]:
     return frozenset() if count is None else frozenset({CLEARED_SHOWN + count})
 
 
-def days_among(among: Iterable[str]) -> list[str]:
-    """The answers themselves among what a due-date answer was chosen among, in order."""
-    return sorted(value for value in among if not value.startswith(CLEARED_SHOWN))
-
-
 def set_offered(question: DateQuestion, cleared: Mapping[str, str]) -> str:
     """The digest of the answers a due-date question offers as it is asked, with its clearings
     so far (``clearing_of``): the one an answer to it is kept with."""
