@@ -69706,7 +69706,7 @@ def test_a_school_card_and_its_split_note_are_each_confirmed_on_their_own_card(
     Each is asked on its own card, and "Confirm as read" on one, given first on either and kept
     with Keep these answers, then Save review for later, then shown by Review changes, leaves the
     other unanswered, with nothing given back as typed and nothing written by a Save. With both
-    given, the next Save adds the three assignments with their own words."""
+    given, the next Save adds the three assignments with their own words and gives nothing back."""
     for first, words_in in ((0, "title"), (-1, "instruction")):
         folder = tmp_path / str(first)
         folder.mkdir()
@@ -69737,6 +69737,7 @@ def test_a_school_card_and_its_split_note_are_each_confirmed_on_their_own_card(
             kept = [on_page for _, on_page, _ in practice_kept(browser)]
 
         assert says(done, imports.counted(3, 0, 0, 0)), import_review_cases.page_text(done)
+        assert not says(done, TYPED_SAID), import_review_cases.page_text(done)
         assert kept == [["Problems 1 to 10."], ["Problems 1 to 10."], [PRACTICE_WORDS]]
 
 
