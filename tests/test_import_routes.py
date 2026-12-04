@@ -69498,7 +69498,8 @@ def test_a_card_s_instruction_typed_over_leaves_its_ticked_note_s_words_and_day(
     ticked, the assignment keeps the note's words and school day beside the corrected instruction,
     on its page too; where it was saved before, the page links that day and the Save is one
     update. The identical screenshot read again has the note ticked and the card already saved,
-    and its Save changes no table. With the note unticked, typing selects nothing: neither its
+    and its Save changes no table; typed over the same way again, it links no day and its Save
+    changes none either. With the note unticked, typing selects nothing: neither its
     words nor its day are kept, and it starts unticked when read again."""
     kept = [words for words in (typed, LISTED_ESSAY if ticked else "") if words]
     with here(open_settings(tmp_path)) as browser:
@@ -69513,6 +69514,13 @@ def test_a_card_s_instruction_typed_over_leaves_its_ticked_note_s_words_and_day(
         again_id, again = read_again(browser, monkeypatch, essay_saying_its_note())
         before = record_tables(browser)
         resaved = pressed(browser, again_id, again, "save") if ticked else ""
+        twice_text = twice_done = ""
+        if ticked and target:
+            draft_id, twice = essay_corrected_and_reviewed(
+                browser, monkeypatch, typed, ticked=True, target=target
+            )
+            twice_text = import_review_cases.page_text(twice)
+            twice_done = saved_once(browser, draft_id, twice)
         after = record_tables(browser)
 
     text = import_review_cases.page_text(shown)
@@ -69530,39 +69538,110 @@ def test_a_card_s_instruction_typed_over_leaves_its_ticked_note_s_words_and_day(
         assert screenshot_page.SAID["already"] in again_text, again_text
         assert LINKING.findall(again_text) == [], again_text
         assert says(resaved, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(resaved)
+    if twice_done:
+        assert LINKING.findall(twice_text) == [], twice_text
+        assert screenshot_page.SAID["already"] in twice_text, twice_text
+        assert says(twice_done, imports.counted(0, 0, 1, 0)), twice_text
     assert after == before
 
 
-def test_the_same_instruction_typed_again_beside_its_ticked_note_saves_nothing_new(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The Essay card whose instruction is its note's words, corrected and saved on a saved
-    assignment with the note ticked. The same screenshot read again with the same correction
-    typed again links no day, its Save says one assignment is already up to date, and no table
-    of the homework record changes."""
-    with here(open_settings(tmp_path)) as browser:
-        target = book_essay(browser, NOTE_DUE, "Essay")
-        for _ in range(2):
-            before = record_tables(browser)
-            draft_id, shown = essay_corrected_and_reviewed(
-                browser, monkeypatch, BOOK_WORDS, ticked=True, target=target
-            )
-            done = saved_once(browser, draft_id, shown)
-        after = record_tables(browser)
+PRACTICE_WORDS: Final = "Practice set. Show your work."
+"""The teacher's note beside Math 8's "Practice set", which becomes a card of its own where the
+set's two days are answered as different assignments."""
 
-    text = import_review_cases.page_text(shown)
-    assert LINKING.findall(text) == [], text
-    assert screenshot_page.SAID["already"] in text, text
-    assert says(done, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(done)
-    assert after == before
+
+def practice_apart(
+    browser: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    began: str,
+    unsure: Collection[str],
+    *more: dict[str, object],
+    words_in: str = "instruction",
+) -> tuple[str, str, list[str]]:
+    """Math 8's "Practice set" with this instruction listed on the Monday and the Tuesday, its
+    teacher's note under both, and any more cards, answered "These are different assignments" and
+    each of its cards sent to new work of its own. The reader isn't sure of the instructions of
+    the cards named in ``unsure``: the "school" ones, the "note" ones, or both; the note's words
+    are read in its instruction or its title (``words_in``). The review's id, the page, and its
+    cards' names, the note's own last."""
+
+    def marked(card: dict[str, object], which: str) -> dict[str, object]:
+        faint = [{"field": "instruction", "reason": "faint"}] if which in unsure else []
+        return {**card, "uncertain": faint}
+
+    note = {
+        **note_card("Math 8", PRACTICE_WORDS, 400),
+        "title": None,
+        words_in: PRACTICE_WORDS,
+    }
+    cards = [marked(practice_card(began), "school"), marked(note, "note")]
+    shots = [
+        (
+            shot,
+            homework_answer(
+                headings=[{"text": day, "y": 150, "uncertain": None}], cards=[*cards, *beside]
+            ),
+        )
+        for shot, day, beside in (
+            (RED, "Monday 11/16/2026", more),
+            (BLUE, "Tuesday 11/17/2026", ()),
+        )
+    ]
+    draft_id, page = read_review(browser, monkeypatch, *shots)
+    page = answered(browser, draft_id, page)
+    [row] = fields_of(page, "answer:split:")
+    page = pressed(browser, draft_id, page, "keep", {row: THE_DAYS_ARE_APART})
+    key = row.removeprefix("answer:split:")
+    names = [n for n in fields_named(review_form(page), "answer:destination:") if key in n]
+    names.sort(key=lambda name: ("|note-" in name, name))
+    choose = {f"answer:destination:{c}": f'{{"new":{n}}}' for n, c in enumerate(names, 1)}
+    return draft_id, pressed(browser, draft_id, page, "keep", choose), names
+
+
+def practice_box(page: str, cards: Sequence[str]) -> str:
+    """The one Instructions box the page offers on the "Practice set" cards, by its posted name:
+    the school card's, the note's having none."""
+    key = cards[0].split("|")[0]
+    subjects = [json.loads(s) for s in fields_named(review_form(page), "correct:")]
+    [field] = [f for owner, f in subjects if owner == key and f.startswith("instruction")]
+    return f"correct:{json.dumps([key, field], separators=(',', ':'))}"
+
+
+def asked_to_confirm(page: str) -> dict[str, tuple[str, bool]]:
+    """Each "Confirm as read" the returned page offers, by its field: the card it is drawn on, as
+    that card's own "Correct what was read" names it, and whether it is checked."""
+    form = review_form(page)
+    found: dict[str, tuple[str, bool]] = {}
+    for subject in fields_named(form, "answer:confirm:"):
+        field = f"answer:confirm:{subject}"
+        drawn = form.split(f'name="{escape(field)}"')
+        assert len(drawn) == 2, field
+        card = re.search(r'name="press" value="correct:([^"]+)"', drawn[1])
+        assert card is not None
+        [(value, checked)] = options_of(page, field)
+        assert value == "as_read"
+        found[field] = (html.unescape(card[1]), checked)
+    return found
+
+
+def practice_kept(browser: TestClient) -> list[tuple[str, list[str], set[tuple[Any, ...]]]]:
+    """Each saved "Practice set", the dated ones first: its due date, the school's instructions on
+    its own page, and the words and school days the record keeps."""
+    return sorted(
+        (
+            str(row.due_date),
+            instructions_on_its_page(browser, str(row.assignment_id)),
+            noted_days(browser, str(row.assignment_id)),
+        )
+        for row in state_of(browser).project_state.all_assignments()
+        if row.course == "Math 8"
+    )
 
 
 @pytest.mark.parametrize(
     ("began", "typed", "unsure"),
     [
-        pytest.param(
-            "Practice set. Show your work.", BOOK_WORDS, False, id="the-note-s-words-corrected"
-        ),
+        pytest.param(PRACTICE_WORDS, BOOK_WORDS, False, id="the-note-s-words-corrected"),
         pytest.param("Problems 1 to 10.", "", True, id="other-words-cleared-beside-an-unsure-note"),
     ],
 )
@@ -69573,65 +69652,92 @@ def test_a_split_row_s_note_with_its_own_card_keeps_its_words_whatever_the_schoo
     typed: str,
     unsure: bool,
 ) -> None:
-    """Math 8's "Practice set" listed on the Monday and the Tuesday with its teacher's note under
-    both days, answered "These are different assignments", so the note is a card of its own.
-    What is typed in the school card's Instructions box changes or empties the words of the two
-    school cards alone: the note's own assignment keeps the note's words and its first school day,
-    on its page too, whether or not the school's card began with the same words. Where the reader
-    wasn't sure of the note's words, typing there doesn't answer for them: a Save writes nothing
-    until they are confirmed as read. The saved page gives nothing back as typed and not kept."""
-    words = "Practice set. Show your work."
-    marks = [{"field": "instruction", "reason": "faint"}] if unsure else []
-    note = note_card("Math 8", words, 400) | {
-        "title": None,
-        "instruction": words,
-        "uncertain": marks,
-    }
-    shots = [
-        (
-            shot,
-            homework_answer(
-                headings=[{"text": day, "y": 150, "uncertain": None}],
-                cards=[practice_card(began), note],
-            ),
-        )
-        for shot, day in ((RED, "Monday 11/16/2026"), (BLUE, "Tuesday 11/17/2026"))
-    ]
+    """Math 8's "Practice set" whose teacher's note is a card of its own beside its two days. What
+    is typed in the school card's Instructions box changes or empties the words of the two school
+    cards alone, and the saved page gives nothing back as typed and not kept. The note's own
+    assignment keeps the note's words and its first school day, on its page too, whether or not
+    the school's card began with the same words. Where the reader wasn't sure of the note's words,
+    the question is the note's, on its own card: neither a confirmation kept for the school's card
+    nor typing there answers it, and a Save writes nothing until "Confirm as read" is pressed on
+    the note's card. A Save with the group left unticked writes nothing of it."""
     with here(open_settings(tmp_path)) as browser:
-        draft_id, page = read_review(browser, monkeypatch, *shots)
-        page = answered(browser, draft_id, page)
-        [row] = fields_of(page, "answer:split:")
-        page = pressed(browser, draft_id, page, "keep", {row: THE_DAYS_ARE_APART})
-        cards = sorted(fields_named(review_form(page), "answer:destination:"))
-        choose = {f"answer:destination:{c}": f'{{"new":{n}}}' for n, c in enumerate(cards, 1)}
-        box = {f"correct:{box_subject(page, 'instruction:0')}": typed}
-        shown = typed_with(browser, draft_id, page, box, choose=choose)
+        marks = ["note"] if unsure else []
+        draft_id, page, cards = practice_apart(browser, monkeypatch, began, marks, lab_card())
         if unsure:
+            of_the_row = json.dumps([cards[0].split("|")[0], "instruction"], separators=(",", ":"))
+            keep(browser, draft_id, ("confirm", of_the_row, "as_read"))
+            page = loaded(browser, draft_id)
+            assert list(asked_to_confirm(page).values()) == [(cards[-1], False)]
+        [group] = [unit for unit in units_on(page) if cards[0] in unit]
+        box = {practice_box(page, cards): typed}
+        shown = typed_with(browser, draft_id, page, box)
+        alone = [unit for unit in units_on(shown) if unit != group]
+        sent = page_post(shown, "save", tick=alone)
+        assert says(followed(browser, send(browser, draft_id, sent)), "Saved: 1 new assignment.")
+        assert (science(browser), practice_kept(browser)) == (["Lab write-up"], [])
+        shown = typed_with(browser, draft_id, loaded(browser, draft_id), box)
+        if unsure:
+            [(confirm, on)] = asked_to_confirm(shown).items()
+            assert on == (cards[-1], False)
             save_writes_nothing(browser, draft_id, shown)
-            [subject] = fields_named(review_form(shown), "answer:confirm:")
-            confirmed = {f"answer:confirm:{subject}": "as_read"}
-            shown = pressed(browser, draft_id, shown, "review", confirmed)
+            shown = pressed(browser, draft_id, shown, "review", {confirm: "as_read"})
+        assert list(asked_to_confirm(shown).values()) == [(cards[-1], True)] * unsure
         done = saved_once(browser, draft_id, shown)
-        kept = sorted(
-            (
-                str(row.due_date),
-                noted_days(browser, str(row.assignment_id)),
-                instructions_on_its_page(browser, str(row.assignment_id)),
-            )
-            for row in state_of(browser).project_state.all_assignments()
-            if row.course == "Math 8"
-        )
+        kept = practice_kept(browser)
 
     school = [typed] if typed else []
     assert len(cards) == 3
     assert says(done, imports.counted(3, 0, 0, 0)), import_review_cases.page_text(done)
     assert not says(done, TYPED_SAID), import_review_cases.page_text(done)
-    assert [(due, on_page) for due, _, on_page in kept] == [
+    assert [(due, on_page) for due, on_page, _ in kept] == [
         ("2026-11-20", school),
         ("2026-11-20", school),
-        ("None", [words]),
+        ("None", [PRACTICE_WORDS]),
     ]
-    assert kept[-1][1] == {(words, WEEK_DAYS[1])}
+    assert kept[-1][2] == {(PRACTICE_WORDS, WEEK_DAYS[1])}
+
+
+def test_a_school_card_and_its_split_note_are_each_confirmed_on_their_own_card(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader unsure of the instructions on "Practice set" and of its note, a card of its own,
+    the note's words read in its title or its instruction. The school's card has one Instructions
+    box, its own.
+    Each is asked on its own card, and "Confirm as read" on one, given first on either and kept
+    with Keep these answers, then Save review for later, then shown by Review changes, leaves the
+    other unanswered, with nothing given back as typed and nothing written by a Save. With both
+    given, the next Save adds the three assignments with their own words."""
+    for first, words_in in ((0, "title"), (-1, "instruction")):
+        folder = tmp_path / str(first)
+        folder.mkdir()
+        with here(open_settings(folder)) as browser:
+            draft_id, page, cards = practice_apart(
+                browser,
+                monkeypatch,
+                "Problems 1 to 10.",
+                ["school", "note"],
+                words_in=words_in,
+            )
+            assert box_of(review_form(page), practice_box(page, cards)) is not None
+            asked = {card: field for field, (card, _) in asked_to_confirm(page).items()}
+            assert set(asked) == {cards[0], cards[-1]}
+            one = cards[first]
+            page = pressed(browser, draft_id, page, "keep", {asked[one]: "as_read"})
+            for press in ("later", "review"):
+                assert asked_to_confirm(page) == {
+                    field: (card, card == one) for card, field in asked.items()
+                }
+                assert asked_to_confirm(loaded(browser, draft_id)) == asked_to_confirm(page)
+                page = pressed(browser, draft_id, page, press)
+                assert "as you sent it" not in page, import_review_cases.page_text(page)
+            save_writes_nothing(browser, draft_id, page)
+            [other] = [field for card, field in asked.items() if card != one]
+            shown = pressed(browser, draft_id, page, "review", {other: "as_read"})
+            done = saved_once(browser, draft_id, shown)
+            kept = [on_page for _, on_page, _ in practice_kept(browser)]
+
+        assert says(done, imports.counted(3, 0, 0, 0)), import_review_cases.page_text(done)
+        assert kept == [["Problems 1 to 10."], ["Problems 1 to 10."], [PRACTICE_WORDS]]
 
 
 @pytest.mark.parametrize(

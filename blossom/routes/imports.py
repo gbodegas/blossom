@@ -107,6 +107,7 @@ from blossom.screenshot_review import (
     PIECE_DATES,
     UNJOINED,
     Corrections,
+    Piece,
     answer_names,
     assignment_of,
     beside_listed,
@@ -147,6 +148,7 @@ from blossom.screenshot_save import (
     student_line,
     unit_digests,
     where_it_failed,
+    words_kept_as_read,
 )
 from blossom.screenshots import homework_assembly
 from blossom.stores.drafts import StoreBusy, WriterBusy
@@ -5071,8 +5073,9 @@ def kept_for_later(
     neither needs the review state. A class, title or instructions box with no correction counts
     under its reading's text, line endings made line feeds, only where the review state is in
     hand, was read at the version the write was checked against (``readings_checked``), and every
-    open piece of its row with a reading gives that same text. A date box with no correction
-    counts as the page draws it."""
+    open piece of its row with a reading gives that same text, an instructions box apart from a
+    teacher's note, whose words no box holds (``words_kept_as_read``). A date box with no
+    correction counts as the page draws it."""
     drawn: dict[tuple[str, str], str] = {}
     if review is not None:
         drawn = {
@@ -5081,7 +5084,7 @@ def kept_for_later(
             if not words_box(subject[1])
         }
     if review is not None and readings_checked:
-        rows: dict[str, list[dict[str, str]]] = {}
+        rows: dict[str, list[tuple[Piece, dict[str, str]]]] = {}
         for piece in review.open:
             read = piece.as_read
             if read is None:
@@ -5089,10 +5092,14 @@ def kept_for_later(
             texts = {"course": read.course, "title": read.title}
             for index, text in enumerate(read.texts):
                 texts[f"instruction:{index}"] = correction_text("instruction:0", text)
-            rows.setdefault(piece.key, []).append(texts)
+            rows.setdefault(piece.key, []).append((piece, texts))
         for key, pieces in rows.items():
-            for field, text in pieces[0].items():
-                if all(other.get(field) == text for other in pieces):
+            for field, text in pieces[0][1].items():
+                if all(
+                    texts.get(field) == text
+                    or (field.startswith("instruction:") and words_kept_as_read(piece))
+                    for piece, texts in pieces
+                ):
                     drawn[(key, field)] = text
     for key, fields in corrections.items():
         for field, saved in fields.items():

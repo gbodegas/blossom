@@ -66,6 +66,7 @@ from blossom.screenshot_review import (
 )
 from blossom.screenshot_save import (
     ReviewState,
+    box_texts,
     canonical,
     confirm_fields,
     confirm_of,
@@ -76,6 +77,7 @@ from blossom.screenshot_save import (
     own_wordless,
     piece_digest,
     read_digest,
+    words_kept_as_read,
 )
 from blossom.stores.import_drafts import AnswerToKeep
 
@@ -1488,12 +1490,12 @@ def shape_four(state: ReviewState, corrections: Corrections) -> dict[str, dict[s
         if (piece.key, "course") not in boxes:
             boxes[(piece.key, "course")] = piece.course
             boxes[(piece.key, "title")] = piece.title
-            for index, text in enumerate(read.texts):
+            for index, text in enumerate(box_texts(piece)):
                 boxes[(piece.key, f"instruction:{index}")] = text if words is None else words
         own = own_wordless(piece)
         for card in own:
             boxes[(piece.key, wordless_field(card))] = "" if words is None else words
-        bare = [c for c in read.bare if c in piece.cards]
+        bare = [c for c in read.bare if c in piece.cards and not words_kept_as_read(piece)]
         worded = any(c not in read.wordless and c not in read.bare for c in piece.cards)
         if words is not None and not worded and not own and bare:
             added.setdefault(piece.key, {})[wordless_field(bare[0])] = canonical(words)

@@ -585,6 +585,12 @@ def words_kept_as_read(piece: Piece) -> bool:
     return piece.reading is not None and piece.reading.teacher_note is not None
 
 
+def box_texts(piece: Piece) -> tuple[str, ...]:
+    """The instruction texts of the piece's row that an Instructions box each corrects, as read,
+    in the boxes' order: none for a piece whose words have no box (``words_kept_as_read``)."""
+    return () if piece.as_read is None or words_kept_as_read(piece) else piece.as_read.texts
+
+
 def fold_answers(piece: Piece, field: str, corrections: Corrections) -> bool:
     """Whether a correction Blossom can use answers an unsure field: the row's box for its
     class, title or instructions, and the piece's own box for its due date (``footer``) or
@@ -643,17 +649,22 @@ def own_unsure_texts(piece: Piece) -> tuple[int, ...]:
 
 def own_carried(piece: Piece) -> tuple[CardPlace, ...]:
     """The piece's own cards read with no words, the reader sure of them, whose own field
-    holds words converted from saved progress of shape 3: each offers its box, holding them."""
+    holds words converted from saved progress of shape 3: each offers its box, holding them. A
+    teacher's note's card offers none (``words_kept_as_read``)."""
     read = piece.as_read
-    return () if read is None else tuple(c for c in read.carried if c in piece.cards)
+    if read is None or words_kept_as_read(piece):
+        return ()
+    return tuple(c for c in read.carried if c in piece.cards)
 
 
 def own_wordless(piece: Piece) -> tuple[CardPlace, ...]:
     """The piece's own cards read with no instruction words whose instructions the reader
     wasn't sure of: each offers one empty Instructions box, among its row's boxes, whose words
-    go to this piece."""
+    go to this piece. A teacher's note's card offers none (``words_kept_as_read``)."""
     read = piece.as_read
-    return () if read is None else tuple(c for c in read.wordless if c in piece.cards)
+    if read is None or words_kept_as_read(piece):
+        return ()
+    return tuple(c for c in read.wordless if c in piece.cards)
 
 
 def fold_reads(state: "ReviewState") -> dict[tuple[str, str], str | None]:
@@ -670,7 +681,7 @@ def fold_reads(state: "ReviewState") -> dict[tuple[str, str], str | None]:
             continue
         out[(piece.key, "course")] = canonical(read.course)
         out[(piece.key, "title")] = canonical(read.title)
-        for index, text in enumerate(read.texts):
+        for index, text in enumerate(box_texts(piece)):
             out[(piece.key, f"instruction:{index}")] = canonical(text)
         for card in (*own_wordless(piece), *own_carried(piece)):
             out[(piece.key, wordless_field(card))] = ""
@@ -692,21 +703,28 @@ def unreadable_dates(piece: Piece, corrections: Corrections) -> tuple[str, ...]:
 
 
 def confirm_subject(key: str, field: str) -> str:
-    """A confirmation's subject: the row key and the field, or for a date, the piece name and
-    the field (``confirm_of``)."""
+    """A confirmation's subject: the row key and the field, or for a date or a teacher's note's
+    words, the piece name and the field (``asked_apart``, ``confirm_of``)."""
     return json.dumps([key, field], separators=(",", ":"))
 
 
 PIECE_FIELDS: Final = frozenset({"footer", "heading"})
 """The unsure fields each piece confirms or corrects on its own: its due date and its assigned
-date, which its own date boxes set. Every other field is its row's."""
+date, which its own date boxes set. Every other field is its row's, apart from the words of a
+piece read from a teacher's note (``asked_apart``)."""
+
+
+def asked_apart(piece: Piece, field: str) -> bool:
+    """Whether an unsure field is the piece's own to confirm, on its own card: a date
+    (``PIECE_FIELDS``), or the words of a piece read from a teacher's note."""
+    return field in PIECE_FIELDS or (field == "instruction" and words_kept_as_read(piece))
 
 
 def confirm_owner(piece: Piece, field: str) -> str:
-    """Whose confirmation answers a piece's unsure field: the piece's own for a date, its row's
-    for any other field. A piece of a row that isn't split is named by its row key, so both
-    are the same there."""
-    return piece.name if field in PIECE_FIELDS else piece.key
+    """Whose confirmation answers a piece's unsure field: the piece's own for a date and for the
+    words of a teacher's note (``words_kept_as_read``), its row's for any other field. A piece of
+    a row that isn't split is named by its row key, so both are the same there."""
+    return piece.name if asked_apart(piece, field) else piece.key
 
 
 def confirm_of(piece: Piece, field: str) -> str:
@@ -1760,10 +1778,10 @@ def texts_left_as_read(
 ) -> list[tuple[str, str, str]]:
     """Each class, title and instruction text a row kept as read, with no correction posted for
     its box, where this save has a destination for every piece of the row (``targets``), every
-    piece has that reading, the text isn't empty and every one of those assignments holds exactly
-    that text in that field (``held``): by its row key, field and the text as read. Being left as
-    read claims nothing by itself, and a row with a piece that has no destination in this save
-    claims nothing."""
+    piece the box is for has that reading (``box_texts``), the text isn't empty and every one of
+    those assignments holds exactly that text in that field (``held``): by its row key, field and
+    the text as read. Being left as read claims nothing by itself, and a row with a piece that has
+    no destination in this save claims nothing."""
     rows: dict[str, list[Piece]] = {}
     for piece in state.pieces:
         rows.setdefault(piece.key, []).append(piece)
@@ -1773,10 +1791,10 @@ def texts_left_as_read(
             {
                 "course": read.course,
                 "title": read.title,
-                **{f"instruction:{index}": text for index, text in enumerate(read.texts)},
+                **{f"instruction:{index}": text for index, text in enumerate(box_texts(piece))},
             }
-            for read in (piece.as_read for piece in pieces)
-            if read is not None
+            for piece in pieces
+            if (read := piece.as_read) is not None
         ]
         if len(boxes) != len(pieces) or any(piece.name not in targets for piece in pieces):
             continue
@@ -1784,8 +1802,10 @@ def texts_left_as_read(
             if not text or field in corrections.get(key, {}):
                 continue
             kind = field.partition(":")[0]
-            if all(read.get(field) == text for read in boxes) and all(
-                text in held.get(targets[piece.name], {}).get(kind, ()) for piece in pieces
+            if all(
+                read.get(field) == text and text in held.get(targets[piece.name], {}).get(kind, ())
+                for piece, read in zip(pieces, boxes, strict=True)
+                if kind != "instruction" or not words_kept_as_read(piece)
             ):
                 found.append((key, field, text))
     return found

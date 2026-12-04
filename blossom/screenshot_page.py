@@ -72,8 +72,8 @@ from blossom.screenshot_review import (
     wordless_field,
 )
 from blossom.screenshot_save import (
-    PIECE_FIELDS,
     ReviewState,
+    asked_apart,
     asked_as,
     confirm_fields,
     confirm_of,
@@ -2534,12 +2534,13 @@ def rows_shown(
     asking: dict[tuple[str, str, str], list[Piece]] = {}
     for piece in open_pieces:
         for field in sorted(confirm_fields(piece)):
-            # A date's question is its own piece's, on its card; any other field's is its
+            # A date's question is its own piece's, on its card, and so is one about the words of
+            # a teacher's note with a card of its own (``asked_apart``); any other field's is its
             # row's, on the row's first open card. One a selected joined note brought has a
             # subject of its own (``confirm_of``) and is asked on the card the note joins.
             whose = confirm_owner(piece, field)
             asked = (whose, field, confirm_of(piece, field))
-            apart = field in PIECE_FIELDS or bool(noting(piece, field))
+            apart = asked_apart(piece, field) or bool(noting(piece, field))
             confirm_on.setdefault(asked, piece.name if apart else first_of_row[piece.key])
             asking.setdefault(asked, []).append(piece)
     previews = {e.dest: e for e in state.preview}
@@ -2579,7 +2580,6 @@ def rows_shown(
         for (whose, field, subject), host in confirm_on.items():
             if host != piece.name:
                 continue
-            fold = folds[host] if field in PIECE_FIELDS else folds[first_of_row[whose]]
             # A row's question stands for every open piece unsure of that field under the
             # same subject, and a date's for its own piece, as "Still to answer" and the save
             # read them.
@@ -2591,7 +2591,7 @@ def rows_shown(
             kept = bool(notes) and alone in values and (whose, field, alone[1]) not in confirm_on
             checks.append(
                 dataclasses.replace(
-                    confirm_question(askers[0], field, values, fold),
+                    confirm_question(askers[0], field, values, folds[host]),
                     about=about
                     + "".join(
                         SAID["note_place"].format(place=card_text(places, card))
