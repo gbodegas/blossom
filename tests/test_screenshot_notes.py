@@ -11,10 +11,12 @@ import dataclasses
 import itertools
 import json
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
-from blossom import screenshot_page, screenshot_save
+from blossom import screenshot_page, screenshot_posts, screenshot_save
 from blossom import screenshot_review as review
 from blossom.intake import TEACHER_NOTE, Reading
 from blossom.reconciliation import SourceChannel
@@ -719,6 +721,51 @@ def test_a_typed_instruction_and_a_ticked_note_are_one_text_only_where_they_are_
         PRACTICE_NOTE,
     ]
     assert typed(None, PRACTICE_NOTE, second) == [second, PRACTICE_NOTE]
+
+
+def test_older_saved_progress_never_reaches_a_split_row_s_note_and_gives_it_no_box() -> None:
+    """Saved progress that holds one instruction for the whole row: on a row answered "These are
+    different assignments" it is the two school cards' words, and the note that is a card of its
+    own keeps the note's. Brought to the form that holds each box, it is the school's two boxes and
+    none for the note, and words kept for the note's card itself change nothing and offer no box."""
+    images = stored(
+        "older",
+        shot(practice("Problems 1 to 10."), note("Math 8", title=PRACTICE_NOTE, y_top=300)),
+        shot(
+            practice("Problems 11 to 20."),
+            note("Math 8", title=PRACTICE_NOTE, y_top=300),
+            day=TUESDAY,
+        ),
+    )
+    [row] = homework_assembly(images, now=NOW).rows
+    older: dict[str, str | None] = {"instruction": "Odd problems only."}
+
+    def pieces(fields: dict[str, str | None]) -> tuple[list[Piece], Piece]:
+        fixes = {row.key: fields}
+        found, _, _ = review.pieces_from(images, {row.key: "split"}, frozenset(), NOW, fixes)
+        [own] = [each for each in found if "|note-" in each.name]
+        return [each for each in found if each is not own], own
+
+    school, own = pieces(older)
+    state = cast("screenshot_save.ReviewState", SimpleNamespace(open=[*school, own]))
+    held = screenshot_posts.shape_four(state, {row.key: older})
+    field = review.wordless_field(own.cards[0])
+    beside, told = pieces({field: "Words for the note's card."})
+
+    assert [each.words for each in school] == [frozenset({"Odd problems only."})] * 2
+    assert own.words == frozenset({PRACTICE_NOTE})
+    assert held == {
+        row.key: {
+            "instruction:0": "Odd problems only.",
+            "instruction:1": "Odd problems only.",
+        }
+    }
+    assert told.words == frozenset({PRACTICE_NOTE})
+    assert [each.words for each in beside] == [
+        frozenset({"Problems 1 to 10."}),
+        frozenset({"Problems 11 to 20."}),
+    ]
+    assert screenshot_save.own_carried(told) == ()
 
 
 # ------------------------------------------------------------------ the text path's words

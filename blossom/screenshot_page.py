@@ -72,6 +72,7 @@ from blossom.screenshot_review import (
     wordless_field,
 )
 from blossom.screenshot_save import (
+    PIECE_FIELDS,
     ReviewState,
     asked_apart,
     asked_as,
@@ -86,6 +87,7 @@ from blossom.screenshot_save import (
     own_carried,
     own_wordless,
     read_digest,
+    split_note,
     unit_digests,
     unreadable_dates,
 )
@@ -382,12 +384,12 @@ def piece_text(places: Mapping[str, int], piece: Piece) -> str:
 
 def cards_named(state: ReviewState, places: Mapping[str, int]) -> dict[str, str]:
     """Each key a post names a box by, with the card the form draws that box for: a piece's dates
-    by the piece, a row's text by its first card on the page, a row set aside by its title and
-    places."""
+    by the piece, a row's text by its first card on the page, its school cards before a note of
+    its own, and a row set aside by its title and places."""
 
-    def drawn_first(piece: Piece) -> tuple[bool, int, int, str]:
+    def drawn_first(piece: Piece) -> tuple[bool, bool, int, int, str]:
         cards = [(places.get(c.sha256, 0), c.place) for c in piece.cards] or [(0, 0)]
-        return (piece.name in state.saved, *min(cards), piece.name)
+        return (piece.name in state.saved, split_note(piece), *min(cards), piece.name)
 
     out = {
         row.key: f"{row.reading.title} ("
@@ -664,12 +666,16 @@ def confirm_question(
     what was read" that corrects it (``fold``, its fold's summary's id), except for the due or
     assigned label, which is confirmed only. A field a selected joined note of the piece
     marks (``noting``) is asked of the teacher's note, after the card's own sentence where a
-    card of the piece marks it too, and points to no box, since no correction answers it."""
+    card of the piece marks it too, and so is any field but a date of a split row's note
+    (``split_note``): each points to no box, since no correction answers it."""
     subject = confirm_of(piece, field)
     legend = SAID["unsure"].format(named=FIELD_NAMES[field])
+    in_note = SAID["unsure_note"].format(named=FIELD_NAMES[field])
     noted = bool(noting(piece, field))
-    if noted:
-        in_note = SAID["unsure_note"].format(named=FIELD_NAMES[field])
+    of_split = split_note(piece) and field not in PIECE_FIELDS
+    if of_split:
+        legend = in_note
+    elif noted:
         beside = field in asked_as(piece, piece.own_uncertain)
         legend = f"{legend} {in_note}" if beside else in_note
     options = (("as_read", SAID["confirm"], values.get(("confirm", subject)) == "as_read"),)
@@ -677,7 +683,7 @@ def confirm_question(
         answer_field("confirm", subject),
         legend,
         options,
-        fold="" if noted or field == "badge" else fold,
+        fold="" if noted or of_split or field == "badge" else fold,
     )
 
 
@@ -914,10 +920,10 @@ def fold_boxes(
     """The boxes of a card's "Correct what was read", each holding its field's whole current
     value: the row's class, title, one box per instruction text and one empty box per open card
     read with no words the reader wasn't sure of (``wordless``, by field and label, the label
-    naming its screenshot and card) when ``row_boxes`` (on the row's first open card), then
-    the piece's due and assigned dates. A piece read from a teacher's note has no Instructions
-    box: its words are the school's wording, shown as read, which a later reading of the same
-    note is recognized by."""
+    naming its screenshot and card) when ``row_boxes`` (on the row's first open card, a school
+    card where one is open), then the piece's due and assigned dates. A piece read from a
+    teacher's note has no Instructions box: its words are the school's wording, shown as read,
+    which a later reading of the same note is recognized by."""
     read = piece.as_read
     if read is None:
         return ()
@@ -2527,17 +2533,19 @@ def rows_shown(
     finds = {piece.name: f"find-{number}" for number, piece in enumerate(open_pieces, 1)}
     choices_at = {piece.name: f"card-{number}" for number, piece in enumerate(open_pieces, 1)}
     folds = {piece.name: f"fix-{number}" for number, piece in enumerate(open_pieces, 1)}
+    # A row's boxes, its questions and its type are on its first open school card; a split row's
+    # note has them only where no school card is open.
     first_of_row: dict[str, str] = {}
-    for piece in open_pieces:
+    for piece in sorted(open_pieces, key=split_note):
         first_of_row.setdefault(piece.key, piece.name)
     confirm_on: dict[tuple[str, str, str], str] = {}
     asking: dict[tuple[str, str, str], list[Piece]] = {}
     for piece in open_pieces:
         for field in sorted(confirm_fields(piece)):
-            # A date's question is its own piece's, on its card, and so is one about the words of
-            # a teacher's note with a card of its own (``asked_apart``); any other field's is its
-            # row's, on the row's first open card. One a selected joined note brought has a
-            # subject of its own (``confirm_of``) and is asked on the card the note joins.
+            # A date's question is its own piece's, on its card, and so is any question of a split
+            # row's note (``asked_apart``); any other field's is its row's, on the row's first open
+            # school card. One a selected joined note brought has a subject of its own
+            # (``confirm_of``) and is asked on the card the note joins.
             whose = confirm_owner(piece, field)
             asked = (whose, field, confirm_of(piece, field))
             apart = asked_apart(piece, field) or bool(noting(piece, field))

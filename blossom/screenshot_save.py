@@ -585,6 +585,13 @@ def words_kept_as_read(piece: Piece) -> bool:
     return piece.reading is not None and piece.reading.teacher_note is not None
 
 
+def split_note(piece: Piece) -> bool:
+    """Whether a piece is the teacher's note of a row answered "These are different assignments",
+    a card of its own beside the row's school cards. The row's boxes are theirs, so nothing typed
+    in one answers what the reader was unsure of in the note."""
+    return words_kept_as_read(piece) and piece.name != piece.key
+
+
 def box_texts(piece: Piece) -> tuple[str, ...]:
     """The instruction texts of the piece's row that an Instructions box each corrects, as read,
     in the boxes' order: none for a piece whose words have no box (``words_kept_as_read``)."""
@@ -603,8 +610,11 @@ def fold_answers(piece: Piece, field: str, corrections: Corrections) -> bool:
     for a text the row has, or for one of the row's cards read with no words. In saved
     progress of shape 3, the field's own correction answers it. A field one of the piece's
     selected joined notes marks (``noting``) is answered by no correction, and neither are the
-    instructions of a piece with no Instructions box (``words_kept_as_read``)."""
+    instructions of a piece with no Instructions box (``words_kept_as_read``), nor any field but
+    its own dates of a split row's note (``split_note``)."""
     if noting(piece, field) or (field == "instruction" and words_kept_as_read(piece)):
+        return False
+    if split_note(piece) and field not in PIECE_FIELDS:
         return False
     row = corrections.get(piece.key, {})
     dates = corrections.get(dates_key(piece.name), {})
@@ -703,27 +713,27 @@ def unreadable_dates(piece: Piece, corrections: Corrections) -> tuple[str, ...]:
 
 
 def confirm_subject(key: str, field: str) -> str:
-    """A confirmation's subject: the row key and the field, or for a date or a teacher's note's
-    words, the piece name and the field (``asked_apart``, ``confirm_of``)."""
+    """A confirmation's subject: the row key and the field, or for a date or any field of a split
+    row's note, the piece name and the field (``asked_apart``, ``confirm_of``)."""
     return json.dumps([key, field], separators=(",", ":"))
 
 
 PIECE_FIELDS: Final = frozenset({"footer", "heading"})
 """The unsure fields each piece confirms or corrects on its own: its due date and its assigned
-date, which its own date boxes set. Every other field is its row's, apart from the words of a
-piece read from a teacher's note (``asked_apart``)."""
+date, which its own date boxes set. Every other field is its row's, apart from those of a split
+row's note (``asked_apart``)."""
 
 
 def asked_apart(piece: Piece, field: str) -> bool:
     """Whether an unsure field is the piece's own to confirm, on its own card: a date
-    (``PIECE_FIELDS``), or the words of a piece read from a teacher's note."""
-    return field in PIECE_FIELDS or (field == "instruction" and words_kept_as_read(piece))
+    (``PIECE_FIELDS``), or any field of a split row's note (``split_note``)."""
+    return field in PIECE_FIELDS or split_note(piece)
 
 
 def confirm_owner(piece: Piece, field: str) -> str:
-    """Whose confirmation answers a piece's unsure field: the piece's own for a date and for the
-    words of a teacher's note (``words_kept_as_read``), its row's for any other field. A piece of
-    a row that isn't split is named by its row key, so both are the same there."""
+    """Whose confirmation answers a piece's unsure field: the piece's own for a date and for any
+    field of a split row's note (``asked_apart``), its row's for any other. A piece of a row that
+    isn't split is named by its row key, so both are the same there."""
     return piece.name if asked_apart(piece, field) else piece.key
 
 
