@@ -56,6 +56,7 @@ from blossom.screenshot_review import (
     Piece,
     PreviewEntry,
     SavedRow,
+    SavedRows,
     Validation,
     answer_names,
     assignment_of,
@@ -365,9 +366,12 @@ def saved_rows(record: ProjectStateStore, *, claims: bool = False) -> dict[str, 
 
 def rows_and_due_origins(
     record: ProjectStateStore, *, claims: bool = False, strict: bool = True
-) -> tuple[dict[str, SavedRow], dict[str, SourceChannel]]:
+) -> tuple[SavedRows, dict[str, SourceChannel]]:
     """The saved rows ``saved_rows`` gives and, from the same read of the record, the channel
-    each one's due date came from, where the record keeps one. With ``strict``, a claim that
+    each one's due date came from, where the record keeps one. Each call reads the record and
+    gives rows of its own (``SavedRows``), with no card's list kept from a read before it: a
+    page's load, a press and the read inside a Save's own transaction each compare the cards
+    with the rows they read. With ``strict``, a claim that
     can't be read refuses the read (``UnreadableClaim``), as a joined note's comparison needs;
     without it, such a claim is read around and logged, and its row is compared by the claims
     that can be read."""
@@ -414,7 +418,7 @@ def rows_and_due_origins(
                 for text, day, course in found.read_in.get(item.assignment_id, ())
             ),
         )
-    return out, origins
+    return SavedRows(out), origins
 
 
 def earlier_picks(record: ProjectStateStore, pieces: Sequence[Piece]) -> list[EarlierPick]:

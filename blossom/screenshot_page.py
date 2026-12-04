@@ -58,6 +58,7 @@ from blossom.screenshot_review import (
     holds_note,
     joined_subject,
     kind_question,
+    listed_among,
     offers,
     reference,
     settles_due,
@@ -3716,11 +3717,11 @@ def destination_question(piece: Piece, rows: Mapping[str, SavedRow], listed_save
     (``holds_note``), or none does and one holds them for the class it was read under
     (``holding_for_note``), that is this occurrence, not an earlier one, and the question stays
     "where it goes"; where two or more do, the family is asked which homework it is."""
-    found = rows.values()
+    found = listed_among(piece, rows)
     holding = sum(holds_note(piece, row) for row in found) or len(holding_for_note(piece, rows))
     if holding > 1:
         return "which_homework"
-    if holding or not earlier_occurrences(piece, found):
+    if holding or not earlier_occurrences(piece, rows):
         return "destination"
     return "same_homework" if listed_saved == 1 else "which_homework"
 

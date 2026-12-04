@@ -515,20 +515,21 @@ def lists_row(piece: Piece, row: SavedRow) -> bool:
     )
 
 
-def earlier_occurrences(piece: Piece, rows: Iterable[SavedRow]) -> list[SavedRow]:
+def earlier_occurrences(piece: Piece, rows: Mapping[str, SavedRow]) -> list[SavedRow]:
     """The saved assignments the piece lists as an earlier occurrence of its teacher's note
     (``earlier_occurrence``), as it stands or as it was read, in the list's order."""
     read = piece_as_read(piece)
     return [
         row
-        for row in listed(piece, rows)
+        for row in listed_among(piece, rows)
         if earlier_occurrence(piece, row) or (read is not None and earlier_occurrence(read, row))
     ]
 
 
 def listed(piece: Piece, rows: Iterable[SavedRow]) -> list[SavedRow]:
     """The saved assignments the piece lists as it stands or as it was read (``lists_row``), in a
-    fixed order: typing on a card never takes away a row listed for the card as read."""
+    fixed order: typing on a card never takes away a row listed for the card as read. Each call
+    compares the piece with every row given; a reader of one read's rows asks ``listed_among``."""
     read = piece_as_read(piece)
     found = [r for r in rows if lists_row(piece, r) or (read is not None and lists_row(read, r))]
     return sorted(
@@ -541,6 +542,37 @@ def listed(piece: Piece, rows: Iterable[SavedRow]) -> list[SavedRow]:
             r.assignment_id,
         ),
     )
+
+
+class SavedRows(dict[str, SavedRow]):
+    """The saved assignments one read of the record gives, by id, with each piece's list among
+    them (``listed``) kept once it is worked out. Another read of the record gives another of
+    these with no list kept, so a request never reads a list worked out before a change it could
+    see. A list is kept under the piece object itself, which is held beside it: no other piece
+    can have that identity while these rows live, a piece's fields never change, and a card with
+    words typed in a press is another piece of the same name with a list of its own. Rows are
+    never added, replaced or removed after the read that made them."""
+
+    def __init__(self, rows: Mapping[str, SavedRow]) -> None:
+        super().__init__(rows)
+        self._lists: dict[int, tuple[Piece, tuple[SavedRow, ...]]] = {}
+
+    def listed_for(self, piece: Piece) -> tuple[SavedRow, ...]:
+        """What ``listed`` gives the piece of every row here, compared once."""
+        kept = self._lists.get(id(piece))
+        if kept is None or kept[0] is not piece:
+            kept = (piece, tuple(listed(piece, self.values())))
+            self._lists[id(piece)] = kept
+        return kept[1]
+
+
+def listed_among(piece: Piece, rows: Mapping[str, SavedRow]) -> tuple[SavedRow, ...]:
+    """What ``listed`` gives the piece of every saved assignment in ``rows``: worked out once
+    for each piece where they are one read's rows (``SavedRows``), and afresh for any other
+    mapping."""
+    if isinstance(rows, SavedRows):
+        return rows.listed_for(piece)
+    return tuple(listed(piece, rows.values()))
 
 
 def linked_by_name(
@@ -600,7 +632,7 @@ def holding_for_note(piece: Piece, rows: Mapping[str, SavedRow]) -> list[str]:
     noted = own_note(piece)
     return sorted(
         row.assignment_id
-        for row in listed(piece, rows.values())
+        for row in listed_among(piece, rows)
         if any(row.records(each) for each in noted)
     )
 
@@ -680,8 +712,8 @@ def entries(
     picks: Iterable[EarlierPick],
     mapping: Mapping[str, Destination],
 ) -> list[ListEntry]:
-    """The destination list: listed rows, linked rows, rows found for another piece of the
-    group, "Find under another name", and the new slots, each value made by
+    """The destination list: listed rows (``listed_among``), linked rows, rows found for another
+    piece of the group, "Find under another name", and the new slots, each value made by
     ``beside_listed``."""
     picks = list(picks)
 
@@ -689,7 +721,7 @@ def entries(
         return value_json(beside_listed(piece, value, rows, picks))
 
     out: list[ListEntry] = []
-    listed_rows = listed(piece, rows.values())
+    listed_rows = listed_among(piece, rows)
     out += [
         ListEntry("listed", offered({"existing": r.assignment_id}), r.assignment_id)
         for r in listed_rows
@@ -732,7 +764,7 @@ def offerable(
     if target not in rows:
         return False
     if kind == "existing":
-        return any(r.assignment_id == target for r in listed(piece, [rows[target]]))
+        return any(r.assignment_id == target for r in listed_among(piece, rows))
     if kind == "linked":
         return any(r.assignment_id == target for r in linked(piece, picks, rows))
     return True
@@ -780,7 +812,7 @@ def in_list(
     piece: Piece, rows: Mapping[str, SavedRow], picks: Iterable[EarlierPick]
 ) -> list[SavedRow]:
     """The saved assignments the piece's list shows: listed rows and linked rows."""
-    out = {r.assignment_id: r for r in listed(piece, rows.values())}
+    out = {r.assignment_id: r for r in listed_among(piece, rows)}
     for row in linked(piece, picks, rows):
         out.setdefault(row.assignment_id, row)
     return [out[key] for key in sorted(out)]
@@ -837,12 +869,16 @@ def defaults(
         if piece.name in stored:
             continue
         if note_of(piece) is not None:
-            noted = sorted(r.assignment_id for r in rows.values() if holds_note(piece, r))
+            noted = sorted(
+                r.assignment_id for r in listed_among(piece, rows) if holds_note(piece, r)
+            )
             if len(noted) == 1 and writes_nothing(piece, noted[0]):
                 candidates[piece.name] = noted[0]
             continue
         options = [
-            r for r in rows.values() if same_name_in_window(piece, r) or holds_note(piece, r)
+            r
+            for r in listed_among(piece, rows)
+            if same_name_in_window(piece, r) or holds_note(piece, r)
         ] + linked_by_name(piece, picks, rows)
         exact = sorted(
             {
@@ -874,7 +910,7 @@ def defaults(
         if piece.name in stored or piece.name in out:
             continue
         if (
-            not listed(piece, rows.values())
+            not listed_among(piece, rows)
             and not linked(piece, picks, rows)
             and not unsure(piece, rows.values())
         ):

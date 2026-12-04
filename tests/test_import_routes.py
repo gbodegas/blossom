@@ -70121,3 +70121,117 @@ def test_a_new_week_s_note_with_its_date_cleared_leaves_the_saved_due_date(
     assert actions_of(shown) == ["save"], import_review_cases.page_text(shown)
     assert preview_cards(shown) == [("English 8", "Essay", proposed)]
     assert essay_page_shows(homework, left), homework
+
+
+# ------------------------------------------------------------------ the review page's work
+
+
+Compared = Callable[[screenshot_review.Piece, screenshot_review.SavedRow], bool]
+"""A comparison of one card with one saved assignment."""
+
+
+def test_one_read_of_the_record_compares_each_card_with_each_saved_assignment_once(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A teacher's note and a Science card beside ten saved assignments neither lists: one load
+    asks once, for each card and saved assignment, whether the card lists it, and never twice
+    whether it has the card's name or holds its note. The Science card with another class and
+    title typed lists by what it says, and the card as read still lists nothing; a read after an
+    assignment of the card's name is saved lists that assignment."""
+    seen: dict[str, list[tuple[str, str]]] = {}
+
+    def counting(name: str, real: Compared) -> Compared:
+        def counted(piece: screenshot_review.Piece, row: screenshot_review.SavedRow) -> bool:
+            seen.setdefault(name, []).append((piece.name, row.assignment_id))
+            return real(piece, row)
+
+        return counted
+
+    def listed_for(state: ReviewState, piece: screenshot_review.Piece) -> list[str | None]:
+        found = screenshot_review.entries(piece, [piece], state.rows, state.picks, {})
+        return [entry.stands_for for entry in found if entry.kind == "listed"]
+
+    with here(open_settings(tmp_path)) as browser:
+        record = state_of(browser).project_state
+        olds = [
+            GRAMMAR_PRACTICE.model_copy(
+                update={"assignment_id": f"assignment-old-{i:04d}aaaa", "title": f"Old {i}"}
+            )
+            for i in range(10)
+        ]
+        record.upsert_assignments(olds)
+        heading = {"text": LATER_WEEK[0], "y": 10, "uncertain": None}
+        cards = [note_card("English 8", "Essay. Bring a pencil.", 30), lab_card()]
+        answer = homework_answer(headings=[heading], cards=cards)
+        draft_id, _ = read_again(browser, monkeypatch, answer)
+        pairs = 2 * len(record.all_assignments())
+        for name in ("lists_row", "holds_note", "same_name_in_window"):
+            real = getattr(screenshot_review, name)
+            for module in (screenshot_review, screenshot_page):
+                if hasattr(module, name):
+                    monkeypatch.setattr(module, name, counting(name, real))
+        loaded(browser, draft_id)
+        compared = {name: list(found) for name, found in seen.items()}
+        monkeypatch.undo()
+        state = review_on_record(browser, draft_id)
+        [card] = [piece for piece in state.pieces if piece.course == "Science 8"]
+        as_read = listed_for(state, card)
+        old = state.rows[olds[3].assignment_id]
+        typed = dataclasses.replace(card, course=old.course, title=old.title, due=old.due)
+        as_typed = listed_for(state, typed)
+        as_read_again = listed_for(state, card)
+        named = olds[0].model_copy(
+            update={
+                "assignment_id": "assignment-named-bbbb0000",
+                "course": card.course,
+                "title": card.title,
+                "due_date": card.due,
+            }
+        )
+        record.upsert_assignments([named])
+        later = review_on_record(browser, draft_id)
+        [again] = [piece for piece in later.pieces if piece.course == "Science 8"]
+        read_later = listed_for(later, again)
+
+    assert len(compared["lists_row"]) == pairs, len(compared["lists_row"])
+    for name, found in compared.items():
+        assert len(found) == len(set(found)), (name, len(found), len(set(found)))
+    assert as_read == []
+    assert as_typed == [olds[3].assignment_id]
+    assert as_read_again == []
+    assert read_later == ["assignment-named-bbbb0000"]
+
+
+def test_a_review_drawn_before_another_review_changed_the_saved_choices_asks_again(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note sent to the saved Essay on one review's page, beside a ready Science card; then
+    another review saves a note that links Grammar Practice to notes of that title. Review
+    changes and Keep these answers from the first page, and a Save after them, each read the
+    record again: the Essay's card asks where it goes with no choice made and says the homework
+    choices changed, nothing is written for it, and the Science card is saved."""
+    with here(open_settings(tmp_path)) as browser:
+        group = saved_date_asked_beside_a_ready_card(browser, monkeypatch, 1)
+        draft_id, first = group.draft_id, group.asked
+        [field] = [name for name, value in homework_chosen(first).items() if "existing" in value]
+        grammar_listed_too(browser, monkeypatch)
+        before = english_homework(browser)
+        sent = page_post(first, "review", tick=units_on(first))
+        reviewed = page_after(browser, draft_id, send(browser, draft_id, sent))
+        sent = page_post(first, "keep", tick=units_on(first))
+        kept = page_after(browser, draft_id, send(browser, draft_id, sent))
+        sent = page_post(kept, "save", tick=units_on(kept))
+        saved = followed(browser, send(browser, draft_id, sent))
+        after = english_homework(browser)
+        labs = science(browser)
+
+    for page in (reviewed, kept, saved):
+        text = import_review_cases.page_text(page)
+        assert field not in homework_chosen(page), text
+    assert HOMEWORK_CHANGED in import_review_cases.page_text(reviewed)
+    offered = [
+        json.loads(value) for name, value, _, _ in destinations_drawn(reviewed) if name == field
+    ]
+    assert any(each.get("linked") == GRAMMAR_PRACTICE.assignment_id for each in offered), offered
+    assert after == before
+    assert labs == ["Lab write-up"]
