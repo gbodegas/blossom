@@ -2452,7 +2452,7 @@ def rows_shown(
     """The review's rows: the name questions, the split questions, and one group of what
     saving adds per unit, each destination as her week's card with the cards going there and
     its own questions, each card with its source, its questions about what was read, its fold
-    of corrections and where it goes, a row's Type on its first open card; then the group's
+    of corrections and where it goes, a row's Type on the card that has its boxes; then the group's
     refusals, offers and tick, plus the signed fields the review form carries. A joined note's
     tick a refused press sent twice with different answers (``sent_twice``, by field) says so
     in its own fieldset; one sent twice or marked so and left unanswered (``unresolved``, with
@@ -2588,8 +2588,8 @@ def rows_shown(
             if host != piece.name:
                 continue
             # A row's question stands for every open piece unsure of that field under the
-            # same subject, and a date's for its own piece, as "Still to answer" and the save
-            # read them.
+            # same subject, and a date's and any of a split row's note for its own piece, as
+            # "Still to answer" and the save read them.
             askers = asking[(whose, field, subject)]
             notes = noting(askers[0], field)
             # The card's own confirmation, given with no marking note ticked, travels hidden

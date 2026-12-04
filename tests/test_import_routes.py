@@ -69559,6 +69559,7 @@ def practice_apart(
     words_in: str = "instruction",
     order: str = "below",
     notes: Sequence[str] = (PRACTICE_WORDS,),
+    later_first: bool = False,
 ) -> tuple[str, str, list[str]]:
     """Math 8's "Practice set" with this instruction listed on the Monday and the Tuesday, its
     teacher's notes under both, and any more cards, answered "These are different assignments" and
@@ -69566,8 +69567,9 @@ def practice_apart(
     ``unsure`` for the "school" cards and for the "note" ones. A note's words are read in its
     instruction, its title, or its first sentence there and the rest in its instruction
     (``words_in``), and its cards are below the school's card, "above" it, or "last", in a
-    screenshot of their own (``order``). The review's id, the page, and its cards' names, the
-    notes' last."""
+    screenshot of their own (``order``). The Monday's screenshot is the first uploaded, or the
+    Tuesday's where ``later_first``. The review's id, the page, and its cards' names, the school's
+    by day and then the notes'."""
 
     def card(shown: dict[str, object], which: str, y_top: int) -> dict[str, object]:
         faint = [{"field": field, "reason": "faint"} for field in unsure.get(which, ())]
@@ -69595,6 +69597,8 @@ def practice_apart(
         above = noted(200) if order == "above" else []
         below = noted(400) if order == "below" else []
         shots.append((shot, under(day, *above, school, *below, *beside)))
+    if later_first:
+        shots.reverse()
     if order == "last":
         tops = zip(days, (150, 450), strict=True)
         both = [{"text": day, "y": y_top, "uncertain": None} for day, y_top in tops]
@@ -69866,8 +69870,8 @@ def test_each_unsure_field_of_a_split_row_and_its_two_notes_is_asked_and_answere
     three on its own, once each, and only the school's point to a box, which that card has. The
     class and title typed there answer none of the notes' questions: each is confirmed alone, by
     one press after another, a note with any left still says so, down to a class and a title, and a
-    Save then writes nothing. A confirmation of the title
-    kept for the row counts for the school's card alone."""
+    Save then writes nothing. A confirmation of the title kept for the row counts for the school's
+    card alone."""
     fields = ("course", "title", "instruction")
     notes = (PRACTICE_WORDS, "Practice set. Bring a ruler.")
     with here(open_settings(tmp_path)) as browser:
@@ -69933,6 +69937,66 @@ def test_each_unsure_field_of_a_split_row_and_its_two_notes_is_asked_and_answere
         )
 
     assert kept == sorted([["Problems 1 to 10."], ["Problems 1 to 10."], *([n] for n in notes)])
+
+
+def test_a_split_note_s_unsure_date_has_its_box_and_the_row_s_boxes_are_on_the_page_s_first_card(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A split row whose Tuesday was uploaded first, its note above the school's card with its
+    words in its title, and the reader unsure of the note's due date and of its empty instruction.
+    The row's boxes and "Homework or task?" are on the Tuesday's school card, the page's first, and
+    its one Instructions box is the school's. The note's date is asked on the note's card in a
+    card's own words, with the link to that card's own boxes. A Save writes nothing while it is
+    open, and either "Confirm as read" or a date typed in the note's box answers it."""
+    for way, due in (("confirmed", "None"), ("typed", "2026-11-24")):
+        folder = tmp_path / way
+        folder.mkdir()
+        with here(open_settings(folder)) as browser:
+            draft_id, page, cards = practice_apart(
+                browser,
+                monkeypatch,
+                "Problems 1 to 10.",
+                {"note": ["footer", "instruction"]},
+                words_in="title",
+                order="above",
+                later_first=True,
+            )
+            row, note = cards[0].split("|")[0], cards[-1]
+            words, day = of_card(note, "instruction"), of_card(note, "footer")
+            own = of_card(f"date:{note}", "due")
+            drawn = practice_page(page, cards)
+            question = drawn.asked[day]
+            fold = re.search(r'href="#(fix-\d+)"', review_form(page).split(escape(day))[1])
+            assert fold is not None
+            opens = re.search(rf'id="{fold[1]}" name="press" value="([^"]+)"', review_form(page))
+            assert opens is not None
+            confirm = {
+                subject: {
+                    f"answer:confirm:{subject}": options_of(page, f"answer:confirm:{subject}")[0][0]
+                }
+                for subject in (words, day)
+            }
+            page = pressed(browser, draft_id, page, "keep", confirm[words])
+            save_writes_nothing(browser, draft_id, page)
+            if way == "typed":
+                page = typed_with(browser, draft_id, page, {f"correct:{own}": due})
+            else:
+                page = pressed(browser, draft_id, page, "review", confirm[day])
+            saved_once(browser, draft_id, page)
+            kept = [(day_kept, on_page) for day_kept, on_page, _ in practice_kept(browser)]
+
+        first = cards[1]
+        assert "|2026-11-17" in first
+        box = practice_box(page, cards).removeprefix("correct:")
+        for subject in (of_card(row, "course"), of_card(row, "title"), box):
+            assert drawn.boxes[subject] == first
+        assert drawn.kind == first
+        assert {s: asked.card for s, asked in drawn.asked.items()} == {words: note, day: note}
+        assert question.said.startswith(screenshot_page.SAID["unsure"].format(named="due date"))
+        assert screenshot_page.SAID["correct_it"] in question.said
+        assert (html.unescape(opens[1]), drawn.boxes[own]) == (f"correct:{note}", note)
+        assert kept[:2] == [("2026-11-20", ["Problems 1 to 10."])] * 2
+        assert kept[2:] == [(due, [PRACTICE_WORDS])]
 
 
 def test_typed_text_given_back_beside_a_note_above_names_the_school_card_it_was_typed_on(
