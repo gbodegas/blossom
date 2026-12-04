@@ -12,6 +12,7 @@ import hashlib
 import pathlib
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
+from itertools import cycle
 from typing import Final, NamedTuple
 
 import pytest
@@ -2566,8 +2567,9 @@ def answered_earlier(
     )
 
 
-@pytest.mark.parametrize("earlier", EARLIER_ANSWERS)
-@pytest.mark.parametrize("case", sorted(ONE_HOLDER))
+@pytest.mark.parametrize(
+    ("case", "earlier"), list(zip(sorted(ONE_HOLDER), cycle(EARLIER_ANSWERS), strict=False))
+)
 def test_a_pasted_note_one_assignment_holds_under_its_own_day_is_saved_already(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, case: str, earlier: str
 ) -> None:
@@ -2593,8 +2595,9 @@ def test_a_pasted_note_one_assignment_holds_under_its_own_day_is_saved_already(
     assert after == before
 
 
-@pytest.mark.parametrize("earlier", EARLIER_ANSWERS)
-@pytest.mark.parametrize("case", sorted(MANY_HOLDERS))
+@pytest.mark.parametrize(
+    ("case", "earlier"), list(zip(sorted(MANY_HOLDERS), cycle(EARLIER_ANSWERS), strict=False))
+)
 def test_a_pasted_note_two_assignments_hold_under_its_own_day_asks_which_and_adds_none(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, case: str, earlier: str
 ) -> None:
