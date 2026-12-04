@@ -58,7 +58,8 @@ from blossom import (
 from blossom.anthropic_client import ScreenshotAnswer
 from blossom.app import create_app
 from blossom.household import UnreadableHouseholdSecret
-from blossom.intake import EMAIL_DATE_LINE, PASTE_DAY
+from blossom.intake import EMAIL_DATE_LINE, FAMILY_CONFIDENCE, PASTE_DAY
+from blossom.intake import claim as claim_of
 from blossom.reconciliation import SourceChannel
 from blossom.routes import imports, navigation, store_refusals
 from blossom.school_instructions import InstructionSeen
@@ -66081,15 +66082,27 @@ def due_from(
     record.upsert_assignments([row.model_copy(update={"due_date": due, "origins": origins})])
 
 
+BY_FAMILY, BY_STUDENT, BY_SCHOOL = (
+    SourceChannel.PARENT_ENTRY,
+    SourceChannel.STUDENT_REPORT,
+    SourceChannel.LMS,
+)
+
+
 @pytest.mark.parametrize(
-    ("saved_due", "source", "named"),
+    ("saved_due", "source", "claimed", "named"),
     [
-        pytest.param(NOTE_DUE, SourceChannel.LMS, "The teacher's note's", id="the-note"),
-        pytest.param(NOTE_DUE, SourceChannel.STUDENT_REPORT, "Her report's", id="hers-and-note"),
-        pytest.param(NOV_24, SourceChannel.PARENT_ENTRY, "The family's", id="the-family"),
-        pytest.param(NOV_24, SourceChannel.LMS, "The school's", id="the-school"),
-        pytest.param(NOTE_DUE, None, "The teacher's note's", id="no-channel-and-a-note"),
-        pytest.param(NOV_24, None, None, id="no-channel-kept"),
+        pytest.param(NOTE_DUE, BY_SCHOOL, (), "The teacher's note's", id="the-note"),
+        pytest.param(NOTE_DUE, BY_STUDENT, (), "Her report's", id="hers-and-note"),
+        pytest.param(NOV_24, BY_FAMILY, (), "The family's", id="the-family"),
+        pytest.param(NOV_24, BY_SCHOOL, (), "The school's", id="the-school"),
+        pytest.param(NOTE_DUE, None, (), "The teacher's note's", id="no-channel-and-a-note"),
+        pytest.param(NOV_24, None, (), None, id="no-channel-kept"),
+        pytest.param(NOV_24, None, (BY_FAMILY,), "The family's", id="no-channel-and-the-family"),
+        pytest.param(NOV_24, None, (BY_STUDENT,), "Her report's", id="no-channel-and-hers"),
+        pytest.param(
+            NOV_24, None, (BY_FAMILY, BY_SCHOOL), "The school's", id="no-channel-family-and-school"
+        ),
     ],
 )
 def test_a_saved_due_date_not_chosen_is_named_by_its_recorded_source(
@@ -66097,17 +66110,22 @@ def test_a_saved_due_date_not_chosen_is_named_by_its_recorded_source(
     monkeypatch: pytest.MonkeyPatch,
     saved_due: date,
     source: SourceChannel | None,
+    claimed: tuple[SourceChannel, ...],
     named: str | None,
 ) -> None:
     """The saved Essay, whose one note claim is of November 20, and a later week answered as
     it with 11/27 typed and chosen. The line beside the chosen date names the saved one by the
     record: the family's or the student's where the record keeps that source, also where a
-    note gives the same date; then the teacher's note's where the record saw the date in one;
-    then the school's. Where the record has neither a source nor a claim of that date, it names
-    no one, and says the saved date is replaced and nothing of sources that disagree."""
+    note gives the same date, or keeps none and has that date from them alone; then the teacher's
+    note's where the record saw the date in one; then the school's. Where the record has neither a
+    source nor a claim of that date, it names no one, and says the saved date is replaced and
+    nothing of sources that disagree."""
     with here(open_settings(tmp_path)) as browser:
         saved = first_week_saved(browser, monkeypatch, DATED_ESSAY)
         due_from(browser, saved, saved_due, source)
+        then = datetime(2026, 11, 10, 12, tzinfo=UTC)
+        claims = [claim_of(each, saved_due, None, then, FAMILY_CONFIDENCE) for each in claimed]
+        state_of(browser).project_state.put_on_record([], {saved: claims})
         draft_id, page = later_week_read(browser, monkeypatch, DATED_ESSAY)
         box = due_boxes(page)[0][0]
         page = dates_typed(browser, draft_id, page, {box: NOV_27.isoformat()})
@@ -68742,7 +68760,8 @@ def test_a_press_never_takes_back_a_due_date_once_another_tab_has_moved_the_revi
     clearing counted, and the older tab's page says nothing of dates. After Review changes or Save
     there, it says what the same press sent afterward says, that it is out of date, and the review
     opened again has November 20 chosen, and it saves. After Keep these answers or a found row,
-    which keep their own answers about where the cards go, nothing is written of the Essay."""
+    which keep their own answers about where the cards go, nothing is written of the Essay, and the
+    found row's page is the review as the other tab left it and not out of date."""
     with here(open_settings(tmp_path)) as browser:
         group = asked_beside_a_ready_card(browser, monkeypatch, "two-saved")
         draft_id = group.draft_id
@@ -68783,6 +68802,8 @@ def test_a_press_never_takes_back_a_due_date_once_another_tab_has_moved_the_revi
         assert answer.status_code == afterward.status_code
         assert said == import_review_cases.page_text(afterward.text)
         assert chosen_due(opened_again) == offered_with(group.offered, NOTE_DUE)
+    if press == "find":
+        assert not says(answer.text, imports.OUT_OF_DATE), said
 
 
 def book_found(

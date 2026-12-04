@@ -1919,7 +1919,7 @@ school's, or a teacher's note's (``_whose_due``)."""
 
 def _on_record(state: ReviewState, row: SavedRow | None, tag: str, day: date) -> bool:
     """Whether a date the due question offered is the saved assignment's, with a source for it or
-    a claim of that date on the record: what saving keeps beside another date."""
+    a claim of that date on the record: one whose giver the line beside the chosen date names."""
     return (
         tag == "as_saved"
         and row is not None
@@ -1928,6 +1928,16 @@ def _on_record(state: ReviewState, row: SavedRow | None, tag: str, day: date) ->
             or any(claimed == day.isoformat() for _, claimed, _ in row.claims)
         )
     )
+
+
+def _saved_due_from(state: ReviewState, row: SavedRow, day: date) -> SourceChannel | None:
+    """The channel a saved assignment's due date came from: the one the record keeps for it, else
+    the family's or the student's where every claim of that date on the record is theirs."""
+    kept = state.due_origins.get(row.assignment_id)
+    said = {channel for channel, claimed, _ in row.claims if claimed == day.isoformat()}
+    if kept is not None or not said or not said <= SAVED_DUE_FROM.keys():
+        return kept
+    return min(said)
 
 
 def _claims_of(
@@ -1951,13 +1961,13 @@ def _whose_due(
 ) -> str:
     """Where a date the due question offered came from, as the line beside the chosen date
     names it: the saved assignment's, where the record has a source or a claim of it
-    (``_on_record``), as the family's or the student's where the record keeps that channel for
-    its due date, then as the teacher's note's where the record keeps the date as seen in one,
-    else as the school's; a card's as the teacher's note's where every card that gives it as read
-    (``_giving_as_read``) was read from a note, or where no card does and saving keeps it from
-    joined notes alone (``_claims_of``), else as the school's."""
+    (``_on_record``), as the family's or the student's where the date came from them
+    (``_saved_due_from``), then as the teacher's note's where the record keeps the date as seen
+    in one, else as the school's; a card's as the teacher's note's where every card that gives it
+    as read (``_giving_as_read``) was read from a note, or where no card does and saving keeps it
+    from joined notes alone (``_claims_of``), else as the school's."""
     if row is not None and _on_record(state, row, tag, day):
-        channel = state.due_origins.get(row.assignment_id)
+        channel = _saved_due_from(state, row, day)
         if channel in SAVED_DUE_FROM:
             return SAVED_DUE_FROM[channel]
         noted = (SourceChannel.LMS, day.isoformat(), TEACHER_NOTE) in row.claims

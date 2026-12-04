@@ -4230,8 +4230,9 @@ def due_answered_for(post: ReviewPost, unit: str) -> bool:
     """Whether this press answers such a due date (``signed_as_shown_alone``) for the group. Where
     the group's effect isn't the one signed, as with a date switched on the Save press, it is held
     (``types_moved``), so it refuses no other. A correction no review showed still refuses the
-    press, told by its own signature (``unreviewed_shown``) or, typed back to what was read, by
-    ``put_back``."""
+    press, told by its own signature (``unreviewed_shown``), and so does one typed back to what
+    was read (``put_back``) where the group's effect can be compared; elsewhere the group is
+    held."""
     cards = set(unit.split("+"))
     return any(
         signed_as_shown_alone(post, answer)
