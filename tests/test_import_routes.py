@@ -14,6 +14,7 @@ import functools
 import html
 import http.client
 import inspect
+import itertools
 import json
 import logging
 import pathlib
@@ -70206,35 +70207,93 @@ def test_a_review_drawn_before_another_review_changed_the_saved_choices_asks_aga
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A note sent to the saved Essay on one review's page, beside a ready Science card; then
-    another review saves a note that links Grammar Practice to notes of that title. Review
-    changes and Keep these answers from the first page, and a Save after them, each read the
-    record again: the Essay's card asks where it goes with no choice made and says the homework
-    choices changed, nothing is written for it, and the Science card is saved."""
+    another review saves a note that links Grammar Practice to notes of that title, or saves the
+    same note under the same school day as a new Essay. Two ways on from the first page, Review
+    changes and then Save sent from that same page, and Keep these answers and then Save from the
+    page it gives: each press reads the record again, and its page asks where the Essay's card
+    goes with none chosen, offers the other review's assignment and says the homework choices
+    changed. Nothing is written for the Essay's card, and the Science card is saved."""
+    for change, press in itertools.product(("linked", "holder"), ("review", "keep")):
+        folder = tmp_path / f"{change}-{press}"
+        folder.mkdir()
+        with here(open_settings(folder)) as browser:
+            group = saved_date_asked_beside_a_ready_card(browser, monkeypatch, 1)
+            draft_id, first = group.draft_id, group.asked
+            old = english_row(browser)[0].assignment_id
+            [field] = [f for f, value in homework_chosen(first).items() if "existing" in value]
+            if change == "linked":
+                grammar_listed_too(browser, monkeypatch)
+                other = {"linked": GRAMMAR_PRACTICE.assignment_id}
+            else:
+                again = note_under(LATER_WEEK[1], DATED_ESSAY)
+                other_id, page = read_again(browser, monkeypatch, again)
+                page = pressed(browser, other_id, page, "review", repeat_choice(page, "new"))
+                saved_once(browser, other_id, page)
+                [held_by] = [
+                    row.assignment_id
+                    for row in state_of(browser).project_state.all_assignments()
+                    if row.course == "English 8" and row.assignment_id != old
+                ]
+                other = {"existing": held_by}
+            before = english_homework(browser)
+            sent = page_post(first, press, tick=units_on(first))
+            shown = followed(browser, send(browser, draft_id, sent))
+            last = first if press == "review" else shown
+            sent = page_post(last, "save", tick=units_on(last))
+            saved = followed(browser, send(browser, draft_id, sent))
+            after = english_homework(browser)
+            labs = science(browser)
+
+        for page in (shown, saved):
+            text = import_review_cases.page_text(page)
+            assert field not in homework_chosen(page), (change, press, text)
+            assert HOMEWORK_CHANGED in text, (change, press, text)
+            offered = [json.loads(v) for f, v, _, _ in destinations_drawn(page) if f == field]
+            assert any(other.items() <= each.items() for each in offered), (change, press, offered)
+        assert after == before, (change, press)
+        assert labs == ["Lab write-up"], (change, press)
+
+
+def test_a_save_lists_homework_saved_after_its_press_read_the_record(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Science card ready as new homework, and an assignment of its class, title and due date
+    saved after a Save press reads the record and before the read inside the Save's own
+    transaction: that read lists the assignment for the card, so the Save writes no second one,
+    and the page after it offers the one saved."""
     with here(open_settings(tmp_path)) as browser:
-        group = saved_date_asked_beside_a_ready_card(browser, monkeypatch, 1)
-        draft_id, first = group.draft_id, group.asked
-        [field] = [name for name, value in homework_chosen(first).items() if "existing" in value]
-        grammar_listed_too(browser, monkeypatch)
-        before = english_homework(browser)
-        sent = page_post(first, "review", tick=units_on(first))
-        reviewed = page_after(browser, draft_id, send(browser, draft_id, sent))
-        sent = page_post(first, "keep", tick=units_on(first))
-        kept = page_after(browser, draft_id, send(browser, draft_id, sent))
-        sent = page_post(kept, "save", tick=units_on(kept))
-        saved = followed(browser, send(browser, draft_id, sent))
-        after = english_homework(browser)
+        heading = {"text": LATER_WEEK[0], "y": 150, "uncertain": None}
+        answer = homework_answer(headings=[heading], cards=[lab_card()])
+        draft_id, page = read_again(browser, monkeypatch, answer)
+        record = state_of(browser).project_state
+        [card] = review_on_record(browser, draft_id).pieces
+        same = GRAMMAR_PRACTICE.model_copy(
+            update={
+                "assignment_id": "assignment-lab-cccc0000",
+                "course": card.course,
+                "title": card.title,
+                "due_date": card.due,
+            }
+        )
+        real: Callable[..., object] = save_homework
+        saves: list[list[str]] = []
+
+        def saving(*given: object, **named: object) -> object:
+            saves.append(science(browser))
+            record.upsert_assignments([same])
+            return real(*given, **named)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(imports, "save_homework", saving)
+            sent = page_post(page, "save", tick=units_on(page))
+            asked = followed(browser, send(browser, draft_id, sent))
         labs = science(browser)
 
-    for page in (reviewed, kept, saved):
-        text = import_review_cases.page_text(page)
-        assert field not in homework_chosen(page), text
-    assert HOMEWORK_CHANGED in import_review_cases.page_text(reviewed)
-    offered = [
-        json.loads(value) for name, value, _, _ in destinations_drawn(reviewed) if name == field
-    ]
-    assert any(each.get("linked") == GRAMMAR_PRACTICE.assignment_id for each in offered), offered
-    assert after == before
-    assert labs == ["Lab write-up"]
+    text = import_review_cases.page_text(asked)
+    assert saves == [[]]
+    assert labs == ["Lab write-up"], text
+    offered = [json.loads(value) for _, value, _, _ in destinations_drawn(asked)]
+    assert any(each.get("existing") == same.assignment_id for each in offered), text
 
 
 def previews_of_one_load(
@@ -70354,53 +70413,55 @@ def practice_split_by_day(
     return draft_id, page, fields
 
 
-@pytest.mark.parametrize(("shape", "many"), [("no-date", 5), ("two-cards", 3)])
 def test_open_due_questions_held_until_reviewed_cost_one_load_no_more_previews(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, shape: str, many: int
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One group asking one and several due-date questions whose first answer a Save holds until
     Review changes has shown it, between a note's date and keeping none or for two cards of one
-    saved assignment: one load works out the same number of previews for one question as for
-    several."""
-    worked = []
-    for count in (1, many):
-        folder = tmp_path / str(count)
+    saved assignment: one load works out two previews whether it asks one question or several,
+    the page's own and one of the group with its questions open."""
+    worked = {}
+    for shape, count in (("no-date", 1), ("no-date", 5), ("two-cards", 1), ("two-cards", 3)):
+        folder = tmp_path / f"{shape}-{count}"
         folder.mkdir()
         with here(open_settings(folder)) as browser:
             draft_id, _, _ = practice_split_by_day(browser, monkeypatch, shape, count)
-            worked.append(previews_of_one_load(browser, monkeypatch, draft_id)[0])
+            worked[shape, count], _ = previews_of_one_load(browser, monkeypatch, draft_id)
 
-    assert worked[0] == worked[1], worked
+    assert set(worked.values()) == {2}, worked
 
 
-@pytest.mark.parametrize("shape", ["two-dates", "assigned", "kind"])
 def test_a_question_answered_and_saved_in_one_press_is_previewed_with_each_answer(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, shape: str
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two questions of one group that a Save answers and writes in one press: one card's due date
     between two dates, an assigned date, and "Homework or task?". One load works out a preview
     for each combination of their answers and one for the page, five in all, and a Save sending a
     first answer to each writes them in that press."""
-    with here(open_settings(tmp_path)) as browser:
-        draft_id, _, fields = practice_split_by_day(browser, monkeypatch, shape, 2)
-        worked, page = previews_of_one_load(browser, monkeypatch, draft_id)
-        chosen = {field: options_of(page, field)[0][0] for field in fields}
-        sent = page_post(page, "save", choose=chosen, tick=units_on(page))
-        done = followed(browser, send(browser, draft_id, sent))
-        rows = [
-            row
-            for row in state_of(browser).project_state.all_assignments()
-            if row.assignment_id.startswith("assignment-practice-")
-        ]
+    for shape in ("two-dates", "assigned", "kind"):
+        folder = tmp_path / shape
+        folder.mkdir()
+        with here(open_settings(folder)) as browser:
+            draft_id, _, fields = practice_split_by_day(browser, monkeypatch, shape, 2)
+            worked, page = previews_of_one_load(browser, monkeypatch, draft_id)
+            chosen = {field: options_of(page, field)[0][0] for field in fields}
+            sent = page_post(page, "save", choose=chosen, tick=units_on(page))
+            done = followed(browser, send(browser, draft_id, sent))
+            rows = [
+                row
+                for row in state_of(browser).project_state.all_assignments()
+                if row.assignment_id.startswith("assignment-practice-")
+            ]
 
-    assert worked == 5
-    assert says(done, imports.counted(0, 2, 0, 0)), import_review_cases.page_text(done)
-    written = {
-        "two-dates": [str(row.due_date) for row in rows],
-        "assigned": [str(row.assigned_on) for row in rows],
-        "kind": [str(row.kind.value) for row in rows],
-    }[shape]
-    assert sorted(written) == sorted(chosen.values())
+        text = import_review_cases.page_text(done)
+        assert worked == 5, shape
+        assert says(done, imports.counted(0, 2, 0, 0)), (shape, text)
+        written = {
+            "two-dates": [str(row.due_date) for row in rows],
+            "assigned": [str(row.assigned_on) for row in rows],
+            "kind": [str(row.kind.value) for row in rows],
+        }[shape]
+        assert sorted(written) == sorted(chosen.values()), (shape, text)
 
 
 def test_an_open_due_question_signs_what_no_answer_to_it_signs(
@@ -70484,3 +70545,45 @@ def test_a_first_due_answer_sent_with_save_holds_its_card_until_a_review_shows_i
             row, _ = english_row(browser)
             assert row.due_date == (None if answer == "none" else NOTE_DUE)
             assert science(browser) == ["Lab write-up"]
+
+
+@pytest.mark.parametrize("answer", ["none", "date"])
+def test_a_save_drawn_before_another_tab_cleared_keeping_no_due_date_holds_its_card(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """November 20 or keeping no due date kept for the Essay saved with none and shown by Review
+    changes, beside a ready Science card; then another tab of the review sends the Essay's card to
+    new work and back, which clears the answer. Save on the older page saves the Science card and
+    holds the Essay, its question asked with none chosen and the line that the dates changed.
+    The answer given then is shown by Review changes and saved once."""
+    value = {"none": screenshot_review.NO_DUE, "date": NOTE_DUE.isoformat()}[answer]
+    with here(open_settings(tmp_path)) as browser:
+        first_week_saved(browser, monkeypatch, DATED_ESSAY, "")
+        draft_id, page = later_week_read(browser, monkeypatch, DATED_ESSAY, lab_card())
+        page = pressed(browser, draft_id, page, "review", repeat_choice(page, "existing"))
+        field, _ = due_asked(page)
+        sent = page_post(page, "keep", choose={field: value}, tick=units_on(page))
+        page = page_after(browser, draft_id, send(browser, draft_id, sent))
+        older = send(browser, draft_id, page_post(page, "review", tick=units_on(page))).text
+        assert (value, True) in chosen_due(older)
+        tab = older
+        for kind in ("new", "existing"):
+            drawn = [(name, to) for name, to, _, _ in destinations_drawn(tab)]
+            [card] = {name for name, to in drawn if "existing" in json.loads(to)}
+            to = next(to for name, to in drawn if name == card and kind in json.loads(to))
+            sent = page_post(tab, "review", choose={card: to}, tick=units_on(tab))
+            tab = page_after(browser, draft_id, send(browser, draft_id, sent))
+        before = english_homework(browser)
+        sent = page_post(older, "save", tick=units_on(older))
+        held = followed(browser, send(browser, draft_id, sent))
+        text = import_review_cases.page_text(held)
+        assert (science(browser), english_homework(browser)) == (["Lab write-up"], before), text
+        assert none_chosen(held), text
+        assert DATES_CHANGED in text, text
+        sent = page_post(held, "review", choose={field: value}, tick=units_on(held))
+        shown = send(browser, draft_id, sent).text
+        assert (value, True) in chosen_due(shown)
+        saved_once(browser, draft_id, shown)
+        row, _ = english_row(browser)
+        assert row.due_date == (None if answer == "none" else NOTE_DUE)
+        assert science(browser) == ["Lab write-up"]
