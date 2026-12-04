@@ -22,12 +22,16 @@ from datetime import date, datetime
 from typing import Final
 
 from blossom.grades.draft import folded
-from blossom.intake import spoken_day
+from blossom.intake import TEACHER_NOTE, spoken_day
+from blossom.pairing import reads_the_same
 from blossom.reconciliation import SourceChannel
 from blossom.school_instructions import to_wire
 from blossom.screenshot_review import (
+    CLEARED_SHOWN,
+    DUE_OR_NONE,
     JOINED,
     KINDS,
+    NO_DUE,
     UNJOINED,
     ChangeTold,
     Corrections,
@@ -40,16 +44,25 @@ from blossom.screenshot_review import (
     SavedRow,
     UnitCheck,
     Validation,
+    beside_listed,
+    clearing_of,
     dates_key,
     dest_key,
     dest_kind,
+    earlier_occurrences,
     facts,
+    family_dated,
     field_most,
+    gives_a_date,
+    holding_for_note,
+    holds_note,
     joined_subject,
     kind_question,
+    listed_among,
     offers,
     reference,
     settles_due,
+    stands_beside,
     subject_for,
     title_holder,
     typed_day,
@@ -62,7 +75,9 @@ from blossom.screenshot_review import (
 from blossom.screenshot_save import (
     PIECE_FIELDS,
     ReviewState,
+    asked_apart,
     asked_as,
+    box_answers,
     confirm_fields,
     confirm_of,
     confirm_owner,
@@ -74,6 +89,7 @@ from blossom.screenshot_save import (
     own_carried,
     own_wordless,
     read_digest,
+    split_note,
     unit_digests,
     unreadable_dates,
 )
@@ -101,6 +117,11 @@ SAID: Final = {
     "no_words": "no instructions",
     "no_assigned": "no assigned date",
     "no_due": "no due date",
+    "keep_no_due": "Keep no due date",
+    "family_date_kept": "The date you entered, {day}, will also be kept with this assignment.",
+    "saved_date_replaced": "The saved {day} is replaced.",
+    "sources_disagree": "Her page will say the sources disagree.",
+    "use_note_date": "Use {day} from the screenshot",
     "has_words": "Has this card's words",
     "lacks_words": "Doesn't have this card's words",
     "no_new_words": "No new words.",
@@ -144,7 +165,11 @@ SAID: Final = {
     "nothing": "none",
     "lost_correction": "This card's corrections changed since you chose, so choose where it goes "
     "again.",
+    "choices_changed": "The homework choices changed. Choose again.",
+    "default_changed": "The homework choices changed. Choose one.",
     "where": "Where it goes",
+    "same_homework": "Is this the same homework?",
+    "which_homework": "Which homework is this?",
     "unsure": "The reader wasn't sure of the {named}.",
     "unsure_note": "The reader wasn't sure of the {named} in this teacher's note.",
     "note_place": " and the teacher's note in {place}",
@@ -163,11 +188,14 @@ SAID: Final = {
     "not_carried": (
         "Some of your choices can't be shown on this page. Check the review before trying again."
     ),
+    "dates_changed": "The available dates changed. Choose the due date again.",
     "not_selected": "Your choice for {card} isn't selected on this page.",
     "not_selected_as": 'Your choice for {card} isn\'t selected on this page: "{destination}".',
     "unreadable": "The date given was \u201c{value}\u201d, which is not a date Blossom can read.",
     "new_assignment": "New assignment.",
     "already": "Already saved. Nothing new is written.",
+    "links_note": "Saving will link the note for {days} to {title}.",
+    "links_notes": "Saving will link the notes for {days} to {title}.",
     "updates": "Updates {title}.",
     "new_title": "Its title becomes “{title}”.",
     "titles_differ": "Different titles were typed for this assignment: {titles}. Type one title "
@@ -288,6 +316,7 @@ sentences once the note that carries it knows how many rows each list can name."
 
 OPEN_NAMES: Final = {
     "due": "the due date",
+    DUE_OR_NONE: "the due date",
     "assigned": "the assigned date",
     "kind": "homework or task",
     "instructions": "which instructions apply",
@@ -296,8 +325,21 @@ OPEN_NAMES: Final = {
     "due_read": "which due date Blossom uses",
     "title": "which title to use",
     "destination": "where it goes",
+    "same_homework": "whether this is the same homework",
+    "which_homework": "which homework this is",
 }
 """How the preview names each question still open."""
+
+DESTINATION_LEGENDS: Final = {
+    "destination": SAID["where"],
+    "same_homework": SAID["same_homework"],
+    "which_homework": SAID["which_homework"],
+}
+"""The legend over a piece's destinations, by how its question is named: where it goes, or,
+for a teacher's note that lists an earlier occurrence, the School text review's two questions."""
+
+OCCURRENCE_QUESTIONS: Final = frozenset({"same_homework", "which_homework"})
+"""The names of the question a teacher's note asks where it lists an earlier occurrence."""
 
 FIELD_NAMES: Final = {
     "badge": "due or assigned label",
@@ -320,6 +362,16 @@ def long_day(day: date) -> str:
     return f"{day:%A, %B} {day.day}"
 
 
+def link_line(title: str, days: Sequence[date]) -> str:
+    """What a card says of the school days saving links to a saved assignment: the note's
+    day, two days joined by "and", or a list with "and" before the last."""
+    named = [long_day(day) for day in days]
+    if len(named) == 1:
+        return SAID["links_note"].format(days=named[0], title=title)
+    listed = f"{', '.join(named[:-1])} and {named[-1]}"
+    return SAID["links_notes"].format(days=listed, title=title)
+
+
 def card_text(places: Mapping[str, int], card: CardPlace) -> str:
     """Where a card was read: "screenshot 2, card 1"."""
     return f"screenshot {places.get(card.sha256, 0)}, card {card.place + 1}"
@@ -334,12 +386,12 @@ def piece_text(places: Mapping[str, int], piece: Piece) -> str:
 
 def cards_named(state: ReviewState, places: Mapping[str, int]) -> dict[str, str]:
     """Each key a post names a box by, with the card the form draws that box for: a piece's dates
-    by the piece, a row's text by its first card on the page, a row set aside by its title and
-    places."""
+    by the piece, a row's text by its first card on the page, its school cards before a note of
+    its own, and a row set aside by its title and places."""
 
-    def drawn_first(piece: Piece) -> tuple[bool, int, int, str]:
+    def drawn_first(piece: Piece) -> tuple[bool, bool, int, int, str]:
         cards = [(places.get(c.sha256, 0), c.place) for c in piece.cards] or [(0, 0)]
-        return (piece.name in state.saved, *min(cards), piece.name)
+        return (piece.name in state.saved, split_note(piece), *min(cards), piece.name)
 
     out = {
         row.key: f"{row.reading.title} ("
@@ -612,16 +664,18 @@ def joined_questions(
 def confirm_question(
     piece: Piece, field: str, values: Mapping[tuple[str, str], str], fold: str
 ) -> "Question":
-    """Confirm as read, for a field the reader wasn't sure of, pointing to the box of "Correct
-    what was read" that corrects it (``fold``, its fold's summary's id), except for the due or
-    assigned label, which is confirmed only. A field a selected joined note of the piece
-    marks (``noting``) is asked of the teacher's note, after the card's own sentence where a
-    card of the piece marks it too, and points to no box, since no correction answers it."""
+    """Confirm as read, for a field the reader wasn't sure of, pointing to "Correct what was read"
+    (``fold``, its fold's summary's id) only where the card has the box that corrects it
+    (``box_answers``). A field a selected joined note of the piece marks (``noting``) is asked of
+    the teacher's note, after the card's own sentence where a card of the piece marks it too, and
+    so is any field but a date of a split row's note (``split_note``)."""
     subject = confirm_of(piece, field)
     legend = SAID["unsure"].format(named=FIELD_NAMES[field])
+    in_note = SAID["unsure_note"].format(named=FIELD_NAMES[field])
     noted = bool(noting(piece, field))
-    if noted:
-        in_note = SAID["unsure_note"].format(named=FIELD_NAMES[field])
+    if split_note(piece) and field not in PIECE_FIELDS:
+        legend = in_note
+    elif noted:
         beside = field in asked_as(piece, piece.own_uncertain)
         legend = f"{legend} {in_note}" if beside else in_note
     options = (("as_read", SAID["confirm"], values.get(("confirm", subject)) == "as_read"),)
@@ -629,7 +683,7 @@ def confirm_question(
         answer_field("confirm", subject),
         legend,
         options,
-        fold="" if noted or field == "badge" else fold,
+        fold=fold if box_answers(piece, field) else "",
     )
 
 
@@ -866,10 +920,10 @@ def fold_boxes(
     """The boxes of a card's "Correct what was read", each holding its field's whole current
     value: the row's class, title, one box per instruction text and one empty box per open card
     read with no words the reader wasn't sure of (``wordless``, by field and label, the label
-    naming its screenshot and card) when ``row_boxes`` (on the row's first open card), then
-    the piece's due and assigned dates. A piece read from a teacher's note has no Instructions
-    box: its words are the school's wording, shown as read, which a later reading of the same
-    note is recognized by."""
+    naming its screenshot and card) when ``row_boxes`` (on the row's first open card, a school
+    card where one is open), then the piece's due and assigned dates. A piece read from a
+    teacher's note has no Instructions box: its words are the school's wording, shown as read,
+    which a later reading of the same note is recognized by."""
     read = piece.as_read
     if read is None:
         return ()
@@ -1191,7 +1245,9 @@ def fact_text(fact_kind: str, entry_day: date | None, piece_day: date | None, ab
     """One fact beside an entry, as text."""
     if fact_kind == "due_differs":
         piece_due = day_text(piece_day) or SAID["no_due"]
-        return f"Due {day_text(entry_day) or SAID['no_due']}: this card says {piece_due}"
+        saved_due = day_text(entry_day)
+        lead = f"Due {saved_due}" if saved_due else "No due date"
+        return f"{lead}: this card says {piece_due}"
     if fact_kind == "assigned_differs":
         return f"Assigned {day_text(entry_day)}: this card says {day_text(piece_day)}"
     if fact_kind == "also_saved_in":
@@ -1234,6 +1290,15 @@ class PieceControl:
     marks: tuple[tuple[str, str], ...] = ()
     """Hidden fields it carries, by name and value: a destination sent twice with different
     answers carries the values sent (``UNRESOLVED``) until it is answered."""
+    question: str = "destination"
+    """How its question is named while open (``OPEN_NAMES``): ``destination``, or, for a
+    teacher's note that lists an earlier occurrence, ``same_homework`` with one saved
+    assignment among its choices and ``which_homework`` with several."""
+
+    @property
+    def legend(self) -> str:
+        """The legend over its choices."""
+        return DESTINATION_LEGENDS[self.question]
 
     @property
     def asks(self) -> bool:
@@ -1324,7 +1389,10 @@ name, so the page a press returns shows it open too."""
 ONE_PRESS_QUESTIONS: Final = frozenset({"due", "assigned", "kind", "instructions"})
 """The open questions a group's tick is offered beside where it is ready whichever is answered:
 each answer's effect is in the digests its page signs, so the answer and the tick save in one
-press."""
+press. A due-date question that offers keeping no due date (``DUE_OR_NONE``) is not among
+them, nor is a due-date question asked for two or more cards: its group is not ready while
+it is open, and an answer its page did not show as chosen, sent with a Save press, is held
+until Review changes shows what saving does."""
 
 
 def _unresolved_ticks(
@@ -1521,6 +1589,12 @@ class RowsShown:
     """The fixed sentences and labels the page shows beside the rows' own."""
     not_carried: bool = False
     """Whether a choice a refused press sent has no question or option on this page."""
+    dates_changed: bool = False
+    """Whether a due-date answer the press sent comes back unchosen because the dates its
+    question offers changed (``_carried``)."""
+    asked_again: frozenset[str] = frozenset()
+    """The due-date answers, by field, that this read of the review asks again with nothing
+    chosen because the dates their questions offer differ from those they were chosen among."""
     beyond_its_save: bool = False
     """Whether one of them is more than its confirmed save took with its own rows and her name."""
     offered: Mapping[str, frozenset[str]] = dataclasses.field(default_factory=dict)
@@ -1635,6 +1709,14 @@ def kept_ref(sequence: int) -> str:
     return f"k{sequence}"
 
 
+def _clearing(field: str, cleared: Mapping[str, str]) -> frozenset[str]:
+    """The clearings counted for a due-date question, by its field; none for any other."""
+    start = answer_field("due", "")
+    if not cleared or not field.startswith(start):
+        return frozenset()
+    return clearing_of(field.removeprefix(start), cleared)
+
+
 def signed_option(field: str, value: str) -> str:
     """An option as the signed list holds it: new words of an instruction as their digest, and
     anything else as it is."""
@@ -1692,7 +1774,15 @@ def _choices(
     state: ReviewState, piece: Piece, defaulted: bool, labels: Mapping[str, str]
 ) -> tuple[Choice, ...]:
     """A piece's radios in its list's order, each assignment named as the whole page names
-    it."""
+    it. On a teacher's note's card, one whose title or class differs from the card's is named
+    by both, its title and then its class."""
+
+    def named(row: SavedRow) -> str:
+        label = labels[row.assignment_id]
+        if not _from_a_note(piece) or reads_the_same(row.pair, piece.pair):
+            return label
+        return f"{row.title}, {row.course}{label.removeprefix(row.title)}"
+
     chosen = state.mapping.get(piece.name)
     picked = None if chosen is None else value_json(chosen)
     entries = state.entries.get(piece.name, [])
@@ -1705,7 +1795,7 @@ def _choices(
             out.append(Choice(entry.value, label, (), entry.value == picked))
             continue
         row = state.rows[str(entry.stands_for)]
-        label = labels[row.assignment_id]
+        label = named(row)
         if entry.kind == "linked":
             label = f"Saved before as {label}"
         elif entry.kind == "found_for_another":
@@ -1721,7 +1811,11 @@ def _choices(
         out.append(Choice(entry.value, label, shown, entry.value == picked))
     for refusal in state.validation.of(piece.name).refusals:
         holder = refusal.named[1] if refusal.kind == "copy" else None
-        offered = None if holder is None else value_json({"found": holder})
+        offered = (
+            None
+            if holder is None
+            else value_json(beside_listed(piece, {"found": holder}, state.rows, state.picks))
+        )
         if (
             holder is None
             or piece.name not in refusal.pieces
@@ -1743,7 +1837,11 @@ def _choices(
                 fact_text(f.kind, f.entry_date, f.piece_date, labels.get(str(f.about), ""))
                 for f in facts(piece, row, state.rows, state.picks)
             )
-            out.append(Choice(picked, f"Found under another name: {labels[target]}", shown, True))
+            stands = stands_beside(piece, chosen, state.rows, state.picks)
+            as_listed = value_json(beside_listed(piece, {"found": target}, state.rows, state.picks))
+            drawn = picked if stands else as_listed
+            label = f"Found under another name: {named(row)}"
+            out.append(Choice(drawn, label, shown, stands))
     return tuple(out)
 
 
@@ -1758,6 +1856,14 @@ def _date_question(state: ReviewState, q: DateQuestion, dest_label: str) -> Ques
         )
         for source, day in q.options
     )
+    if q.no_date:
+        options = (
+            (NO_DUE, SAID["keep_no_due"], stored == NO_DUE),
+            *(
+                (value, SAID["use_note_date"].format(day=f"{day:%B} {day.day}"), checked)
+                for (value, _, checked), (_, day) in zip(options, q.options, strict=True)
+            ),
+        )
     legend = f"{'Due date' if q.kind == 'due' else 'Assigned date'} for {dest_label}"
     return Question(answer_field(q.kind, q.subject), legend, options)
 
@@ -1766,6 +1872,8 @@ def _dest_label(
     state: ReviewState, entry: PreviewEntry, labels: Mapping[str, str], title: str
 ) -> str:
     if entry.stands_for is None:
+        if "due" in entry.open_questions:
+            return f"A new {title}"
         due = f"due {day_text(entry.due)}" if entry.due else SAID["no_due"]
         return f"A new {title}, {due}"
     label = labels[entry.stands_for]
@@ -1811,24 +1919,87 @@ SAVED_DUE_FROM: Final = {
     SourceChannel.PARENT_ENTRY: "The family's",
     SourceChannel.STUDENT_REPORT: "Her report's",
 }
-"""Whose a saved due date is, by the channel the record keeps for it; any other channel, or
-none, is the school's."""
+"""Whose a saved due date is, by the channel the record keeps for it; any other channel is the
+school's, or a teacher's note's (``_whose_due``)."""
+
+
+def _on_record(state: ReviewState, row: SavedRow | None, tag: str, day: date) -> bool:
+    """Whether a date the due question offered is the saved assignment's, with a source for it or
+    a claim of that date on the record: one whose giver the line beside the chosen date names."""
+    return (
+        tag == "as_saved"
+        and row is not None
+        and (
+            row.assignment_id in state.due_origins
+            or any(claimed == day.isoformat() for _, claimed, _ in row.claims)
+        )
+    )
+
+
+def _saved_due_from(state: ReviewState, row: SavedRow, day: date) -> SourceChannel | None:
+    """The channel a saved assignment's due date came from: the one the record keeps for it, else
+    the family's or the student's where every claim of that date on the record is theirs."""
+    kept = state.due_origins.get(row.assignment_id)
+    said = {channel for channel, claimed, _ in row.claims if claimed == day.isoformat()}
+    if kept is not None or not said or not said <= SAVED_DUE_FROM.keys():
+        return kept
+    return min(said)
+
+
+def _claims_of(
+    members: Sequence[Piece], row: SavedRow | None, day: date
+) -> list[tuple[SourceChannel, str | None]]:
+    """The claims of a date that saving these cards keeps, each by its channel and where it was
+    seen: what a card's reading says of it, the school's own date under one the family typed and
+    the date of a joined note that is ticked included. A teacher's note the saved assignment holds
+    adds none, unless the family set its date."""
+    return [
+        (said.channel, said.seen_in)
+        for m in members
+        if m.reading is not None and (row is None or not holds_note(m, row) or family_dated(m))
+        for said in m.reading.claims
+        if said.asserted_value == day.isoformat()
+    ]
 
 
 def _whose_due(
     state: ReviewState, row: SavedRow | None, members: Sequence[Piece], tag: str, day: date
 ) -> str:
     """Where a date the due question offered came from, as the line beside the chosen date
-    names it: the saved assignment's by the channel the record keeps for its due date; a
-    card's as the school's, or as the teacher's note's where only a piece read from a note
-    gives it."""
-    if tag == "as_saved" and row is not None:
-        channel = state.due_origins.get(row.assignment_id)
-        return "The school's" if channel is None else SAVED_DUE_FROM.get(channel, "The school's")
-    giving = [m for m in members if m.due == day]
+    names it: the saved assignment's, where the record has a source or a claim of it
+    (``_on_record``), as the family's or the student's where the date came from them
+    (``_saved_due_from``), then as the teacher's note's where the record keeps the date as seen
+    in one, else as the school's; a card's as the teacher's note's where every card that gives it
+    as read (``_giving_as_read``) was read from a note, or where no card does and saving keeps it
+    from joined notes alone (``_claims_of``), else as the school's."""
+    if row is not None and _on_record(state, row, tag, day):
+        channel = _saved_due_from(state, row, day)
+        if channel in SAVED_DUE_FROM:
+            return SAVED_DUE_FROM[channel]
+        noted = (SourceChannel.LMS, day.isoformat(), TEACHER_NOTE) in row.claims
+        return "The teacher's note's" if noted else "The school's"
+    giving = _giving_as_read(members, row, day)
     if giving and all(_from_a_note(m) for m in giving):
         return "The teacher's note's"
-    return "The school's"
+    seen = {where for _, where in _claims_of(members, row, day)}
+    return "The teacher's note's" if not giving and seen == {TEACHER_NOTE} else "The school's"
+
+
+def _giving_as_read(members: Sequence[Piece], row: SavedRow | None, day: date) -> list[Piece]:
+    """The cards that give a date (``gives_a_date``) and were read with it: a card the family
+    typed it on, a teacher's note or the school's own, is not among them."""
+    return [
+        m
+        for m in members
+        if m.due == day and gives_a_date(m, row) and (m.as_read is None or m.as_read.due == day)
+    ]
+
+
+def _family_set(members: Sequence[Piece], row: SavedRow | None, day: date) -> bool:
+    """Whether a date the due question offered from the cards is one the family entered: a card
+    gives it (``gives_a_date``), and none that gives it was read with it."""
+    given = any(m.due == day and gives_a_date(m, row) for m in members)
+    return given and not _giving_as_read(members, row, day)
 
 
 def _effect_lines(
@@ -1862,11 +2033,41 @@ def _effect_lines(
     }
     if "due" in asked and entry.due is not None and "due" not in entry.open_questions:
         others = [(tag, d) for tag, d in asked["due"].options if d != entry.due]
+        # One sentence per date not chosen, naming who gave it; that her page will say the
+        # sources disagree is told once, after the last of them saving keeps. A saved date with
+        # no source and no claim on the record isn't kept unless these cards bring a claim of it,
+        # so its sentence says it is replaced and names no one. Where a joined note on them gives
+        # that date and isn't ticked, its sentence stops at the date chosen: ticked on the Save
+        # press, the note's date is kept.
+        kept_days = [
+            other
+            for tag, other in others
+            if tag != "as_saved"
+            or _on_record(state, row, tag, other)
+            or _claims_of(members, row, other)
+        ]
         for tag, other in others:
+            chosen = f"Due {day_text(entry.due)}, as you chose. "
+            if other not in kept_days:
+                offered = any(
+                    task.deadline == other
+                    for m in members
+                    if m.reading is not None
+                    for task in m.reading.joined_notes
+                )
+                replaced = SAID["saved_date_replaced"].format(day=day_text(other))
+                lines.append(chosen.rstrip() if offered else chosen + replaced)
+                continue
+            last = other == kept_days[-1]
+            if not _on_record(state, row, tag, other) and _family_set(members, row, other):
+                kept = SAID["family_date_kept"].format(day=day_text(other))
+                told = f" {SAID['sources_disagree']}" if last else ""
+                lines.append(chosen + kept + told)
+                continue
+            told = ", and her page will say the sources disagree" if last else ""
             lines.append(
-                f"Due {day_text(entry.due)}, as you chose. "
-                f"{_whose_due(state, row, members, tag, other)} {day_text(other)} is "
-                "kept beside it, and her page will say the sources disagree."
+                f"{chosen}{_whose_due(state, row, members, tag, other)} {day_text(other)} is "
+                f"kept beside it{told}."
             )
     if "assigned" in asked and entry.assigned and "assigned" not in entry.open_questions:
         if row is not None and row.assigned is not None:
@@ -1913,15 +2114,24 @@ def _card_head(
 ) -> CardHead:
     """What saving adds there, as her week's card: under the saved assignment's class and
     title, or the lead card's for a new one, its due date, the school's words saving adds,
-    then the assigned date, what saving does and the kind it writes or keeps."""
+    then the assigned date, what saving does and the kind it writes or keeps. While a due-date
+    question that offers keeping no due date is open (``DUE_OR_NONE``) it says nothing of
+    what saving does: that depends on the answer, which a page shows before a Save applies
+    it. While a due-date question between dates is open it states no due date and nothing of
+    what saving does: the date is the family's to choose. Where saving links a teacher's
+    note's school day to the saved assignment (``PreviewEntry.links``) it says so
+    (``link_line``): in place of "Already saved" where that is all saving writes, and after
+    what saving does otherwise."""
     row = state.rows.get(entry.stands_for) if entry.stands_for else None
     members = sorted((state.by_name[n] for n in entry.pieces), key=lambda p: p.name)
     lead = members[0]
     course, title = (row.course, row.title) if row is not None else (lead.course, lead.title)
+    due_open = "due" in entry.open_questions
     due = f"Due {long_day(entry.due)}" if entry.due else SAID["no_due_line"]
     words: tuple[tuple[str, str], ...] = ()
+    linked = link_line(row.title, entry.links) if row is not None and entry.links else None
     if entry.nothing_new:
-        effect = SAID["already"]
+        effect, linked = linked or SAID["already"], None
     else:
         effect = SAID["new_assignment"] if row is None else SAID["updates"].format(title=row.title)
         if entry.new_title is not None:
@@ -1929,14 +2139,18 @@ def _card_head(
         lead_in = "From the school:" if row is None else "Adds"
         words = tuple((lead_in, text) for text in entry.adds)
     kind = _kind_line(entry, row, lead)
-    quiet = [_assigned_line(entry, row, members), effect if kind is None else f"{effect} {kind}"]
+    quiet = [_assigned_line(entry, row, members)]
+    if DUE_OR_NONE not in entry.open_questions and not due_open:
+        quiet.append(effect if kind is None else f"{effect} {kind}")
+        if linked is not None:
+            quiet.append(linked)
     if not entry.nothing_new and not entry.adds:
         quiet.insert(0, SAID["no_new_words"])
     quiet += note_lines(members)
     return CardHead(
         course,
         title,
-        due,
+        None if due_open else due,
         words,
         tuple(quiet),
         tuple(_effect_lines(state, entry, labels, until, last_open)),
@@ -2216,6 +2430,7 @@ def rows_shown(
     href: str = "",
     both: frozenset[str] = frozenset(),
     choices: Mapping[str, tuple[str, ...]] | None = None,
+    among: Mapping[str, frozenset[str]] | None = None,
     conflicted: Mapping[str, tuple[str, ...]] | None = None,
     own: frozenset[str] = frozenset(),
     progress: Corrections | None = None,
@@ -2227,16 +2442,18 @@ def rows_shown(
     signed_digests: Mapping[str, tuple[str, ...]] | None = None,
     shown_signed: Mapping[str, tuple[str, ...]] | None = None,
     retaken: frozenset[str] = frozenset(),
+    suggested: Mapping[str, str] | None = None,
     chosen_here: frozenset[str] = frozenset(),
     left_off: frozenset[str] = frozenset(),
     held_back: frozenset[str] = frozenset(),
     basis_signed: Mapping[str, tuple[str, ...]] | None = None,
     held_moved: frozenset[str] = frozenset(),
+    dates_unasked: frozenset[tuple[str, str]] = frozenset(),
 ) -> RowsShown:
     """The review's rows: the name questions, the split questions, and one group of what
     saving adds per unit, each destination as her week's card with the cards going there and
     its own questions, each card with its source, its questions about what was read, its fold
-    of corrections and where it goes, a row's Type on its first open card; then the group's
+    of corrections and where it goes, a row's Type on the card that has its boxes; then the group's
     refusals, offers and tick, plus the signed fields the review form carries. A joined note's
     tick a refused press sent twice with different answers (``sent_twice``, by field) says so
     in its own fieldset; one sent twice or marked so and left unanswered (``unresolved``, with
@@ -2250,12 +2467,17 @@ def rows_shown(
     carries beside a date box. Any page given its post's signatures (``shown_signed``: a plain
     load, and every page with a post but one an accepted Review changes press made, a form that
     posts no ticks included) signs each correction its post's page signed as shown as that page
-    signed it, whatever the box
-    holds, and signs no correction of its own: words a review showed stay reviewed, and a Save
-    from it with other typing is refused as not reviewed. A group the family ticked (``selected``)
-    that waits for its
-    destination keeps its tick, signed with no digests, so the destination is the only thing
-    asked. A card whose press's typing took its destination back (``retaken``) says why it asks
+    signed it, whatever the box holds, a class apart, signed only while its box holds it
+    (``_still_held``), and signs no correction of its own: words a review showed stay reviewed, and
+    a Save from it with other typing is refused as not reviewed. A group the family ticked
+    (``selected``) that waits for its destination keeps its tick, signed with no digests,
+    so the destination is the only thing asked. A group asked whether its teacher's note is
+    homework saved before
+    (``OCCURRENCE_QUESTIONS``) is offered its tick unselected, signed the same way, so it can be
+    ticked and saved with the question open: that Save is held. A card whose press's typing
+    took its destination back (``retaken``) says why it asks, and a card whose press sent
+    its page's default destination unchanged (``suggested``, by piece) is told as one the parent
+    never chose (``_changed_said``); each such card says why it asks
     again, and its group is kept back as a held group is, whatever answer is stored for it, each
     of its cards shown as read and corrected with no update proposed, as its Save writes none. A
     group holding a card whose destination the press chose (``chosen_here``) is shown ticked,
@@ -2266,15 +2488,16 @@ def rows_shown(
     digests and is not ready, so only Review changes leads to its Save. A group holding a card
     whose destination a press refused whole moved (``held_moved``) is held the same way, its
     destination left chosen, and proposes nothing, each of its cards shown as read and corrected,
-    until Review changes shows its effect; every other group keeps its signed digests. A group
+    until Review changes shows its effect; every other group keeps its signed digests. A due date
+    sent for a question the press doesn't ask (``dates_unasked``) is drawn unchosen. A group
     holding a card
     whose correction the page shows and doesn't sign as shown, words carried beside a date box
     apart, is not ready, and Save isn't offered beside it (``UnitShown.unreviewed``). Apart from
     what it signs as shown, a page
     carrying its post's signatures carries the words its post's page signed as the basis of its
-    choices (``basis_signed``, ``BASIS``), and one given none (a plain load, or a form that posts
-    no ticks) signs the corrections it draws as that basis: the next press tells words changed
-    since a choice from words no review showed since the page was loaded."""
+    choices (``basis_signed``, ``BASIS``) by the same rule, and one given none (a plain load, or a
+    form that posts no ticks) signs the corrections it draws as that basis: the next press
+    tells words changed since a choice from words no review showed since the page was loaded."""
     values = dict(state.values)
     image_ids = image_ids or {}
     reworked: dict[tuple[str, ...], list[tuple[Offer, Sequence[PreviewEntry]]]] = {}
@@ -2293,7 +2516,9 @@ def rows_shown(
                 offer,
                 state.rework({**state.mapping, **{n: value_of(v) for n, v in offer.changes}})[1],
             )
-            for offer in offers(state.pieces, state.mapping, unit, entry_values, recheck)
+            for offer in offers(
+                state.pieces, state.mapping, unit, entry_values, recheck, state.rows, state.picks
+            )
         ]
     labels = page_labels(state, [pair for found in reworked.values() for pair in found])
     names, waiting = _names(images, values, frozen, name_scope(state))
@@ -2308,19 +2533,22 @@ def rows_shown(
     finds = {piece.name: f"find-{number}" for number, piece in enumerate(open_pieces, 1)}
     choices_at = {piece.name: f"card-{number}" for number, piece in enumerate(open_pieces, 1)}
     folds = {piece.name: f"fix-{number}" for number, piece in enumerate(open_pieces, 1)}
+    # A row's boxes, its questions and its type are on its first open school card; a split row's
+    # note has them only where no school card is open.
     first_of_row: dict[str, str] = {}
-    for piece in open_pieces:
+    for piece in sorted(open_pieces, key=split_note):
         first_of_row.setdefault(piece.key, piece.name)
     confirm_on: dict[tuple[str, str, str], str] = {}
     asking: dict[tuple[str, str, str], list[Piece]] = {}
     for piece in open_pieces:
         for field in sorted(confirm_fields(piece)):
-            # A date's question is its own piece's, on its card; any other field's is its
-            # row's, on the row's first open card. One a selected joined note brought has a
-            # subject of its own (``confirm_of``) and is asked on the card the note joins.
+            # A date's question is its own piece's, on its card, and so is any question of a split
+            # row's note (``asked_apart``); any other field's is its row's, on the row's first open
+            # school card. One a selected joined note brought has a subject of its own
+            # (``confirm_of``) and is asked on the card the note joins.
             whose = confirm_owner(piece, field)
             asked = (whose, field, confirm_of(piece, field))
-            apart = field in PIECE_FIELDS or bool(noting(piece, field))
+            apart = asked_apart(piece, field) or bool(noting(piece, field))
             confirm_on.setdefault(asked, piece.name if apart else first_of_row[piece.key])
             asking.setdefault(asked, []).append(piece)
     previews = {e.dest: e for e in state.preview}
@@ -2360,10 +2588,9 @@ def rows_shown(
         for (whose, field, subject), host in confirm_on.items():
             if host != piece.name:
                 continue
-            fold = folds[host] if field in PIECE_FIELDS else folds[first_of_row[whose]]
             # A row's question stands for every open piece unsure of that field under the
-            # same subject, and a date's for its own piece, as "Still to answer" and the save
-            # read them.
+            # same subject, and a date's and any of a split row's note for its own piece, as
+            # "Still to answer" and the save read them.
             askers = asking[(whose, field, subject)]
             notes = noting(askers[0], field)
             # The card's own confirmation, given with no marking note ticked, travels hidden
@@ -2372,7 +2599,7 @@ def rows_shown(
             kept = bool(notes) and alone in values and (whose, field, alone[1]) not in confirm_on
             checks.append(
                 dataclasses.replace(
-                    confirm_question(askers[0], field, values, fold),
+                    confirm_question(askers[0], field, values, folds[host]),
                     about=about
                     + "".join(
                         SAID["note_place"].format(place=card_text(places, card))
@@ -2421,9 +2648,11 @@ def rows_shown(
             piece_choices,
             finds[piece.name],
             piece.name in state.defaults and piece.name not in state.stored,
-            piece.name in state.validation.of(piece.name).stale,
-            SAID["lost_correction"] if piece.name in state.lost | retaken else None,
+            piece.name in state.validation.of(piece.name).stale
+            and not _choices_changed(state, piece),
+            _asks_again(state, piece, retaken, suggested),
             choices_at[piece.name],
+            question=_destination_question(state, piece),
         )
         kind = None
         if own:
@@ -2468,6 +2697,7 @@ def rows_shown(
         placed: set[str] = set()
         still_any = False
         still_names: set[str] = set()
+        group_due_open = False
         for dest, names_there in state.validation.destinations.items():
             if not set(names_there) <= set(unit.unit) or dest not in previews:
                 continue
@@ -2476,6 +2706,7 @@ def rows_shown(
             still = _still_open(entry, members, values, waiting, corrections)
             still_any = still_any or bool(still)
             still_names.update(still)
+            group_due_open = group_due_open or ("due" in still and len(entry.pieces) > 1)
             said_open = (
                 None
                 if not still
@@ -2554,6 +2785,7 @@ def rows_shown(
                 or (
                     unit_name(unit.unit) in state.ready_answered
                     and still_names <= ONE_PRESS_QUESTIONS
+                    and not group_due_open
                 )
             )
         )
@@ -2576,15 +2808,23 @@ def rows_shown(
             unit_name(unit.unit) in digests and not destination_asked and not unit.refusals
         )
         tick_kept = destination_asked and is_selected
-        if tick_kept:
+        # A group asked whether its teacher's note is homework saved before draws its tick
+        # unselected too, signed the same way: ticked and saved with the question open, it is
+        # held, stays selected and asks.
+        tick_offered = destination_asked and bool(_asked_as(blocks) & OCCURRENCE_QUESTIONS)
+        if tick_kept or tick_offered:
             kept_ticks.add(unit_name(unit.unit))
         shown_units.append(
             UnitShown(
                 unit_name(unit.unit),
                 tuple(block for _, block in blocks),
-                has_destination or tick_kept,
+                has_destination or tick_kept or tick_offered,
                 is_selected and (has_destination or tick_kept),
-                _waits(unit),
+                _waits(
+                    unit,
+                    _asked_as(blocks),
+                    [_changed_said(state, state.by_name[n], suggested) for n in unit.stale],
+                ),
                 refusals,
                 tuple(shown_offers),
                 f"leave-{number}",
@@ -2597,7 +2837,7 @@ def rows_shown(
                 tuple(
                     OPEN_NAMES[question]
                     for question in sorted(
-                        {*still_names, *(("destination",) if destination_asked else ())}
+                        {*still_names, *(_asked_as(blocks) if destination_asked else ())}
                     )
                 ),
                 unreviewed,
@@ -2610,8 +2850,19 @@ def rows_shown(
     )
     shown_units = _unresolved_ticks(shown_units, unresolved or {})
     marks = own | {state.by_name[name].key for name in own if name in state.by_name}
-    names, splits, shown_units, not_carried, beyond_its_save = _carried(
-        names, splits, shown_units, choices or {}, conflicted or {}, marks
+    again = frozenset(answer_field(kind, subject) for kind, subject in state.asked_again)
+    unasked = frozenset(answer_field(kind, subject) for kind, subject in dates_unasked)
+    names, splits, shown_units, not_carried, beyond_its_save, dates_changed = _carried(
+        names,
+        splits,
+        shown_units,
+        choices or {},
+        conflicted or {},
+        marks,
+        again,
+        among,
+        state.cleared,
+        unasked,
     )
     asked_fields: list[tuple[str, Sequence[str]]] = [
         *((q.field, [o[0] for o in q.options]) for q in names),
@@ -2669,12 +2920,16 @@ def rows_shown(
                         asked_fields.append((EMPTY + box.subject, (EMPTY_VALUE,)))
             for question in block.questions:
                 asked_fields.append((question.field, [o[0] for o in question.options]))
+                if clearing := _clearing(question.field, state.cleared):
+                    asked_fields.append((CLEARED_SHOWN + question.field, sorted(clearing)))
                 signed_marks += question.marks
     if shown_signed is not None:
-        # The words its post's page signed as shown travel as signed, whatever the boxes hold.
-        asked_fields += [(SHOWN + box, signed) for box, signed in shown_signed.items()]
-        # So do the words it signed as the basis of its choices.
-        asked_fields += [(BASIS + box, signed) for box, signed in (basis_signed or {}).items()]
+        # The words its post's page signed as shown travel as signed, and so do those it signed as
+        # the basis of its choices, apart from a class its box doesn't hold.
+        shown_on = _still_held(shown_signed, corrections)
+        asked_fields += [(SHOWN + box, signed) for box, signed in shown_on.items()]
+        based_on = _still_held(basis_signed or {}, corrections)
+        asked_fields += [(BASIS + box, signed) for box, signed in based_on.items()]
     # An answer sent twice is marked below (``_answers_twice``) with the values sent.
     answers_asked = {name for name, _ in asked_fields if name.startswith("answer:")}
     signed_marks += [
@@ -2745,6 +3000,8 @@ def rows_shown(
         _first_open(names, splits, shown_units),
         not_carried=not_carried,
         beyond_its_save=beyond_its_save,
+        dates_changed=dates_changed,
+        asked_again=again,
         offered={
             field: frozenset(values)
             for field, values in asked_fields
@@ -2764,6 +3021,23 @@ def _drawn_unsigned(
     key, field = json.loads(subject)
     fields = corrections.get(key, {})
     return field in fields and shown_digest(fields[field]) not in shown_signed.get(subject, ())
+
+
+def _still_held(
+    signed: Mapping[str, tuple[str, ...]], corrections: Corrections
+) -> dict[str, tuple[str, ...]]:
+    """The signatures of a post's page, by its boxes' subjects, that a page carrying them signs
+    again: each one, whatever its box holds, but a class box's only while the box holds the class
+    signed. With another class in it, the class as read or none, the page's choices are made for
+    that, so the class signed counts as changed when it is typed again
+    (``ReviewPost.unbased``)."""
+    kept = {}
+    for subject, digests in signed.items():
+        key, field = json.loads(subject)
+        fields = corrections.get(key, {})
+        if field != "course" or (field in fields and shown_digest(fields[field]) in digests):
+            kept[subject] = digests
+    return kept
 
 
 def _selected_by_default(state: ReviewState, unit: UnitCheck) -> bool:
@@ -3011,7 +3285,11 @@ def _carried(
     choices: Mapping[str, tuple[str, ...]],
     conflicted: Mapping[str, tuple[str, ...]],
     marks: frozenset[str] = frozenset(),
-) -> tuple[list[NameQuestion], tuple[Question, ...], list[UnitShown], bool, bool]:
+    asked_again: frozenset[str] = frozenset(),
+    among: Mapping[str, frozenset[str]] | None = None,
+    cleared: Mapping[str, str] | None = None,
+    unasked: frozenset[str] = frozenset(),
+) -> tuple[list[NameQuestion], tuple[Question, ...], list[UnitShown], bool, bool, bool]:
     """Everything on the page that asks, as a refused press sent it, for an instruction conflict or
     a kept row that isn't on the record: its choices checked as posted, "Not saved yet." on each
     that differs from what the record shows, and the conflict's sentence in its own fieldset;
@@ -3022,11 +3300,21 @@ def _carried(
     marks what's shown and changes no field or option the page signs, so the next post meets every
     check as it would. The groups' ticks come back as posted through ``selected``, with
     no such note: they aren't answers the record holds, and beside "Save this assignment" it would
-    read as about the homework."""
+    read as about the homework. A due-date answer chosen among other dates than its question
+    offers (``asked_again``, by field) is never checked as posted: the question is asked again
+    with nothing chosen. So is one posted from a page that signed other answers for its
+    question than the question offers here (``among``, by field, the answers that page signed),
+    whatever their order and whichever press brings the choices back, or from one drawn before
+    the question was last cleared (``cleared``). The last value returned
+    says whether there was one; such an answer never counts among the choices the page can't
+    show, whether or not the date it names is offered. An answer whose question the press doesn't
+    ask, though this page still draws it (``unasked``, by field), is drawn unchosen too, and
+    counts as neither."""
     if not choices:
-        return list(names), tuple(splits), list(units), False, False
+        return list(names), tuple(splits), list(units), False, False, False
     seen: set[str] = set()
     lost: list[bool] = []
+    asked_anew: list[str] = []
 
     def as_posted(
         field: str, options: tuple[tuple[str, str, bool], ...]
@@ -3053,7 +3341,18 @@ def _carried(
         )
         if asked.field not in choices:
             return asked
-        options = as_posted(asked.field, asked.options)
+        if asked.field in unasked:
+            seen.add(asked.field)
+            return asked
+        signed = (among or {}).get(asked.field)
+        offered = frozenset(value for value, _, _ in asked.options)
+        offered |= _clearing(asked.field, cleared or {})
+        if asked.field in asked_again or (signed is not None and signed != offered):
+            asked_anew.append(asked.field)
+            seen.add(asked.field)
+            options = asked.options
+        else:
+            options = as_posted(asked.field, asked.options)
         notes = ((SAID["conflict"], ""), *asked.notes) if asked.field in conflicted else asked.notes
         return dataclasses.replace(
             asked, options=options, notes=notes, unsaved=differs(asked.options, options)
@@ -3128,6 +3427,7 @@ def _carried(
         carried_units,
         bool(lost) or bool(gone),
         bool(lost) or not all(the_saves(field) for field in gone),
+        bool(asked_anew),
     )
 
 
@@ -3194,7 +3494,7 @@ def _type_lines(
     out = []
     for piece in pieces:
         text, target = (
-            (SAID["choose_first"], "")
+            (_choose_first(state, piece), "")
             if piece.name in asks_where
             else _type_line(state, piece, labels, places, previews)
         )
@@ -3220,7 +3520,7 @@ def _type_line(
     dest = None if value is None else dest_key(piece, value)
     names = None if dest is None else state.validation.destinations.get(dest)
     if dest is None or not names or piece.name not in names:
-        return SAID["choose_first"], ""
+        return _choose_first(state, piece), ""
     members = [state.by_name[n] for n in names]
     row = state.rows.get(dest[1]) if dest[0] != "new" else None
     question = kind_question(dest, members, row, state.kinds)
@@ -3357,6 +3657,91 @@ def _still_open(
     return still
 
 
+def _choices_changed(state: ReviewState, piece: Piece) -> bool:
+    """Whether the piece's destination is refused because it names other saved assignments
+    than its teacher's note card offers (``stands_beside``): its card says so in place of the
+    line for a choice the page stopped offering."""
+    value = state.mapping.get(piece.name)
+    return (
+        value is not None
+        and piece.name in state.validation.of(piece.name).stale
+        and not stands_beside(piece, value, state.rows, state.picks)
+    )
+
+
+def _asks_again(
+    state: ReviewState,
+    piece: Piece,
+    retaken: frozenset[str],
+    suggested: Mapping[str, str] | None,
+) -> str | None:
+    """Why a card asks where it goes again, if it does: its corrections changed since the
+    choice, or the choice was made beside other saved assignments than its card lists."""
+    if piece.name in state.lost | retaken:
+        return SAID["lost_correction"]
+    return _changed_said(state, piece, suggested)
+
+
+def _changed_said(
+    state: ReviewState, piece: Piece, suggested: Mapping[str, str] | None = None
+) -> str | None:
+    """What a card says where its destination is refused for a changed list
+    (``_choices_changed``): to choose one where the destination is a page default the parent
+    left as it was (``ReviewState.defaulted``, or the refused destination is the one the
+    press sent unchanged as its page's default, ``suggested``), to choose again where
+    the parent chose it or it was kept before; nothing for any other card."""
+    if not _choices_changed(state, piece):
+        return None
+    sent = (suggested or {}).get(piece.name)
+    untouched = piece.name in state.defaulted or (
+        sent is not None and sent == value_json(state.mapping[piece.name])
+    )
+    return SAID["default_changed" if untouched else "choices_changed"]
+
+
+def _choose_first(state: ReviewState, piece: Piece) -> str:
+    """What a line that waits for a piece's destination says: the question it asks, by name
+    where it asks about an earlier occurrence of its teacher's note."""
+    question = _destination_question(state, piece)
+    if question in OCCURRENCE_QUESTIONS:
+        return f"Answer {OPEN_NAMES[question]} first."
+    return SAID["choose_first"]
+
+
+def destination_question(piece: Piece, rows: Mapping[str, SavedRow], listed_saved: int) -> str:
+    """How a piece's destination question is named (``PieceControl.question``), given the
+    saved assignments on record and how many of them its card lists as choices: by the School
+    text review's questions where the piece lists an earlier occurrence of its teacher's note,
+    "same" with one saved assignment among its choices and "which" with several. Where one saved
+    assignment alone holds its words under its own school day for the class its card has
+    (``holds_note``), or none does and one holds them for the class it was read under
+    (``holding_for_note``), that is this occurrence, not an earlier one, and the question stays
+    "where it goes"; where two or more do, the family is asked which homework it is."""
+    found = listed_among(piece, rows)
+    holding = sum(holds_note(piece, row) for row in found) or len(holding_for_note(piece, rows))
+    if holding > 1:
+        return "which_homework"
+    if holding or not earlier_occurrences(piece, rows):
+        return "destination"
+    return "same_homework" if listed_saved == 1 else "which_homework"
+
+
+def _destination_question(state: ReviewState, piece: Piece) -> str:
+    """A piece's destination question by name (``destination_question``), for the review's
+    record and the saved assignments its card lists."""
+    saved = [e for e in state.entries.get(piece.name, []) if e.stands_for is not None]
+    return destination_question(piece, state.rows, len(saved))
+
+
+def _asked_as(blocks: Iterable[tuple[int, BlockShown]]) -> set[str]:
+    """How a group whose destination is asked names that question: as each of its cards with
+    no choice made names its own, or as where it goes."""
+    names = {
+        card.control.question for _, block in blocks for card in block.cards if card.control.asks
+    }
+    return names or {"destination"}
+
+
 def _from_a_note(piece: Piece) -> bool:
     """Whether a piece was read from a teacher's note."""
     return piece.reading is not None and piece.reading.teacher_note is not None
@@ -3378,12 +3763,27 @@ def _note_standing(pieces: Iterable[Piece]) -> str:
     return ""
 
 
-def _waits(unit: UnitCheck) -> tuple[str, ...]:
+def _waits(
+    unit: UnitCheck, asked: Collection[str] = (), changed: Collection[str | None] = ()
+) -> tuple[str, ...]:
+    """What a group waits for. Where every card of it with no choice made asks one question
+    about an earlier occurrence of its teacher's note (``asked``), the line names it. Where
+    each refused choice of it was made beside other saved assignments than its card lists
+    (``changed``, what each such card says, ``_changed_said``), the line says what those
+    cards say: to choose one where each was a page default, and otherwise to choose again."""
     out = []
     if unit.unanswered:
-        out.append(SAID["choose_each"])
+        named = set(asked)
+        if len(named) == 1 and named <= OCCURRENCE_QUESTIONS:
+            out.append(f"Answer {OPEN_NAMES[named.pop()]}.")
+        else:
+            out.append(SAID["choose_each"])
     if unit.stale:
-        out.append(SAID["choose_again"])
+        told = [line for line in changed if line is not None]
+        if not told or len(told) != len(changed):
+            out.append(SAID["choose_again"])
+        else:
+            out.append(told[0] if len(set(told)) == 1 else SAID["choices_changed"])
     if unit.refusals:
         out.append(SAID["stays_open"])
     return tuple(out)

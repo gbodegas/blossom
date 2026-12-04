@@ -26,8 +26,8 @@ from blossom.captures import Author
 from blossom.reconciliation import SourceChannel
 
 DecisionKind = Literal["same", "different", "which", "report_placed", "renamed"]
-"""What a parent said about a school row: the same homework as hers, different homework
-with the same title, which of several it is, which one a single report is about, or
+"""What a parent said about a school row: the same homework as hers, different homework than
+any its question listed, which of several it is, which one a single report is about, or
 homework already here under another name."""
 DECISION_KINDS: Final = ("same", "different", "which", "report_placed", "renamed")
 CREATION: Final = re.compile(r"[0-9a-f]{32}")

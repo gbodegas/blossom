@@ -14,3 +14,9 @@ different work, which is for a person to say.
 def pair(course: str, title: str) -> tuple[str, str]:
     """The course and title as the record matches them: their words, single-spaced."""
     return " ".join(course.split()), " ".join(title.split())
+
+
+def reads_the_same(one: tuple[str, str], other: tuple[str, str]) -> bool:
+    """Whether two classes and titles read the same to a person: apart from spacing and case.
+    It decides how a review words a choice, and never which homework a card is."""
+    return [name.casefold() for name in pair(*one)] == [name.casefold() for name in pair(*other)]

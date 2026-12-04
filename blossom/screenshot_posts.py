@@ -42,6 +42,7 @@ from blossom.screenshot_page import (
     signed_option,
 )
 from blossom.screenshot_review import (
+    CLEARED_SHOWN,
     OLD_DATES,
     PIECE_DATES,
     ROW_FIELDS,
@@ -55,6 +56,7 @@ from blossom.screenshot_review import (
     field_most,
     instruction_index,
     joined_of,
+    offered_digest,
     typed_day,
     usable_correction,
     value_json,
@@ -64,6 +66,7 @@ from blossom.screenshot_review import (
 )
 from blossom.screenshot_save import (
     ReviewState,
+    box_texts,
     canonical,
     confirm_fields,
     confirm_of,
@@ -74,6 +77,7 @@ from blossom.screenshot_save import (
     own_wordless,
     piece_digest,
     read_digest,
+    words_kept_as_read,
 )
 from blossom.stores.import_drafts import AnswerToKeep
 
@@ -120,7 +124,18 @@ class ReviewPost:
     withdrawn: tuple[tuple[str, str], ...] = ()
     """Each confirmation, instruction choice or "These are her homework" the page asked for and
     the press left blank, by kind and subject: a box left unticked takes back the answer it
-    held."""
+    held. A joined note's tick the press's own typed class takes back is among them
+    (``typing_asks_again``)."""
+    taken_back: frozenset[tuple[str, str]] = frozenset()
+    """The due-date answers the review held or this press sent that don't stand under it, by kind
+    and subject: its page shows none of them."""
+    dates_moved: frozenset[tuple[str, str]] = frozenset()
+    """Those of them this press sent: a page that asks one again says that the available dates
+    changed, unless it is in ``dates_unasked``, and a Save holds its cards."""
+    dates_unasked: frozenset[tuple[str, str]] = frozenset()
+    """Those of ``dates_moved`` whose question isn't asked under this press, as where it sent one
+    of its cards elsewhere: a page that still draws one chooses nothing and says nothing of the
+    dates."""
     ticked: bool = True
     """Whether the press posted the page's ticks; an offer or a found row posts none."""
     too_long: tuple[tuple[str, str], ...] = ()
@@ -138,6 +153,10 @@ class ReviewPost:
     choices: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
     """Each signed question's posted values, a checkbox left unticked among them as no values, for
     the page to show them as they were sent. A radio left empty isn't a choice, and isn't here."""
+    among: Mapping[str, frozenset[str]] = dataclasses.field(default_factory=dict)
+    """Each due-date question this post answers, by its field, with the answers its page signed
+    for it: the answer was chosen among those, and a page shows it chosen only while its
+    question offers exactly those."""
     unresolved: tuple[str, ...] = ()
     """Each instruction question, by its field, whose posted choice names a kept row that isn't on
     the record: the press is refused whole, as a conflict is, and its typing and the choices that
@@ -181,11 +200,12 @@ class ReviewPost:
     shown_signed: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
     """Each correction its page signed as shown on the card, by its box's subject, with the digests
     signed: a page that signs this post's digests in place of its own signs these as they stand,
-    so words a review showed stay reviewed until a page signs its own."""
+    so words a review showed stay reviewed until a page signs its own, a class only while its box
+    holds it."""
     basis_signed: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
     """Each correction its page signed as the basis of the choices it carries and not as shown
     (``BASIS``: the words a plain load drew), by its box's subject, with the digests signed: a
-    page carrying this post's signatures carries these too."""
+    page carrying this post's signatures carries these too, by the same rule."""
     unbased: frozenset[tuple[str, str]] = frozenset()
     """Each correction, by key and field, whose words its page signed neither as shown nor as the
     basis of its choices: words changed since the page's choices were made."""
@@ -194,7 +214,8 @@ class ReviewPost:
     default, left unchosen by this press: the page it returns chooses nothing for them."""
     retaken: frozenset[str] = frozenset()
     """The cards, by piece name, whose destination this press's own typing left offered only
-    through the card as read: taken back from its answers, and asked again."""
+    through the card as read, or recorded for the class a teacher's note was read under and not
+    for the class typed: taken back from its answers, and asked again."""
     chosen_here: frozenset[str] = frozenset()
     """The cards, by piece name, whose posted destination differs from the one its page signed as
     shown chosen, a card its page showed with none chosen included: the family's choice on this
@@ -253,10 +274,11 @@ class ReviewPost:
     @property
     def carries_its_page(self) -> bool:
         """Whether this press, whichever it is, Save included, is refused whole before any store
-        (``refused``), so its page's signatures and digests travel on as signed: no word typed on
-        it is signed as shown, no destination is taken back, and a Save from the page it returns
-        with that typing is refused as not reviewed. What was chosen and reviewed stands, and the
-        next accepted press decides on the words it finds."""
+        (``refused``), so its page's signatures and digests travel on as signed, a class only
+        while its box holds it: no word typed on it is signed as shown, no destination is taken
+        back, and a Save from the page it returns with that typing is refused as not reviewed.
+        What was chosen and reviewed stands, and the next accepted press decides on the words it
+        finds."""
         return self.refused
 
 
@@ -457,10 +479,16 @@ def _answer(
     subject: str,
     value: str,
     corrections: Corrections,
+    among: Collection[str] | None = None,
 ) -> AnswerToKeep:
+    """An answer as it is kept. A due-date answer is kept with the digest of the answers its
+    page offered, with the clearings it signed (``among``, ``offered_digest``): it stands only
+    while those are the answers offered and the question isn't cleared again."""
     piece = state.by_name.get(subject) if kind == "destination" else None
     if piece is not None:
         digest = piece_digest(piece, corrections)
+    elif kind == "due" and among is not None:
+        digest = offered_digest(among)
     else:
         row = _row_of(state, kind, subject)
         digest = correction_digest(None if row is None else corrections.get(row))
@@ -813,7 +841,7 @@ def read_review(
             value = _destination(values[0])
         else:
             value = values[0]
-        answers.append(_answer(state, kind, subject, value, corrections))
+        answers.append(_answer(state, kind, subject, value, corrections, _among(offered, name)))
     blank = [
         _field(name)
         for name in offered
@@ -863,6 +891,7 @@ def read_review(
             **_posted_choices(offered, chosen, rest),
             **{name: () for name in (*twice, *left_open) if name.startswith("answer:")},
         },
+        among={name: _among(offered, name) for name in chosen if name.startswith(DUE_ANSWER)},
         unresolved=tuple(unresolved),
         dropped=folded.dropped,
         sent_twice=sent_twice,
@@ -935,6 +964,12 @@ def read_review(
     )
 
 
+def _among(offered: Mapping[str, frozenset[str]], name: str) -> frozenset[str]:
+    """What an answer was chosen among, as its page signed it: the answers offered and, for a
+    due-date question cleared before that page, the clearings counted then."""
+    return offered[name] | offered.get(CLEARED_SHOWN + name, frozenset())
+
+
 def _subject(key: str, field: str) -> str:
     """A box's subject, as the signed list names it after ``SHOWN`` or ``BASIS``."""
     return json.dumps([key, field], separators=(",", ":"))
@@ -991,6 +1026,9 @@ def _posted_choices(
         },
     }
 
+
+DUE_ANSWER: Final = "answer:due:"
+"""How the field of a due-date answer begins (``answer_field``)."""
 
 BOX_PREFIXES: Final = ("correct:", "refused:", "none:")
 """The fields of the fold, by prefix: a box, a date Blossom couldn't read carried back beside
@@ -1452,12 +1490,12 @@ def shape_four(state: ReviewState, corrections: Corrections) -> dict[str, dict[s
         if (piece.key, "course") not in boxes:
             boxes[(piece.key, "course")] = piece.course
             boxes[(piece.key, "title")] = piece.title
-            for index, text in enumerate(read.texts):
+            for index, text in enumerate(box_texts(piece)):
                 boxes[(piece.key, f"instruction:{index}")] = text if words is None else words
         own = own_wordless(piece)
         for card in own:
             boxes[(piece.key, wordless_field(card))] = "" if words is None else words
-        bare = [c for c in read.bare if c in piece.cards]
+        bare = [c for c in read.bare if c in piece.cards and not words_kept_as_read(piece)]
         worded = any(c not in read.wordless and c not in read.bare for c in piece.cards)
         if words is not None and not worded and not own and bare:
             added.setdefault(piece.key, {})[wordless_field(bare[0])] = canonical(words)

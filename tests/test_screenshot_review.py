@@ -975,7 +975,9 @@ def test_a_set_aside_note_row_never_carries_to_a_sibling_task_from_the_same_card
 def test_an_undated_note_is_never_preselected_already_saved_by_its_name_and_words() -> None:
     """An undated note's words with its class and title don't tell one week's note from the
     next, so a saved row of that name holding those words is neither listed nor preselected:
-    the note is new work, on a new slot."""
+    the note is new work, on a new slot. Where the row keeps those words under another school
+    day it is an earlier occurrence: listed, never preselected, and the note starts on no
+    choice."""
     note = homework_card(
         badge=None, course="Math 8", title="Practice set", instruction=None, footer=None
     )
@@ -986,10 +988,15 @@ def test_an_undated_note_is_never_preselected_already_saved_by_its_name_and_word
     assert p.due is None
     saved = SavedRow("assignment-practice-set", p.course, p.title, None, None, p.words)
 
+    words = " ".join(p.reading.teacher_note.words.split())
+    earlier = dataclasses.replace(saved, noted=frozenset({(words, date(2026, 11, 9))}))
+
     assert review.listed(p, [saved]) == []
     assert review.defaults([p], groups_of(p), rows_of(saved), [], {}, nothing_writes) == {
         p.name: {"new": 1}
     }
+    assert review.listed(p, [earlier]) == [earlier]
+    assert review.defaults([p], groups_of(p), rows_of(earlier), [], {}, nothing_writes) == {}
 
 
 def test_a_formal_undated_piece_is_preselected_already_saved() -> None:
@@ -1481,3 +1488,16 @@ def test_one_option_left_unchosen_is_asked() -> None:
 
     assert asked.asks
     assert not chosen.asks
+
+
+def test_a_card_from_the_schools_list_fills_a_missing_due_date_with_no_question() -> None:
+    """A card read from the school's list that lands on a saved assignment with no due date
+    asks no due date and writes its own: the choice of keeping no due date is asked only of
+    a teacher's note."""
+    card = piece("a", FRI)
+    saved = row("r1", None)
+
+    asked = review.date_questions(("id", "r1"), [card], saved)
+
+    assert asked == []
+    assert review.written_dates([card], saved, asked, {}) == (FRI, None, True)

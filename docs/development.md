@@ -795,8 +795,9 @@ When the record can't tell which homework a row is about, the card asks. That
 happens when the row has the class and title of homework made from her note
 and no parent has said yet whether it's the same homework, or when two or more
 saved assignments share the row's class and title and its due date doesn't
-pick out exactly one. The card lists each of them and "Different homework with
-the same title", and nothing is chosen in advance. Same homework puts the
+pick out exactly one. The card lists each of them and "Different homework",
+which adds "with the same title" where every one listed has the card's class
+and title, and nothing is chosen in advance. Same homework puts the
 school's dates, reports, and instructions on her assignment and leaves her
 note and her dates alone; a school date that differs is kept beside hers.
 Different homework makes the school's own assignment, whose id comes from a
@@ -893,7 +894,13 @@ writes nothing, and "Review changes" does the same at any time; "Edit" and
 are not kept. A saved task keeps the note's words as one of the school's
 instructions under the school day it was first listed under, and the next
 paste of the same text finds it by its class, those words, and that day,
-whatever its title or due date, and says it is saved already. A note with a
+whatever its title or due date, and says it is saved already. The day the
+words were first kept under has no recorded class, so it also counts for a
+note linked there from another class: where a card was sent to another class's
+assignment with "Find", its note ticked and saved, the same list pasted again
+is saved already and writes nothing. A further school day counts for the class
+it was remembered for. A note of another class with the same words on that day
+starts unticked above its card, and read alone it is asked about. A note with a
 line only shaped like a day, a Missing line, a card, or a mail program's date
 line is read as no task and stays whole under text that needs review.
 Homework screenshots read a card
@@ -901,7 +908,11 @@ with a class and words, no label and no due line, under a day heading, as a
 teacher's note by the same rules, with that review's own ticks, title and
 date corrections, and recognition by words and school day; its words are
 shown there and not edited, and one with no day heading above it is listed
-with the cards whose date couldn't be told.
+with the cards whose date couldn't be told. A note that joins a school card
+there adds its words and school day only where its own tick is selected.
+Typing in the card's Instructions box changes or empties the card's own
+words and leaves the note's, even where the two read the same; it never
+selects the note.
 
 The teacher's instruction under a card is the school's, kept apart from
 anyone's note, line breaks and all, once for its assignment however many

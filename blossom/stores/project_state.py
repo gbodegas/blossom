@@ -1242,6 +1242,23 @@ class ProjectStateStore(
             for assignment_id, said in (reports or {}).items():
                 self._record_status_reports_locked(assignment_id, said)
 
+    def set_due_source(self, assignment_id: str, source: SourceChannel | None) -> None:
+        """Record where an assignment's due date came from, or that nothing on record says, leaving
+        its other origins as they are: the one write that can leave an assignment with none. A
+        caller inside ``comparing_and_writing`` is joined, as ``put_on_record`` joins it."""
+        with self._lock, self._writing():
+            found = self._connection.execute(
+                "SELECT origins FROM assignments WHERE assignment_id = ?", (assignment_id,)
+            ).fetchone()
+            origins = {} if found is None or found[0] is None else json.loads(str(found[0]))
+            origins.pop("due_date", None)
+            if source is not None:
+                origins["due_date"] = source.value
+            self._connection.execute(
+                "UPDATE assignments SET origins = ? WHERE assignment_id = ?",
+                (json.dumps(origins) if origins else None, assignment_id),
+            )
+
     def record_status_reports(self, assignment_id: str, reports: Iterable[StatusReport]) -> None:
         """Keep what a school channel reported about one assignment, once per day, status, and
         date as written, and set the row's reported status from the latest report, in one
@@ -2312,6 +2329,7 @@ class ProjectStateStore(
         """Write each row, over the row with its id when there is one. A note or origins
         the new row lacks leave the saved ones standing: a row written without them, a
         set read from a file among them, never erases what a parent or a paste put there.
+        ``set_due_source`` is how a due date's source is taken off the record.
 
         A school note, by the ``note_by`` rule, is never written to the note field. It
         is kept as the school's instruction, by the store's rule, which refuses the
@@ -2322,6 +2340,7 @@ class ProjectStateStore(
         for given in assignments:
             assignment = given
             instruction: tuple[str, object] | None = None
+            self._take_back_due_answers_locked(given.assignment_id, given.due_date)
             if school_note(given.note, given.origins):
                 origins = dict(given.origins)
                 mark = origins.pop("note", None)
@@ -2376,6 +2395,39 @@ class ProjectStateStore(
                 self._keep_note_as_instruction_locked(
                     given.assignment_id, instruction[0], instruction[1], initial=initial
                 )
+
+    def _take_back_due_answers_locked(self, assignment_id: str, due: date | None) -> None:
+        """Where a write moves a saved assignment's due date, delete each screenshot review's
+        due-date answer for that assignment, in the write's own transaction: it was chosen
+        beside the date that moves, so the review asks again, also where the date moves back
+        before the review is opened. One clearing is counted in every open review, whether or
+        not it holds an answer, since a page of it may show one no press has kept. No review's
+        version or revision is raised."""
+        saved = self._connection.execute(
+            "SELECT due_date FROM assignments WHERE assignment_id = ?", (assignment_id,)
+        ).fetchone()
+        if saved is None or saved[0] == (None if due is None else due.isoformat()):
+            return
+        if not self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'import_draft_answers'"
+        ).fetchone():
+            # The reviews' store makes its tables when it is first opened on the file.
+            return
+        # A subject's start, as ``subject_for`` writes it: the destination, then its cards.
+        starts = json.dumps([["id", assignment_id]], separators=(",", ":"))[:-1] + ","
+        self._connection.execute(
+            "DELETE FROM import_draft_answers WHERE kind = 'due' "
+            "AND substr(subject, 1, length(?)) = ?",
+            (starts, starts),
+        )
+        self._connection.execute(
+            "INSERT INTO import_draft_answers (draft_id, kind, subject, value, digest) "
+            "SELECT draft_id, 'cleared', ?, '1', '' FROM import_drafts "
+            "WHERE closed_at IS NULL AND kind = 'homework_screenshot' "
+            "ON CONFLICT (draft_id, kind, subject) DO UPDATE SET "
+            "value = CAST(value AS INTEGER) + 1",
+            (json.dumps(["id", assignment_id], separators=(",", ":")),),
+        )
 
     def is_empty(self) -> bool:
         """Whether nothing is on record yet: no assignment, and no claim about one."""

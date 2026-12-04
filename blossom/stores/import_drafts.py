@@ -287,7 +287,8 @@ class ReviewChanged(RuntimeError):
 
 
 class ProgressBehind(RuntimeError):
-    """Another save for later landed since the page was made. Nothing was stored."""
+    """Another press moved the saved progress on, or cleared a due-date answer, since the page was
+    made or the review was read. Nothing was stored."""
 
 
 class DraftFrozen(RuntimeError):
@@ -360,12 +361,14 @@ class ReviewAnswers(NamedTuple):
 
 class Carry(NamedTuple):
     """What a change of readings does to the review: the answers it clears, by kind and
-    subject, the piece names it marks, and the row keys it sets aside or asks about again."""
+    subject, the piece names it marks, the row keys it sets aside or asks about again, and the
+    due-date questions it clears an answer of, as ``COUNT_CLEARING`` counts them."""
 
     delete: frozenset[tuple[str, str]] = frozenset()
     marks: frozenset[str] = frozenset()
     aside_insert: frozenset[str] = frozenset()
     aside_delete: frozenset[str] = frozenset()
+    cleared: frozenset[str] = frozenset()
 
 
 CarryFunction = Callable[
@@ -494,8 +497,23 @@ IMAGE_OF: Final = (
 """What a result is checked against: one image row's id, hash, attempt and reading."""
 RAISE_VERSION: Final = "UPDATE import_drafts SET version = version + 1 WHERE draft_id = ?"
 ANSWERS_OF: Final = (
-    "SELECT kind, subject, value, digest FROM import_draft_answers WHERE draft_id = ?"
+    "SELECT kind, subject, value, digest FROM import_draft_answers "
+    "WHERE draft_id = ? AND kind != 'cleared'"
 )
+"""A draft's answers. The counts of clearings kept beside them (``COUNT_CLEARING``) are none."""
+CLEARINGS_OF: Final = (
+    "SELECT subject, value FROM import_draft_answers WHERE draft_id = ? AND kind = 'cleared'"
+)
+"""How often each due-date question of a draft was cleared."""
+COUNT_CLEARING: Final = (
+    "INSERT INTO import_draft_answers (draft_id, kind, subject, value, digest) "
+    "VALUES (?, 'cleared', ?, '1', '') ON CONFLICT (draft_id, kind, subject) DO UPDATE SET "
+    "value = CAST(value AS INTEGER) + 1"
+)
+"""One clearing of a due-date question counted, under the saved assignment or the new slot it is
+about. It is a row of its own kind and no answer: a page signs the count beside the question, so
+an answer from a page drawn before a clearing is told from one given since. It goes with the
+draft's answers when the draft closes or expires."""
 KEEP_ANSWER: Final = (
     "INSERT INTO import_draft_answers (draft_id, kind, subject, value, digest) "
     "VALUES (?, ?, ?, ?, ?) ON CONFLICT (draft_id, kind, subject) DO UPDATE SET "
@@ -1098,6 +1116,40 @@ class ImportDraftsStore:
                 progress_revision=self._selection_locked(draft_id, revision, selection, now)
             )
 
+    def take_back_due_answers(
+        self,
+        student_id: str,
+        draft_id: str,
+        *,
+        version: int,
+        progress_revision: int,
+        cleared: Mapping[str, str],
+        subjects: Collection[str],
+        counted: Collection[str] = (),
+        wait: float = STORE_WAIT_SECONDS,
+    ) -> None:
+        """Delete these due-date answers, by subject, at the page's version, and count one
+        clearing of each question in ``counted`` (``COUNT_CLEARING``), in one write. It raises no
+        version or revision: each answer stands for no question as the press that takes it back
+        works the review out, and the count alone tells a page drawn before it. Where another
+        press moved the saved progress on since the read this one is judged by, or cleared any
+        due-date question since it (``cleared`` is every count that read gave), nothing is deleted
+        or counted (``ProgressBehind``)."""
+        with self._writing(wait) as now:
+            draft = self._at_version(student_id, draft_id, version, now)
+            counts = {
+                str(key): str(count)
+                for key, count in self._connection.execute(CLEARINGS_OF, (draft_id,))
+            }
+            if int(draft["progress_revision"]) != progress_revision or counts != dict(cleared):
+                raise ProgressBehind
+            self._connection.executemany(
+                "DELETE FROM import_draft_answers "
+                "WHERE draft_id = ? AND kind = 'due' AND subject = ?",
+                [(draft_id, subject) for subject in sorted(subjects)],
+            )
+            self._connection.executemany(COUNT_CLEARING, [(draft_id, key) for key in counted])
+
     def keep_selection(
         self,
         student_id: str,
@@ -1551,6 +1603,7 @@ class ImportDraftsStore:
             "DELETE FROM import_draft_answers WHERE draft_id = ? AND kind = ? AND subject = ?",
             [(draft_id, kind, subject) for kind, subject in sorted(carry.delete)],
         )
+        self._connection.executemany(COUNT_CLEARING, [(draft_id, key) for key in carry.cleared])
         self._connection.executemany(
             "INSERT OR IGNORE INTO import_draft_marks (draft_id, subject) VALUES (?, ?)",
             [(draft_id, subject) for subject in sorted(carry.marks)],

@@ -1907,7 +1907,7 @@ def test_a_posted_choice_is_never_scanned() -> None:
     question = screenshot_page.Question(
         "answer:kind:x", "Which?", (("one", "One", True), ("two", "Two", False)), many=True
     )
-    _, splits, _, _, _ = screenshot_page._carried(
+    _, splits, _, _, _, _ = screenshot_page._carried(
         [], (question,), [], {"answer:kind:x": NoScan(("two",))}, {}
     )
 

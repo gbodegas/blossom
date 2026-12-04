@@ -163,8 +163,8 @@ DIFFERENT: Final = "different"
 WOULD_BE_NEW: Final = "new"
 """How a card that would save a new assignment stands when it offers to find homework
 already here under another name."""
-"""The review form's word for different homework with the same title. Homework on record
-is sent with a prefix, so no id can be read as this word."""
+"""The review form's word for different homework than any the question lists. Homework on
+record is sent with a prefix, so no id can be read as this word."""
 KEPT_NOTE: Final = (
     "Her note will stay. Your note won't be saved to this assignment. The other changes can "
     "still be saved."
@@ -1268,12 +1268,19 @@ def with_family_deadline(reading: Reading, day: date | None, *, now: datetime) -
     task = reading.teacher_note
     if task is None or day == task.deadline:
         return reading
+    left = without_note_deadline(reading)
+    return left if day is None else family_due(left, day, now=now)
+
+
+def without_note_deadline(reading: Reading) -> Reading:
+    """The reading with no due date, no claim seen in a teacher's note and no origin for a
+    due date: a note's words kept without the deadline the note settles. Nothing is changed
+    in place."""
     claims = tuple(said for said in reading.claims if said.seen_in != TEACHER_NOTE)
     origins = {
         name: channel for name, channel in reading.field_origins.items() if name != "due_date"
     }
-    left = dataclasses.replace(reading, due_date=None, claims=claims, field_origins=origins)
-    return left if day is None else family_due(left, day, now=now)
+    return dataclasses.replace(reading, due_date=None, claims=claims, field_origins=origins)
 
 
 def family_due(reading: Reading, day: date, *, now: datetime) -> Reading:
@@ -1362,8 +1369,20 @@ def _says_more(task: NoteTask) -> bool:
     return IS_OR_ARE.sub("", rest).rstrip(STATEMENT_END) != task.name
 
 
-says_more = _says_more
-"""``_says_more`` by the name the screenshot path's join uses."""
+def class_read(task: NoteTask) -> str:
+    """The class a teacher's note was read under, as the record matches classes."""
+    return pair(task.subject, task.name)[0]
+
+
+def noted_as(task: NoteTask, course: str) -> tuple[tuple[str, date, str], ...]:
+    """What the record knows a teacher's note by, once for each of its classes: its words,
+    single-spaced, the first school day it is listed under, and the class. The first is for
+    the class its card has (``course``), the one that recognizes the note. Where the family
+    corrected the class, the second is for the one the note was read under. A screenshot's
+    save records every one of them, and where one is missing it has something to write."""
+    words = " ".join(task.words.split())
+    classes = dict.fromkeys((course, class_read(task)))
+    return tuple((words, task.first_day, each) for each in classes)
 
 
 def _read_under(card: Reading, days: Collection[date]) -> bool:
@@ -1427,9 +1446,10 @@ def saved_joined_notes(
     """Each note joined to a card, by the card's key and the note's place among its
     ``joined_notes``, that the record shows saved where the card lands, so selecting it adds
     nothing: the card lands on one row, and that row keeps the note's words, single-spaced,
-    as a school instruction under the note's first school day and, where the note settles a
-    date, a claim of that date seen in a teacher's note. Changed words, another school day's
-    occurrence, and a note whose words were never kept as an instruction, such as one that
+    as a school instruction under the note's first school day, the day it was first kept under or
+    a further one remembered for the note's class (``_OnRecord.noted``), and, where the note
+    settles a date, a claim of that date seen in a teacher's note. Changed words, another school
+    day's occurrence, and a note whose words were never kept as an instruction, such as one that
     added only a date claim, which carries no school day, are not shown saved."""
     landed = {
         change.key: change.on_record
@@ -1448,7 +1468,8 @@ def saved_joined_notes(
         name = row.assignment_id
         claimed = {(said.channel, said.asserted_value, said.seen_in) for said in saved.claims(name)}
         for place, task in enumerate(items[key].joined_notes):
-            if (" ".join(task.words.split()), task.first_day) not in saved.noted(name):
+            noted = saved.noted(name, class_read(task))
+            if (" ".join(task.words.split()), task.first_day) not in noted:
                 continue
             if task.deadline is not None and (
                 (SourceChannel.LMS, task.deadline.isoformat(), TEACHER_NOTE) not in claimed
@@ -2089,6 +2110,7 @@ def _where(
     unchanged: Callable[[Assignment, Reading], bool],
     renamed: Sequence[Assignment] = (),
     noted_elsewhen: Callable[[Assignment, Reading], bool] = lambda item, reading: False,
+    chosen: Collection[str] = (),
 ) -> _Where:
     """Which homework a reading is about, by the rules the review page states. Text saved
     before is never asked about again: a reading whose every claim and report one candidate
@@ -2106,12 +2128,20 @@ def _where(
     Homework a parent chose for this class and title though it's saved under another
     (``renamed``) is where the reading lands while nothing on record has the name, by
     today's date rules. Once something does, the reading asks which, listing both, unless
-    it's text saved before or an answer to its own question showed every one.
+    it's text saved before or an answer to its own question showed every one. For a reading
+    made from a teacher's note, ``renamed`` also holds the rows that remember the note's words
+    for its class, whatever their own class and title.
 
-    A reading made from a teacher's note that no one row holds from a save before follows
-    ``_where_noted`` instead, where its class and title alone put it on no row, and a row
-    that keeps the note's words under another school day (``noted_elsewhen``) holds another
-    occurrence of the note."""
+    A reading made from a teacher's note that two or more rows hold from a save before asks
+    which of them it is, whatever their due dates and names and whatever was answered for its
+    name: it is homework saved already, never new work. It lists the rows it could be,
+    without one that keeps its words under other school days alone and is due the note's date.
+
+    One that no row holds follows ``_where_noted`` instead, where its class and title alone
+    put it on no row, and a row that keeps the note's words under other school days alone
+    (``noted_elsewhen``) holds another occurrence of the note. ``chosen`` names the rows the
+    family chose as where the reading lands, which the same-day case leaves among the
+    reading's rows."""
     named = {item.assignment_id for item in candidates}
     elsewhere = [item for item in renamed if item.assignment_id not in named]
     pool = [*candidates, *elsewhere]
@@ -2132,7 +2162,11 @@ def _where(
     if reading.teacher_note is not None:
         elsewhen = frozenset(item.assignment_id for item in pool if noted_elsewhen(item, reading))
         hers = frozenset(item.assignment_id for item in open_hers)
-        return _where_noted(reading, candidates, pool, decided, hers, elsewhen)
+        if saved_before:
+            could_be = _without_repeats(reading, pool, elsewhen, chosen)
+            hers_open = any(item.assignment_id in hers for item in could_be)
+            return _Where(asks="hers" if hers_open else "which", candidates=tuple(could_be))
+        return _where_noted(reading, candidates, pool, decided, hers, elsewhen, chosen)
     if elsewhere:
         if not candidates and len(elsewhere) == 1:
             return _Where(lands=elsewhere[0], today=True)
@@ -2201,6 +2235,25 @@ def _where(
     return _Where(asks="report" if reading.reports else "which", candidates=tuple(candidates))
 
 
+def _without_repeats(
+    reading: Reading,
+    rows: list[Assignment],
+    elsewhen: frozenset[str],
+    chosen: Collection[str],
+) -> list[Assignment]:
+    """The rows a reading made from a teacher's note could be, without each one in
+    ``elsewhen`` that is due the reading's date: it holds another occurrence of the note. A
+    row named in ``chosen`` stays, and with no date every row does."""
+    return [
+        item
+        for item in rows
+        if reading.due_date is None
+        or item.assignment_id not in elsewhen
+        or item.due_date != reading.due_date
+        or item.assignment_id in chosen
+    ]
+
+
 def _where_noted(
     reading: Reading,
     candidates: list[Assignment],
@@ -2208,16 +2261,19 @@ def _where_noted(
     decided: tuple[IntakeDecision, ...],
     hers: frozenset[str],
     elsewhen: frozenset[str] = frozenset(),
+    chosen: Collection[str] = (),
 ) -> _Where:
     """Which homework a reading made from a teacher's note is about, when no row holds the
     note from a save before. Its class and title alone never put it on a row. ``pool`` is
-    every row it could be: those of its name (``candidates``) and any chosen for the name;
+    every row it could be: those of its name (``candidates``), any chosen for the name, and any
+    that remembers the note's words for its class under another school day;
     ``hers`` are those of her homework not yet settled.
 
-    A row in ``elsewhen`` keeps the note's words under another school day: it holds another
-    occurrence of the note, and equal words, title and deadline never make it this one. A
+    A row in ``elsewhen`` keeps the note's words under other school days alone: it holds
+    another occurrence of the note, and equal words, title and deadline never make it this one. A
     dated reading is never placed there by a kept answer, and such a row due the reading's
-    date is none of its rows, so where no other row is, the reading is new work.
+    date is none of its rows, so where no other row is, the reading is new work. A row named
+    in ``chosen``, the family's own choice of where the reading lands, stays one of its rows.
 
     With a date: where the latest answer kept for the name and that date put it, while
     that answer showed every row of the name due that day; her homework asks; the one row
@@ -2229,14 +2285,8 @@ def _where_noted(
     never comes here, and the same words first listed on another school day are another
     occurrence, which is asked about. With no row at all it follows today's rules for a
     reading that lands nowhere."""
-    if reading.due_date is not None:
-        repeated = {
-            item.assignment_id
-            for item in pool
-            if item.assignment_id in elsewhen and item.due_date == reading.due_date
-        }
-        candidates = [item for item in candidates if item.assignment_id not in repeated]
-        pool = [item for item in pool if item.assignment_id not in repeated]
+    candidates = _without_repeats(reading, candidates, elsewhen, chosen)
+    pool = _without_repeats(reading, pool, elsewhen, chosen)
     hers_open = any(item.assignment_id in hers for item in candidates)
     if not pool:
         return _Where(today=True)
@@ -2481,6 +2531,7 @@ class _OnRecord:
     ) -> None:
         self._store = store
         self._names = [row.assignment_id for row in rows]
+        self._classes = {row.assignment_id: pair(row.course, row.title)[0] for row in rows}
         self._placed: dict[str, list[Mapping[str, str | None]]] = {}
         for answers in decided.values():
             for item in answers:
@@ -2514,14 +2565,43 @@ class _OnRecord:
         standing = self._kept[2].readable.get(assignment_id)
         return set() if standing is None else {item.text for item in standing.kept}
 
-    def noted(self, assignment_id: str) -> set[tuple[str, date | None]]:
-        """The school's instructions kept under a row, each by its words, single-spaced,
-        and the day it was first read under; none where they can't be read, so nothing is
-        taken as saved there."""
+    def linked_words(self, row: Assignment, course: str) -> set[str]:
+        """The words, single-spaced, a row remembers for notes of this class under a school day
+        beside the one it first kept them under: those remembered for that class, and its own
+        further days where the class is its own."""
+        linked = {text for text, _ in self.read_in(row.assignment_id, course)}
+        if pair(row.course, row.title)[0] != course:
+            return linked
+        further = self._kept[2].further.get(row.assignment_id, frozenset())
+        return linked | {" ".join(text.split()) for text, _ in further}
+
+    def read_in(self, assignment_id: str, course: str) -> set[tuple[str, date | None]]:
+        """The notes of this class a row of another one remembers, each by its words,
+        single-spaced, and the school day it was listed under."""
+        return {
+            (" ".join(text.split()), day)
+            for text, day, under in self._kept[2].read_in.get(assignment_id, ())
+            if under == course
+        }
+
+    def noted(self, assignment_id: str, course: str) -> set[tuple[str, date | None]]:
+        """The school's instructions kept under a row that count for a note of the class
+        ``course``, each by its words, single-spaced, and a school day. The day the words were
+        first kept under has no recorded class, so it counts for any note that comes to the row,
+        one linked there from another class included. A further day counts for the class it was
+        remembered for alone, the row's own further days for its own class. None where they can't
+        be read, so nothing is taken as saved there."""
         standing = self._kept[2].readable.get(assignment_id)
         if standing is None:
             return set()
-        return {(" ".join(item.text.split()), item.card_day) for item in standing.kept}
+        first: set[tuple[str, date | None]] = {
+            (" ".join(item.text.split()), item.card_day) for item in standing.kept
+        }
+        noted = first | self.read_in(assignment_id, course)
+        if self._classes[assignment_id] != course:
+            return noted
+        further = self._kept[2].further.get(assignment_id, frozenset())
+        return noted | {(" ".join(text.split()), day) for text, day in further}
 
 
 def changes_for(
@@ -2534,8 +2614,13 @@ def changes_for(
     identities: Mapping[int, IdentityAnswer] | None = None,
     picks: Mapping[int, Pick] | None = None,
     left_out: Collection[int] | None = None,
+    chosen: Collection[str] = (),
 ) -> list[Change]:
     """Compare each reading with the record: what is new, what is known, what a paste adds.
+
+    ``chosen`` names assignments the family chose as where these readings land. The
+    same-day rule for a teacher's note (``_where_noted``) takes none of them away; with
+    none named, every reading follows that rule.
 
     Which homework a reading is about follows ``_where``: where the record
     cannot tell, the card asks, lists the homework it could be, and lands
@@ -2587,13 +2672,18 @@ def changes_for(
 
     A reading made from a teacher's note meets the record by rules of its own.
     It is the note saved before on the one row of its class that keeps the
-    note's words under the school day the note was first listed under,
+    note's words under the school day the note was first listed under, or of
+    another class that remembers that day for a note of this one, or that the
+    family chose for the note's name and that first kept the words under that day,
     whatever that row's title or due date: there it brings no instruction, and
     the row's due date stands with no claim beside it, unless the family gave
-    the date the reading carries. Otherwise its class and title alone put it
+    the date the reading carries. Where two or more rows keep them under that
+    day it asks which it is. A row that remembers the words for the note's class
+    under another school day is one it could be, whatever that row's own class
+    and title. Otherwise its class and title alone put it
     on no row (``_where_noted``): a row of its name is a question unless it is
     due the day the note settles or a kept answer says so, and a row that keeps
-    the note's words under another school day holds another occurrence, which
+    the note's words under other school days alone holds another occurrence, which
     its title, date and words never make this one. Under the name of
     an earlier new reading of the same text it asks whether it is the same
     assignment or new work, however near its date or with none; said to be the
@@ -2639,6 +2729,13 @@ def changes_for(
             if course in noted_classes:
                 of_class.setdefault(course, []).append(item)
                 compared.setdefault(item.assignment_id, item)
+    # A row of another class can remember a note's class too, and is read with the rest. Where
+    # every row is compared already the store has none to add.
+    if noted_classes and len(compared) < len(by_id):
+        read_in = store.assignments_read_in(noted_classes)
+        for name, item in by_id.items():
+            if name in read_in:
+                compared.setdefault(name, item)
     saved = _OnRecord(store, list(compared.values()), decided)
 
     def writes_nothing(item: Assignment, reading: Reading, kind: AssignmentKind | None) -> bool:
@@ -2667,27 +2764,40 @@ def changes_for(
             and not (reading.assigned_on is not None and item.assigned_on is None)
         )
 
-    def holds(item: Assignment, reading: Reading, kind: AssignmentKind | None) -> bool:
+    def days_kept(
+        item: Assignment, note: NoteTask, by_link: Collection[str]
+    ) -> tuple[date, set[date | None]]:
+        """The school day a teacher's note was first listed under, and every one a row keeps the
+        note's words under for a note of its class (``_OnRecord.noted``). A row of another class in
+        ``by_link``, which only a remembered day ties to the note, counts the days remembered for
+        the note's class and not the one it first kept the words under."""
+        words, first_day, course = noted_as(note, class_read(note))[0]
+        found = saved.read_in if item.assignment_id in by_link else saved.noted
+        noted = found(item.assignment_id, course)
+        return first_day, {day for text, day in noted if text == words}
+
+    def holds(
+        item: Assignment,
+        reading: Reading,
+        kind: AssignmentKind | None,
+        by_link: Collection[str] = (),
+    ) -> bool:
         """Whether a row on record holds everything a reading brings: the same text, saved
         there before, which moves nothing when saved again. A reading made from a teacher's
         note is held where the note's words are kept under the school day the note was
-        first listed under, whatever the row's title or due date."""
-        note = reading.teacher_note
-        if note is not None:
-            words = " ".join(note.words.split())
-            return (words, note.first_day) in saved.noted(item.assignment_id)
+        first listed under (``days_kept``), whatever the row's title or due date."""
+        if reading.teacher_note is not None:
+            first_day, days = days_kept(item, reading.teacher_note, by_link)
+            return first_day in days
         return bool(reading.claims or reading.reports) and writes_nothing(item, reading, kind)
 
-    def noted_elsewhen(item: Assignment, reading: Reading) -> bool:
-        """Whether a row keeps a teacher's note's words under a school day other than the
-        one the note was first listed under: another occurrence of the same words."""
-        note = reading.teacher_note
-        if note is None:
+    def noted_elsewhen(item: Assignment, reading: Reading, by_link: Collection[str] = ()) -> bool:
+        """Whether a row keeps a teacher's note's words under other school days alone, never
+        under the one the note was first listed under: another occurrence of the same words."""
+        if reading.teacher_note is None:
             return False
-        words = " ".join(note.words.split())
-        return any(
-            text == words and day != note.first_day for text, day in saved.noted(item.assignment_id)
-        )
+        first_day, days = days_kept(item, reading.teacher_note, by_link)
+        return bool(days) and first_day not in days
 
     seen = _Seen(saved)
     anchors: dict[tuple[str, str], int] = {}
@@ -2713,25 +2823,38 @@ def changes_for(
         ]
         if reading.pair in chosen_here:
             remembered.append(chosen_here[reading.pair])
+        pick = picks.get(key)
+        by_link: frozenset[str] = frozenset()
         if reading.teacher_note is not None:
-            # The rows of the note's class that keep its words under its first day,
-            # whatever their title.
+            # The rows of the note's class that keep its words under its first day, whatever
+            # their title; and, under any day, those that remember the words for that class.
+            # What the family chose for the name keeps the days it has, whatever its class.
+            by_family = {row.assignment_id for row in remembered} | {*chosen}
+            by_family |= set() if pick is None else {pick.target}
             remembered.extend(
                 row for row in of_class.get(reading.pair[0], ()) if holds(row, reading, kind)
+            )
+            words, _, course = noted_as(reading.teacher_note, class_read(reading.teacher_note))[0]
+            linked = [row for row in compared.values() if words in saved.linked_words(row, course)]
+            remembered.extend(linked)
+            by_link = frozenset(
+                row.assignment_id
+                for row in linked
+                if pair(row.course, row.title)[0] != course and row.assignment_id not in by_family
             )
         where = _where(
             reading,
             on_record.get(reading.pair, []),
             mine,
             known,
-            functools.partial(holds, kind=kind),
+            functools.partial(holds, kind=kind, by_link=by_link),
             apart,
             functools.partial(writes_nothing, kind=kind),
             list({item.assignment_id: item for item in remembered}.values()),
-            noted_elsewhen,
+            functools.partial(noted_elsewhen, by_link=by_link),
+            chosen,
         )
         reply = identities.get(key)
-        pick = picks.get(key)
         decision: DecisionToKeep | None = None
         stale = False
         here = tuple(item for item in known if _answers(item, reading))
@@ -2829,7 +2952,7 @@ def changes_for(
         if (
             reading.teacher_note is not None
             and existing is not None
-            and holds(existing, reading, kind)
+            and holds(existing, reading, kind, by_link)
         ):
             reading = _as_saved(reading, existing)
         twin = None if existing is not None else anchors.get(reading.pair)
@@ -3591,8 +3714,12 @@ def keep(
     shown_tasks: Mapping[int, str] | None = None,
     shown_joins: Mapping[int, str] | None = None,
     joins_each: Mapping[int, Sequence[tuple[tuple[Reading, ...], str]]] | None = None,
+    chosen: Collection[str] = (),
 ) -> Kept | ChangedSinceShown | NotAsked | NotOffered | list[Change]:
     """Compare and write as one: save what the record lacks, and say what changed.
+
+    ``chosen`` names assignments the family chose as where these readings land, and goes
+    to every comparison made here (``changes_for``).
 
     The comparison and the write happen while the store is held for this
     caller alone, so two savings of the same text, a double press or two
@@ -3674,6 +3801,7 @@ def keep(
                     identities=identities,
                     picks=picks,
                     left_out=left_out,
+                    chosen=chosen,
                 ),
                 submitted_answers(instruction_answers or {}),
                 asked,
@@ -3689,6 +3817,7 @@ def keep(
             identities=identities,
             picks=picks,
             left_out=left_out,
+            chosen=chosen,
         )
         refused = frozenset(change.key for change in changes if change.pick_refused is not None)
         # A choice made against instructions that have changed is refused before any other
@@ -3737,6 +3866,7 @@ def keep(
                     identities=identities,
                     picks=picks,
                     left_out=left_out,
+                    chosen=chosen,
                 ),
                 {card: said},
             )

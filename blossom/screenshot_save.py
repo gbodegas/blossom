@@ -49,33 +49,41 @@ from blossom.screenshot_review import (
     KINDS,
     PIECE_DATES,
     Corrections,
+    DateQuestion,
     Destination,
     EarlierPick,
     ListEntry,
     Piece,
     PreviewEntry,
     SavedRow,
+    SavedRows,
     Validation,
     answer_names,
     assignment_of,
+    chosen_among,
     date_target,
+    date_values,
     dates_key,
     defaults,
     destination_kind,
     drawn_from,
     entries,
-    holds_note,
     holds_words,
     instruction_field,
     instruction_index,
     joined_of,
     joined_subject,
+    keeps_no_due,
+    keeps_note_words,
+    notes_landing,
     piece_as_read,
     pieces_from,
     preview,
     proposed_title,
     saved_notes,
     saved_under_another_title,
+    set_offered,
+    shared_due,
     slot_id,
     slot_occurrence,
     subject_for,
@@ -83,6 +91,7 @@ from blossom.screenshot_review import (
     title_key,
     typed_day,
     typed_rename,
+    undated_landing,
     unit_name,
     usable_correction,
     validate,
@@ -343,7 +352,7 @@ def chosen_answers(
         return {}
     return {
         change.key: IdentityAnswer(target, change.identity_shown, change.identity_basis)
-        for change in changes_for(readings, view, kinds=kinds)
+        for change in changes_for(readings, view, kinds=kinds, chosen=(target,))
         if change.identity_asked and target in change.identity_shown
     }
 
@@ -357,9 +366,12 @@ def saved_rows(record: ProjectStateStore, *, claims: bool = False) -> dict[str, 
 
 def rows_and_due_origins(
     record: ProjectStateStore, *, claims: bool = False, strict: bool = True
-) -> tuple[dict[str, SavedRow], dict[str, SourceChannel]]:
+) -> tuple[SavedRows, dict[str, SourceChannel]]:
     """The saved rows ``saved_rows`` gives and, from the same read of the record, the channel
-    each one's due date came from, where the record keeps one. With ``strict``, a claim that
+    each one's due date came from, where the record keeps one. Each call reads the record and
+    gives rows of its own (``SavedRows``), with no card's list kept from a read before it: a
+    page's load, a press and the read inside a Save's own transaction each compare the cards
+    with the rows they read. With ``strict``, a claim that
     can't be read refuses the read (``UnreadableClaim``), as a joined note's comparison needs;
     without it, such a claim is read around and logged, and its row is compared by the claims
     that can be read."""
@@ -370,7 +382,8 @@ def rows_and_due_origins(
         if (channel := item.origins.get("due_date")) is not None
     }
     names = [a.assignment_id for a in everything]
-    readable = record.school_instruction_readings(names).readable
+    found = record.school_instruction_readings(names)
+    readable = found.readable
     if not claims:
         claimed: Mapping[str, Sequence[SourceRecord]] = {}
     elif strict:
@@ -381,6 +394,7 @@ def rows_and_due_origins(
     for item in everything:
         standing = readable.get(item.assignment_id)
         kept = () if standing is None else standing.kept
+        further = () if standing is None else found.further.get(item.assignment_id, ())
         words = frozenset(i.text for i in kept)
         current = () if standing is None else standing.texts
         out[item.assignment_id] = SavedRow(
@@ -393,13 +407,18 @@ def rows_and_due_origins(
             current[0] if current else None,
             max(0, len(current) - 1),
             str(item.kind.value),
-            frozenset((" ".join(i.text.split()), i.card_day) for i in kept),
+            frozenset((" ".join(i.text.split()), i.card_day) for i in kept)
+            | frozenset((" ".join(text.split()), day) for text, day in further),
             frozenset(
                 (said.channel, said.asserted_value, said.seen_in)
                 for said in claimed.get(item.assignment_id, [])
             ),
+            frozenset(
+                (" ".join(text.split()), day, course)
+                for text, day, course in found.read_in.get(item.assignment_id, ())
+            ),
         )
-    return out, origins
+    return SavedRows(out), origins
 
 
 def earlier_picks(record: ProjectStateStore, pieces: Sequence[Piece]) -> list[EarlierPick]:
@@ -418,7 +437,13 @@ def earlier_picks(record: ProjectStateStore, pieces: Sequence[Piece]) -> list[Ea
 
 def landing(record: ProjectStateStore, reading: Reading, target: str) -> Reading:
     """The reading as it lands on ``target``: under the target's class and title when they
-    differ, as for a linked or found row."""
+    differ, as for a linked or found row. A teacher's note it was read from takes the class its
+    card has, the one the record recognizes it by (``intake.noted_as``), whatever class it was
+    read under and whatever the target's is."""
+    note = reading.teacher_note
+    if note is not None and intake.class_read(note) != reading.pair[0]:
+        corrected = dataclasses.replace(note, subject=reading.course)
+        reading = dataclasses.replace(reading, teacher_note=corrected)
     row = next((a for a in record.all_assignments() if a.assignment_id == target), None)
     if row is not None and intake.pair(row.course, row.title) != reading.pair:
         return dataclasses.replace(reading, course=row.course, title=row.title)
@@ -440,7 +465,9 @@ def writes_nothing_test(
         view = _view(record, target)
         readings = (landing(record, piece.reading, target),)
         answers = chosen_answers(readings, view, target, chosen)
-        [change] = changes_for(readings, view, kinds=chosen, identities=answers or None)
+        [change] = changes_for(
+            readings, view, kinds=chosen, identities=answers or None, chosen=(target,)
+        )
         return (
             change.on_record is not None
             and change.on_record.assignment_id == target
@@ -468,6 +495,7 @@ def instruction_question(
         view,
         occurrences=dict.fromkeys(range(len(readings)), UPDATE),
         identities=chosen_answers(readings, view, dest[1]) or None,
+        chosen=(dest[1],),
     )
     return next((c for c in changes if c.instructions_asked), None)
 
@@ -555,6 +583,38 @@ def noting(piece: Piece, field: str) -> tuple[JoinedSource, ...]:
     return tuple(sorted(marking, key=lambda source: source.tag))
 
 
+def words_kept_as_read(piece: Piece) -> bool:
+    """Whether a piece was read from a teacher's note, whose words have no Instructions box: an
+    instruction correction of its row is another card's and changes nothing of it."""
+    return piece.reading is not None and piece.reading.teacher_note is not None
+
+
+def split_note(piece: Piece) -> bool:
+    """Whether a piece is the teacher's note of a row answered "These are different assignments",
+    a card of its own beside the row's school cards. The row's boxes are theirs, so nothing typed
+    in one answers what the reader was unsure of in the note."""
+    return words_kept_as_read(piece) and piece.name != piece.key
+
+
+def box_texts(piece: Piece) -> tuple[str, ...]:
+    """The instruction texts of the piece's row that an Instructions box each corrects, as read,
+    in the boxes' order: none for a piece whose words have no box (``words_kept_as_read``)."""
+    return () if piece.as_read is None or words_kept_as_read(piece) else piece.as_read.texts
+
+
+def box_answers(piece: Piece, field: str) -> bool:
+    """Whether an unsure field has a box, on the card that asks of it, whose correction answers it.
+    One a selected joined note marks (``noting``) and the due or assigned label (``badge``) have
+    none. A date has its piece's own box. Any other field has its row's, apart from those of a
+    split row's note (``split_note``) and the instructions of any teacher's note
+    (``words_kept_as_read``). Only "Confirm as read" answers a field with none."""
+    if noting(piece, field) or field == "badge":
+        return False
+    if field in PIECE_FIELDS:
+        return True
+    return not (split_note(piece) or (field == "instruction" and words_kept_as_read(piece)))
+
+
 def fold_answers(piece: Piece, field: str, corrections: Corrections) -> bool:
     """Whether a correction Blossom can use answers an unsure field: the row's box for its
     class, title or instructions, and the piece's own box for its due date (``footer``) or
@@ -565,9 +625,9 @@ def fold_answers(piece: Piece, field: str, corrections: Corrections) -> bool:
     words typed in its own empty box; nothing typed for another card stands for it. Where no
     card of the piece is marked so, an instruction correction answers where it takes effect:
     for a text the row has, or for one of the row's cards read with no words. In saved
-    progress of shape 3, the field's own correction answers it. A field one of the piece's
-    selected joined notes marks (``noting``) is answered by no correction."""
-    if noting(piece, field):
+    progress of shape 3, the field's own correction answers it. A field with no box of its own
+    (``box_answers``) is answered by no correction."""
+    if not box_answers(piece, field):
         return False
     row = corrections.get(piece.key, {})
     dates = corrections.get(dates_key(piece.name), {})
@@ -612,17 +672,22 @@ def own_unsure_texts(piece: Piece) -> tuple[int, ...]:
 
 def own_carried(piece: Piece) -> tuple[CardPlace, ...]:
     """The piece's own cards read with no words, the reader sure of them, whose own field
-    holds words converted from saved progress of shape 3: each offers its box, holding them."""
+    holds words converted from saved progress of shape 3: each offers its box, holding them. A
+    teacher's note's card offers none (``words_kept_as_read``)."""
     read = piece.as_read
-    return () if read is None else tuple(c for c in read.carried if c in piece.cards)
+    if read is None or words_kept_as_read(piece):
+        return ()
+    return tuple(c for c in read.carried if c in piece.cards)
 
 
 def own_wordless(piece: Piece) -> tuple[CardPlace, ...]:
     """The piece's own cards read with no instruction words whose instructions the reader
     wasn't sure of: each offers one empty Instructions box, among its row's boxes, whose words
-    go to this piece."""
+    go to this piece. A teacher's note's card offers none (``words_kept_as_read``)."""
     read = piece.as_read
-    return () if read is None else tuple(c for c in read.wordless if c in piece.cards)
+    if read is None or words_kept_as_read(piece):
+        return ()
+    return tuple(c for c in read.wordless if c in piece.cards)
 
 
 def fold_reads(state: "ReviewState") -> dict[tuple[str, str], str | None]:
@@ -639,7 +704,7 @@ def fold_reads(state: "ReviewState") -> dict[tuple[str, str], str | None]:
             continue
         out[(piece.key, "course")] = canonical(read.course)
         out[(piece.key, "title")] = canonical(read.title)
-        for index, text in enumerate(read.texts):
+        for index, text in enumerate(box_texts(piece)):
             out[(piece.key, f"instruction:{index}")] = canonical(text)
         for card in (*own_wordless(piece), *own_carried(piece)):
             out[(piece.key, wordless_field(card))] = ""
@@ -661,21 +726,28 @@ def unreadable_dates(piece: Piece, corrections: Corrections) -> tuple[str, ...]:
 
 
 def confirm_subject(key: str, field: str) -> str:
-    """A confirmation's subject: the row key and the field, or for a date, the piece name and
-    the field (``confirm_of``)."""
+    """A confirmation's subject: the row key and the field, or for a date or any field of a split
+    row's note, the piece name and the field (``asked_apart``, ``confirm_of``)."""
     return json.dumps([key, field], separators=(",", ":"))
 
 
 PIECE_FIELDS: Final = frozenset({"footer", "heading"})
 """The unsure fields each piece confirms or corrects on its own: its due date and its assigned
-date, which its own date boxes set. Every other field is its row's."""
+date, which its own date boxes set. Every other field is its row's, apart from those of a split
+row's note (``asked_apart``)."""
+
+
+def asked_apart(piece: Piece, field: str) -> bool:
+    """Whether an unsure field is the piece's own to confirm, on its own card: a date
+    (``PIECE_FIELDS``), or any field of a split row's note (``split_note``)."""
+    return field in PIECE_FIELDS or split_note(piece)
 
 
 def confirm_owner(piece: Piece, field: str) -> str:
-    """Whose confirmation answers a piece's unsure field: the piece's own for a date, its row's
-    for any other field. A piece of a row that isn't split is named by its row key, so both
-    are the same there."""
-    return piece.name if field in PIECE_FIELDS else piece.key
+    """Whose confirmation answers a piece's unsure field: the piece's own for a date and for any
+    field of a split row's note (``asked_apart``), its row's for any other. A piece of a row that
+    isn't split is named by its row key, so both are the same there."""
+    return piece.name if asked_apart(piece, field) else piece.key
 
 
 def confirm_of(piece: Piece, field: str) -> str:
@@ -798,19 +870,41 @@ class ReviewState:
     )
     """By unit name, where its destinations ask which due or assigned date applies, whether it is
     homework or a task, or which instructions apply, the preview of the pieces its check reads
-    (``checked_beside``) with each combination of the
-    answers the date and kind questions offer, the instruction question counted as answered with
-    no choice held, at the joined notes' ticks the check covers too, the question answered or
-    not: the unit's check is those previews' digests (``unit_digests``), so each date typed for
-    one of its options is in them."""
+    (``checked_beside``) with each combination of the answers its date and kind questions sign
+    (``signed_values``), the instruction question counted as answered with no choice held, at the
+    joined notes' ticks the check covers too: every answer of a question a Save answers and
+    writes in one press, answered or not, and for a due-date question whose answer a Save
+    writes only after a page has shown it, the answer held alone, or the question left open
+    where none is held (``waiting``). The unit's check is those previews' digests
+    (``unit_digests``), so each date typed for one of the options previewed is in them."""
+    waiting: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+    """By unit name, a mark for each due-date question of its check that signs the held answer
+    alone (``signed_values``) and has none held: the question's subject and the answers it
+    offers. The unit's check holds each mark in place of the question's effects
+    (``unit_digests``). No answer's effect equals a mark, so the check of a unit whose question is
+    open equals none of the same unit answered, keeping no due date included, though the preview
+    with the question open and the one keeping no due date say the same."""
     ready_answered: frozenset[str] = frozenset()
-    """The units of ``answered_ways`` ready to save whichever of those answers is given: the page
-    offers each one's tick beside its questions."""
+    """The units of ``answered_ways`` ready to save under each of those previews: the page offers
+    each one's tick beside its questions. A unit with a due-date question left open in them
+    (``waiting``) is not ready and not here, whichever answer it would be ready under."""
     pieces_with: Callable[[Corrections], tuple[Piece, ...]] = dataclasses.field(
         default=lambda _: (), compare=False
     )
     """These pieces worked out with other corrections, from the tables this state was read from,
     with no further read of the record."""
+    asked_again: frozenset[tuple[str, str]] = frozenset()
+    """The due-date answers, by kind and subject, held for other answers than their questions
+    offer as the cards and the record stand (``offered_digest``): each question is asked again
+    with nothing chosen, and a press's own choice of one is not drawn as chosen."""
+    due_offered: Mapping[tuple[str, str], str] = dataclasses.field(default_factory=dict)
+    """Each due-date question asked as the cards and the record stand, by kind and subject, with
+    the digest of the answers it offers (``set_offered``), answered or not."""
+    due_kept: Mapping[tuple[str, str], str] = dataclasses.field(default_factory=dict)
+    """Each due-date answer held, by kind and subject as stored, with the digest it was kept
+    with: it stands only where its question is asked with that digest (``due_offered``)."""
+    cleared: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    """How often each due-date question's answer was cleared (``DraftForSave.cleared``)."""
 
     @property
     def by_name(self) -> dict[str, Piece]:
@@ -1032,6 +1126,23 @@ def _review_state(
     for name, value in (defaults_posted or {}).items():
         if name in stored and value_json(stored[name]) == value:
             defaulted.add(name)
+    # A due-date answer stands only for the answers it was chosen among: its stored digest is
+    # compared with the answers its question offers as the cards and the record stand.
+    # One stored under a new slot's class and title was kept with no such digest.
+    asked_again: set[tuple[str, str]] = set()
+    due_offered: dict[tuple[str, str], str] = {}
+    for unit in validate(pieces, mapping, rows, picks, saved, {}).units:
+        for question in unit.questions:
+            if question.kind != "due":
+                continue
+            key = (question.kind, question.subject)
+            due_offered[key] = set_offered(question, tables.cleared)
+            held = tables.answers.get(key)
+            if key in values and (
+                held is None or not chosen_among(held[1], question, tables.cleared)
+            ):
+                values.pop(key)
+                asked_again.add(key)
     dates = {
         key: value
         for key, value in values.items()
@@ -1127,16 +1238,34 @@ def _review_state(
     )
     joined_previews = tuple(shown_there for _, _, shown_there in joined_worked)
 
+    def signed_values(question: DateQuestion) -> tuple[str | None, ...]:
+        """The answers of a date question whose effects a page signs: each one it offers, so
+        an answer and a tick save in one press. Two questions sign only the answer held, or, with
+        none held, that the question is open (``None``), so a Save press carrying an answer its
+        page didn't show is not what the page signed, and holds this group and no other: one
+        that offers keeping no due date, whose answer decides whether saving writes anything, and
+        the due date of a destination of two or more cards (``shared_due``). Such a question
+        adds one preview to its group's check however many answers it offers; one card choosing
+        between two dates, an assigned date and "Homework or task?" sign every answer."""
+        key = (question.kind, question.subject)
+        if question.no_date or shared_due(*key):
+            held = dates.get(key)
+            return (held if held in date_values(question) else None,)
+        return date_values(question)
+
+    waiting: dict[str, set[str]] = {}
+
     def ways(
         these: Sequence[Piece], checked: Validation, shown_there: tuple[PreviewEntry, ...]
     ) -> dict[str, tuple[list[tuple[PreviewEntry, ...]], bool, bool]]:
         """By unit name: the previews of these pieces with each combination of the answers its
-        date and kind questions offer where it asks any of those or which instructions apply,
-        that question counted as answered with no choice held (``instructed``), or as they stand
-        where it asks none; whether it is ready under each; and whether it asks any. Each
-        combination's preview is worked out over the pieces the unit's check and preview read
-        (``checked_beside``): its answers are the unit's own, so no other unit's entry is read
-        from it."""
+        date and kind questions sign (``signed_values``) where it asks any of those or which
+        instructions apply, that question counted as answered with no choice held
+        (``instructed``), or as they stand where it asks none; whether it is ready under each;
+        and whether it asks any. A due-date question that signs no answer while it is open is
+        left open in every combination and marked in ``waiting``. Each combination's preview is
+        worked out over the pieces the unit's check and preview read (``checked_beside``): its
+        answers are the unit's own, so no other unit's entry is read from it."""
         out: dict[str, tuple[list[tuple[PreviewEntry, ...]], bool, bool]] = {}
         for unit in checked.units:
             name = unit_name(unit.unit)
@@ -1151,11 +1280,17 @@ def _review_state(
             beside = checked_beside(unit.unit, these, checked, mapping, rows, saved)
             found: list[tuple[PreviewEntry, ...]] = []
             ready_each = True
-            for days in itertools.product(*(q.options for q in unit.questions)):
+            signed = [signed_values(q) for q in unit.questions]
+            for q, values in zip(unit.questions, signed, strict=True):
+                if values == (None,):
+                    mark = json.dumps(["open", q.kind, q.subject, *date_values(q)])
+                    waiting.setdefault(name, set()).add(mark)
+            for days in itertools.product(*signed):
                 for kinds_given in itertools.product(*(KINDS for _ in unit.kind_questions)):
                     dated = {
-                        (q.kind, q.subject): day.isoformat()
-                        for q, (_, day) in zip(unit.questions, days, strict=True)
+                        (q.kind, q.subject): day
+                        for q, day in zip(unit.questions, days, strict=True)
+                        if day is not None
                     } | {
                         ("kind", q.subject): kind
                         for q, kind in zip(unit.kind_questions, kinds_given, strict=True)
@@ -1169,14 +1304,18 @@ def _review_state(
         return out
 
     # A group whose destinations ask which due or assigned date applies, whether it is homework
-    # or a task, or which instructions apply, is checked by the preview with each answer the date
-    # and kind questions offer, the instruction question counted as answered with no choice held
-    # (its answer writes exactly the instructions ticked among those it shows), at each joined
-    # note's ticks the check covers too, answered or not: the page that asks and a Save that
-    # answers sign and compare the same digests, and a date or words typed for the group are in
-    # each of them, so a Save carrying a value no review showed never matches what its page
-    # signed. Previews per group: the product of its date questions' option counts, times two
-    # per kind question, times the joined notes' tick sets; signed: one SHA-256 per group.
+    # or a task, or which instructions apply, is checked by the preview with each answer its date
+    # and kind questions sign (``signed_values``), the instruction question counted as answered
+    # with no choice held (its answer writes exactly the instructions ticked among those it
+    # shows), at each joined note's ticks the check covers too. For a question a Save answers and
+    # writes in one press, the page that asks and the Save that answers sign and compare the same
+    # digests. A due-date question that signs the held answer alone is signed as open while none
+    # is held (``waiting``), so a Save that answers it first matches nothing its page signed and
+    # its group waits for Review changes. A date or words typed for the group are in each
+    # preview, so a Save carrying a value no review showed never matches what its page signed.
+    # Previews per group: the product of the option counts of its date questions that sign every
+    # answer (one for each that signs the held answer alone or that it is open), times two per
+    # kind question, times the joined notes' tick sets; signed: one SHA-256 per group.
     every_way = [ways(pieces, validation, shown), *(ways(*each) for each in joined_worked)]
     asking_units = {name for each in every_way for name, (_, _, asks) in each.items() if asks}
     answered_ways = {
@@ -1198,7 +1337,7 @@ def _review_state(
         and piece.reading.joined_notes
         and piece.name in mapping
         and (row := rows.get(assignment_of(mapping[piece.name]) or "")) is not None
-        for tag in saved_notes(piece.reading.joined_notes, row)
+        for tag in saved_notes(piece.reading.joined_notes, row, piece.pair[0])
     )
     return ReviewState(
         tuple(pieces),
@@ -1224,10 +1363,15 @@ def _review_state(
         joined_previews,
         due_origins,
         answered_ways,
+        {name: tuple(sorted(marks)) for name, marks in waiting.items()},
         ready_answered,
         lambda typed: tuple(
             pieces_from(tables.readings, split, tables.discards, now, typed, due_read, joined)[0]
         ),
+        frozenset(asked_again),
+        due_offered,
+        {key: digest for key, (_, digest) in tables.answers.items() if key[0] == "due"},
+        tables.cleared,
     )
 
 
@@ -1237,8 +1381,11 @@ def unit_digests(state: ReviewState) -> dict[str, tuple[str, ...]]:
     once, so a joined note's tick changed, alone or beside another, leaves them as they were
     while saving does what the page showed for each. Where a unit's destinations ask which due or
     assigned date applies, its digest is one SHA-256 of the digests of the preview with each
-    answer offered, at those joined notes' ticks too (``answered_ways``), each once, whether the
-    question is answered or not, so the page signs one value however many answers it offers."""
+    answer signed, at those joined notes' ticks too (``answered_ways``), each once, so the page
+    signs one value however many answers it offers. A due-date question signed as open adds its
+    mark after them (``ReviewState.waiting``): a unit with none open signs the digests alone,
+    and a mark is no digest, so the value signed for an open question is never the value signed
+    for an answer to it."""
     out: dict[str, list[str]] = {}
     for entry in state.preview:
         out.setdefault(unit_name(entry.unit), []).append(entry.digest)
@@ -1252,6 +1399,7 @@ def unit_digests(state: ReviewState) -> dict[str, tuple[str, ...]]:
                     if unit_name(entry.unit) == name
                 }
             )
+            each += state.waiting.get(name, ())
             out[name] = [hashlib.sha256(json.dumps(each).encode()).hexdigest()]
     if not state.joined_previews and not state.answered_ways:
         return {name: tuple(sorted(found)) for name, found in out.items()}
@@ -1419,11 +1567,11 @@ def _homework_transaction(
             entry = by_entry[dest]
             if dest[0] == "new":
                 added += 1
-            elif entry.nothing_new:
+            elif entry.writes_nothing:
                 unchanged += 1
             else:
                 updated += 1
-            if dest[0] == "new" or not entry.nothing_new:
+            if dest[0] == "new" or not entry.writes_nothing:
                 written += names
     status, answer, form = identity
     if answer == "hers":
@@ -1609,10 +1757,12 @@ def stored_corrections(
     correction speaks for its own piece, as does, with ``as_read``, a date left as read on a piece
     it wrote (``dates_left_as_read``). Any other speaks for its row, so every piece of the row must
     have been written and hold it, as must, with ``as_read``, a class, title or instructions box
-    left as read (``texts_left_as_read``). Nothing else is claimed, so what a choice left off, what
-    an earlier press wrote and a field with no match aren't here. A failure of the file is raised,
-    as any in this transaction is, since SQLite may have ended it: the save fails and rolls back.
-    Any other error here costs only the evidence, on record by its type and place."""
+    left as read (``texts_left_as_read``). An instruction correction speaks for the row's pieces
+    it can change, which one read from a teacher's note never is (``words_kept_as_read``). Nothing
+    else is claimed, so what a choice left off, what an earlier press wrote and a field with no
+    match aren't here. A failure of the file is raised, as any in this transaction is, since SQLite
+    may have ended it: the save fails and rolls back. Any other error here costs only the evidence,
+    on record by its type and place."""
     targets = dict(pairs)
     try:
         held = values_on_record(record, set(targets.values()))
@@ -1625,16 +1775,22 @@ def stored_corrections(
             where_it_failed(error),
         )
         return ()
-    row_pieces: dict[str, list[str]] = {}
+    row_pieces: dict[str, list[Piece]] = {}
     for piece in state.pieces:
-        row_pieces.setdefault(piece.key, []).append(piece.name)
+        row_pieces.setdefault(piece.key, []).append(piece)
     found = []
     for key, fields in corrections.items():
-        names = [key.removeprefix("date:")] if key.startswith("date:") else row_pieces.get(key, [])
-        if not names or any(name not in targets for name in names):
-            continue
         for field, text in fields.items():
             kind = field.partition(":")[0]
+            names = [
+                piece.name
+                for piece in row_pieces.get(key, [])
+                if kind != "instruction" or not words_kept_as_read(piece)
+            ]
+            if key.startswith("date:"):
+                names = [key.removeprefix("date:")]
+            if not names or any(name not in targets for name in names):
+                continue
             if text is not None and all(
                 text in held.get(targets[name], {}).get(kind, ()) for name in names
             ):
@@ -1675,10 +1831,10 @@ def texts_left_as_read(
 ) -> list[tuple[str, str, str]]:
     """Each class, title and instruction text a row kept as read, with no correction posted for
     its box, where this save has a destination for every piece of the row (``targets``), every
-    piece has that reading, the text isn't empty and every one of those assignments holds exactly
-    that text in that field (``held``): by its row key, field and the text as read. Being left as
-    read claims nothing by itself, and a row with a piece that has no destination in this save
-    claims nothing."""
+    piece the box is for has that reading (``box_texts``), the text isn't empty and every one of
+    those assignments holds exactly that text in that field (``held``): by its row key, field and
+    the text as read. Being left as read claims nothing by itself, and a row with a piece that has
+    no destination in this save claims nothing."""
     rows: dict[str, list[Piece]] = {}
     for piece in state.pieces:
         rows.setdefault(piece.key, []).append(piece)
@@ -1688,10 +1844,10 @@ def texts_left_as_read(
             {
                 "course": read.course,
                 "title": read.title,
-                **{f"instruction:{index}": text for index, text in enumerate(read.texts)},
+                **{f"instruction:{index}": text for index, text in enumerate(box_texts(piece))},
             }
-            for read in (piece.as_read for piece in pieces)
-            if read is not None
+            for piece in pieces
+            if (read := piece.as_read) is not None
         ]
         if len(boxes) != len(pieces) or any(piece.name not in targets for piece in pieces):
             continue
@@ -1699,8 +1855,10 @@ def texts_left_as_read(
             if not text or field in corrections.get(key, {}):
                 continue
             kind = field.partition(":")[0]
-            if all(read.get(field) == text for read in boxes) and all(
-                text in held.get(targets[piece.name], {}).get(kind, ()) for piece in pieces
+            if all(
+                read.get(field) == text and text in held.get(targets[piece.name], {}).get(kind, ())
+                for piece, read in zip(pieces, boxes, strict=True)
+                if kind != "instruction" or not words_kept_as_read(piece)
             ):
                 found.append((key, field, text))
     return found
@@ -1917,6 +2075,25 @@ def _identity(
     return "matches", "shown", next(iter(matched)) if len(matched) == 1 else None
 
 
+def _landed(
+    record: ProjectStateStore,
+    members: Sequence[Piece],
+    target: str,
+    course: str,
+    hooks: SaveHooks,
+) -> None:
+    """The one tail of a destination's write, for a new row and a saved one: every teacher's
+    note the cards land with (``notes_landing``), a joined one the family selected among them,
+    has its school day remembered on the row it landed on for each of its classes, the row's own
+    (``course``) as empty, then the after-keep step runs. The store writes nothing for a day it
+    holds already for that class (``remember_instruction_day``), and joins the save's
+    transaction."""
+    for piece in members:
+        for words, day, noted in notes_landing(piece):
+            record.remember_instruction_day(target, words, day, "" if noted == course else noted)
+    hooks.after_keep(target)
+
+
 def _write(
     record: ProjectStateStore,
     state: ReviewState,
@@ -1929,10 +2106,14 @@ def _write(
     """One destination's homework, through ``keep``: a new slot's row made under its id, or the
     existing row updated, with the chosen dates, kind and instructions, and the title the family
     typed for it (``proposed_title``); then, for each class and title of its cards that isn't the
-    row's, the earlier-pick decision, unless one for that name already lands there, the row holds
-    the words and school day of the teacher's note it was read from, the row is one saved under
-    another title that the review asked about (``saved_under_another_title``), or the card's title
-    is the one this save gave the row."""
+    row's, the earlier-pick decision, unless one for that name already lands there, the row keeps
+    the words of the teacher's note it was read from (``keeps_note_words``), the row is one saved
+    under another title that the review asked about (``saved_under_another_title``), or the card's
+    title is the one this save gave the row. Where the family keeps no due date for a teacher's
+    note (``keeps_no_due``), the note lands without the deadline it settles. The due date is left
+    with the source the cards and the row give it (``_due_source``). Every teacher's note the
+    cards land with then has its school day remembered for each of its classes on the row it
+    landed on, a new row or a saved one, in the save's transaction (``_landed``)."""
     by_name = state.by_name
     members = sorted((by_name[n] for n in names), key=lambda p: p.name)
     row = state.rows.get(dest[1]) if dest[0] != "new" else None
@@ -1959,7 +2140,8 @@ def _write(
             readings = tuple(landing(record, p.reading, target) for p in rest if p.reading)
             dates = dict.fromkeys(range(len(readings)), (due, assigned))
             _keep(record, target, readings, None, dates, kinds(len(readings)), now, today)
-        hooks.after_keep(target)
+        _due_source(record, target, members, due, None, None)
+        _landed(record, members, target, lead.pair[0], hooks)
         return target
     target = dest[1]
     choice = None
@@ -1972,22 +2154,27 @@ def _write(
         choice = InstructionChoice(
             change.instructions_revision, shown, applies, none_applies=not applies
         )
-    readings = tuple(landing(record, p.reading, target) for p in members if p.reading)
+    landed = [undated_landing(p) for p in members] if keeps_no_due(asked, state.values) else members
+    readings = tuple(landing(record, p.reading, target) for p in landed if p.reading)
     dates = dict.fromkeys(range(len(readings)), (due, assigned))
     _keep(record, target, readings, choice, dates, kinds(len(readings)), now, today)
     if due is None and row is not None and row.due is not None:
         _cleared_due(record, target)
+    _due_source(record, target, members, due, row, state.due_origins.get(target))
     new_title = proposed_title(members, row, state.rows)
     if new_title is not None:
         _titled(record, target, new_title)
-    hooks.after_keep(target)
-    named = {p.pair: p for p in members if p.reading is not None}
+    _landed(record, members, target, members[0].pair[0] if row is None else row.pair[0], hooks)
+    named = {
+        p.pair: p
+        for p in members
+        if p.reading is not None and (row is None or not keeps_note_words(p, row))
+    }
     for pair, piece in sorted(named.items()):
         if (
             row is None
             or pair == row.pair
             or piece.title == new_title
-            or holds_note(piece, row)
             or saved_under_another_title(piece, row)
         ):
             continue
@@ -2021,6 +2208,38 @@ def _titled(record: ProjectStateStore, target: str, title: str) -> None:
     record.put_on_record([current.model_copy(update={"title": title})], {})
 
 
+def _due_source(
+    record: ProjectStateStore,
+    target: str,
+    members: Sequence[Piece],
+    due: date | None,
+    row: SavedRow | None,
+    recorded: SourceChannel | None,
+) -> None:
+    """The row ``target`` with the source its due date has, in the save's transaction and
+    whatever the order of its cards: where the save leaves the saved date, the channel the
+    record kept for it (``recorded``), or none; where it writes one, the family's where any
+    card giving that date has it as their entry, else the channel of a card that gives it. The
+    claims kept under it stay as they are. Where every card has that one source the row has it
+    already, and nothing is read or written."""
+    if due is None:
+        return
+    given = [(p.due, p.reading.origin_of("due_date")) for p in members if p.reading]
+    family = SourceChannel.PARENT_ENTRY
+    source = recorded
+    if row is None or row.due != due:
+        giving = [channel for day, channel in given if day == due]
+        if not giving:
+            return
+        source = family if family in giving else min(giving)
+    if all(channel == source for _, channel in given):
+        return
+    current = next(a for a in record.all_assignments() if a.assignment_id == target)
+    if current.due_date != due or current.origins.get("due_date") == source:
+        return
+    record.set_due_source(target, source)
+
+
 def _cleared_due(record: ProjectStateStore, target: str) -> None:
     """The row ``target`` with no due date and no origin for one, in the save's transaction:
     the due date the family cleared on a teacher's note the row holds (``written_dates``).
@@ -2028,8 +2247,8 @@ def _cleared_due(record: ProjectStateStore, target: str) -> None:
     current = next(a for a in record.all_assignments() if a.assignment_id == target)
     if current.due_date is None:
         return
-    origins = {name: channel for name, channel in current.origins.items() if name != "due_date"}
-    record.put_on_record([current.model_copy(update={"due_date": None, "origins": origins})], {})
+    record.put_on_record([current.model_copy(update={"due_date": None})], {})
+    record.set_due_source(target, None)
 
 
 def _keep(
@@ -2045,15 +2264,19 @@ def _keep(
     """``keep`` on the record with only ``target`` shown (or nothing, for a new slot), joined to
     the save's transaction, with the parent's choice of ``target`` as the answer where the
     record asks which homework a card is about: as written, then with each card's occurrence
-    answered ``update`` and the instruction choice when the record asks. Anything but a save
-    is a changed effect."""
+    answered ``update`` and the instruction choice when the record asks. ``target`` is named
+    to the record as the family's choice, so a teacher's note lands on it whatever its due
+    date and school day. Anything but a save is a changed effect, and so is a save that
+    adds an assignment where ``target`` was to take the cards."""
     view = _view(record, target)
     answers = chosen_answers(readings, view, target, kinds or None) or None
+    named = () if target is None else (target,)
     kept = keep(
         readings,
         view,
         kinds=kinds or None,
         identities=answers,
+        chosen=named,
         dates=dates,
         imported_by="parent",
         now=now,
@@ -2062,7 +2285,12 @@ def _keep(
     if not isinstance(kept, Kept):
         occurrences = dict.fromkeys(range(len(readings)), UPDATE)
         changes = changes_for(
-            readings, view, occurrences=occurrences, kinds=kinds or None, identities=answers
+            readings,
+            view,
+            occurrences=occurrences,
+            kinds=kinds or None,
+            identities=answers,
+            chosen=named,
         )
         chosen: dict[int, InstructionChoice] = {}
         carrier = next((c for c in changes if c.instructions_asked), None)
@@ -2079,10 +2307,11 @@ def _keep(
             kinds=kinds or None,
             instruction_answers=chosen,
             identities=answers,
+            chosen=named,
             dates=dates,
             imported_by="parent",
             now=now,
             today=today,
         )
-    if not isinstance(kept, Kept):
+    if not isinstance(kept, Kept) or (target is not None and kept.added):
         raise _Changed

@@ -46,6 +46,7 @@ from tests.support import (
     fixture_settings,
     homework_answer,
     homework_card,
+    kept_on_record_with,
     state_of,
 )
 
@@ -967,13 +968,14 @@ def keep_on_record(browser: TestClient, draft_id: str, *answers: tuple[str, str,
     student = state_of(browser).project_state.student_id()
     drafts = state_of(browser).import_drafts
     version = drafts.snapshot(student, draft_id).version
+    digests = [kept_on_record_with(browser, draft_id, kind, subj) for kind, subj, _ in answers]
     drafts.keep_answers(
         student,
         draft_id,
         version=version,
         answers=[
-            AnswerToKeep(kind, subject, value, correction_digest(None), ())
-            for kind, subject, value in answers
+            AnswerToKeep(kind, subject, value, digest, ())
+            for (kind, subject, value), digest in zip(answers, digests, strict=True)
         ],
     )
 

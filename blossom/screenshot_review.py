@@ -53,7 +53,11 @@ KINDS: Final = ("HOMEWORK", "TASK")
 
 Destination = Mapping[str, Any]
 """A stored destination: ``{"existing": id}``, ``{"linked": id}``, ``{"found": id, "offer":
-basis}`` or ``{"new": slot}``."""
+basis}`` or ``{"new": slot}``. On a teacher's note card that lists or links saved assignments it
+also names them, ``"beside": [ids]``, and those of them that hold the note under the card's own
+school day, ``"held": [ids]`` (``beside_listed``)."""
+LIST_KEYS: Final = frozenset({"beside", "held"})
+"""The keys of a destination that tell what its card listed, apart from where it goes."""
 
 
 # ------------------------------------------------------------------ what the rules read
@@ -75,15 +79,32 @@ class SavedRow:
     kind: str | None = None
     noted: frozenset[tuple[str, date | None]] = frozenset()
     """Every school instruction kept under it, by its words, single-spaced, and the school
-    day it was first read under, as the record recognizes a teacher's note."""
+    day it was first read under, as the record recognizes a teacher's note; and again with
+    each further school day the record remembers for those words in its own class."""
     claims: frozenset[tuple[SourceChannel, str, str | None]] = frozenset()
     """Every due-date claim the record keeps under it, by its channel, the date it asserts and
     where it was seen."""
+    read_in: frozenset[tuple[str, date, str]] = frozenset()
+    """Each school day the record remembers for a note of another class, read under it or given
+    it on its card: the note's words, single-spaced, the day and that class."""
 
     @property
     def pair(self) -> tuple[str, str]:
         """The class and title, folded as the record matches names."""
         return intake.pair(self.course, self.title)
+
+    def noted_in(self, course: str) -> frozenset[tuple[str, date | None]]:
+        """The words and school days the record recognizes a teacher's note of this class by
+        here: for its own class, those it keeps (``noted``), and for any class, those
+        remembered for a note of that class."""
+        read = frozenset((words, day) for words, day, under in self.read_in if under == course)
+        return self.noted | read if course == self.pair[0] else read
+
+    def records(self, noted: tuple[str, date, str]) -> bool:
+        """Whether the record has a teacher's note here for one of its classes
+        (``intake.noted_as``), so saving it for that class writes nothing more."""
+        words, day, course = noted
+        return (words, day) in self.noted_in(course)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -313,18 +334,58 @@ def note_of(piece: Piece) -> tuple[str, date | None] | None:
     return None if task is None else (" ".join(task.words.split()), task.first_day)
 
 
+def own_note(piece: Piece) -> tuple[tuple[str, date, str], ...]:
+    """The teacher's note a piece was read from as the record knows it, for the class its card
+    has and then for the class it was read under where that is another (``intake.noted_as``);
+    none for a piece read from cards."""
+    task = None if piece.reading is None else piece.reading.teacher_note
+    return () if task is None else intake.noted_as(task, piece.pair[0])
+
+
+def known_as_read_alone(noted: Sequence[tuple[str, date, str]], row: SavedRow) -> bool:
+    """Whether the record has a teacher's note here for the class it was read under and not for
+    the class its card has (``intake.noted_as``): what a page chose by itself for the first says
+    nothing of the second."""
+    return any(row.records(each) for each in noted[1:]) and not row.records(noted[0])
+
+
+def ticks_as_read_alone(piece: Piece, row: SavedRow) -> frozenset[str]:
+    """The ``note_tag`` of each teacher's note joined to a piece that a saved assignment has for
+    the class the note was read under and not for the class the card has
+    (``known_as_read_alone``)."""
+    tasks = () if piece.reading is None else piece.reading.joined_notes
+    return frozenset(
+        note_tag(task)
+        for task in tasks
+        if known_as_read_alone(intake.noted_as(task, piece.pair[0]), row)
+    )
+
+
 def holds_note(piece: Piece, row: SavedRow) -> bool:
-    """Whether a saved assignment of the piece's class holds the words of the teacher's note
-    task it was read from, kept under the school day the task was first listed under,
-    whatever the assignment's title or due date."""
+    """Whether a saved assignment holds the words of the teacher's note task the piece was read
+    from, kept for the class its card has under the school day the task was first listed under
+    (``SavedRow.records``), whatever the assignment's title or due date. The class the task was
+    read under, where the family corrected it, recognizes nothing by itself."""
+    return any(row.records(noted) for noted in own_note(piece)[:1])
+
+
+def earlier_occurrence(piece: Piece, row: SavedRow) -> bool:
+    """Whether a saved assignment keeps the words of the teacher's note task the piece was read
+    from, for the piece's class (``SavedRow.noted_in``), under a school day other than the one
+    the task was first listed under: another occurrence of the same words, which may be the same
+    homework or new work, so the family is asked, whatever the two titles and due dates."""
     noted = note_of(piece)
-    return noted is not None and row.pair[0] == piece.pair[0] and noted in row.noted
+    if noted is None:
+        return False
+    words, first_day = noted
+    return any(text == words and day != first_day for text, day in row.noted_in(piece.pair[0]))
 
 
 def same_name_in_window(piece: Piece, row: SavedRow) -> bool:
     """Whether a saved assignment is the piece's by class, title and due date: never for a
     piece read from a teacher's note, which only its words and school day recognize
-    (``holds_note``), so a later week's identical note is new work."""
+    (``holds_note``); the same words kept under another school day are asked about
+    (``earlier_occurrence``)."""
     return note_of(piece) is None and row.pair == piece.pair and in_window(piece.due, row.due)
 
 
@@ -444,17 +505,31 @@ def unsure(piece: Piece, rows: Iterable[SavedRow]) -> bool:
 
 def lists_row(piece: Piece, row: SavedRow) -> bool:
     """Whether a saved assignment is listed for the piece on its own fields: by class, title and
-    due date, by a teacher's note's words and school day, or as saved under another title."""
+    due date, by a teacher's note's words and school day, as an earlier occurrence of a
+    teacher's note, or as saved under another title."""
     return (
         same_name_in_window(piece, row)
         or holds_note(piece, row)
+        or earlier_occurrence(piece, row)
         or saved_under_another_title(piece, row)
     )
 
 
+def earlier_occurrences(piece: Piece, rows: Mapping[str, SavedRow]) -> list[SavedRow]:
+    """The saved assignments the piece lists as an earlier occurrence of its teacher's note
+    (``earlier_occurrence``), as it stands or as it was read, in the list's order."""
+    read = piece_as_read(piece)
+    return [
+        row
+        for row in listed_among(piece, rows)
+        if earlier_occurrence(piece, row) or (read is not None and earlier_occurrence(read, row))
+    ]
+
+
 def listed(piece: Piece, rows: Iterable[SavedRow]) -> list[SavedRow]:
     """The saved assignments the piece lists as it stands or as it was read (``lists_row``), in a
-    fixed order: typing on a card never takes away a row listed for the card as read."""
+    fixed order: typing on a card never takes away a row listed for the card as read. Each call
+    compares the piece with every row given; a reader of one read's rows asks ``listed_among``."""
     read = piece_as_read(piece)
     found = [r for r in rows if lists_row(piece, r) or (read is not None and lists_row(read, r))]
     return sorted(
@@ -467,6 +542,37 @@ def listed(piece: Piece, rows: Iterable[SavedRow]) -> list[SavedRow]:
             r.assignment_id,
         ),
     )
+
+
+class SavedRows(dict[str, SavedRow]):
+    """The saved assignments one read of the record gives, by id, with each piece's list among
+    them (``listed``) kept once it is worked out. Another read of the record gives another of
+    these with no list kept, so a request never reads a list worked out before a change it could
+    see. A list is kept under the piece object itself, which is held beside it: no other piece
+    can have that identity while these rows live, a piece's fields never change, and a card with
+    words typed in a press is another piece of the same name with a list of its own. Rows are
+    never added, replaced or removed after the read that made them."""
+
+    def __init__(self, rows: Mapping[str, SavedRow]) -> None:
+        super().__init__(rows)
+        self._lists: dict[int, tuple[Piece, tuple[SavedRow, ...]]] = {}
+
+    def listed_for(self, piece: Piece) -> tuple[SavedRow, ...]:
+        """What ``listed`` gives the piece of every row here, compared once."""
+        kept = self._lists.get(id(piece))
+        if kept is None or kept[0] is not piece:
+            kept = (piece, tuple(listed(piece, self.values())))
+            self._lists[id(piece)] = kept
+        return kept[1]
+
+
+def listed_among(piece: Piece, rows: Mapping[str, SavedRow]) -> tuple[SavedRow, ...]:
+    """What ``listed`` gives the piece of every saved assignment in ``rows``: worked out once
+    for each piece where they are one read's rows (``SavedRows``), and afresh for any other
+    mapping."""
+    if isinstance(rows, SavedRows):
+        return rows.listed_for(piece)
+    return tuple(listed(piece, rows.values()))
 
 
 def linked_by_name(
@@ -507,13 +613,92 @@ def linked(
     return out
 
 
-def slots_shown(group: Sequence[Piece], mapping: Mapping[str, Destination]) -> list[int]:
-    """The slots the group's stored answers use, then one fresh slot per open piece after them."""
+def listed_for_note(
+    piece: Piece, rows: Mapping[str, SavedRow], picks: Iterable[EarlierPick] = ()
+) -> list[str] | None:
+    """The saved assignments a teacher's note card offers, by id in order: those listed for it
+    (``listed``) and those an earlier pick linked to its name (``linked``); ``None`` for a
+    piece read from the school's own cards, whose destinations name no list."""
+    if note_of(piece) is None:
+        return None
+    return [row.assignment_id for row in in_list(piece, rows, picks)]
+
+
+def holding_for_note(piece: Piece, rows: Mapping[str, SavedRow]) -> list[str]:
+    """The saved assignments listed for a teacher's note card that hold the note's words under
+    the card's own school day, for the class the card has or the one it was read under
+    (``own_note``), by id in order: each is this occurrence of the note, where any other listed
+    for the note is an earlier one."""
+    noted = own_note(piece)
+    return sorted(
+        row.assignment_id
+        for row in listed_among(piece, rows)
+        if any(row.records(each) for each in noted)
+    )
+
+
+def beside_listed(
+    piece: Piece,
+    value: Destination,
+    rows: Mapping[str, SavedRow],
+    picks: Iterable[EarlierPick] = (),
+) -> dict[str, Any]:
+    """A destination as the piece's card offers it, the one place such a value is made: for a
+    teacher's note card it names the saved assignments the card lists or links (``beside``,
+    ``listed_for_note``) and, where there are any, those of them that hold the note under the
+    card's own school day (``held``, ``holding_for_note``), so the choice stands only beside that
+    list with each assignment standing as it does (``stands_beside``); with nothing listed or
+    linked it names none. A piece read from the school's own cards keeps the value as it is."""
+    names = listed_for_note(piece, rows, picks)
+    if names is None:
+        return dict(value)
+    out = {key: kept for key, kept in value.items() if key not in LIST_KEYS}
+    if names:
+        out["beside"] = names
+    holding = holding_for_note(piece, rows)
+    if holding:
+        out["held"] = holding
+    return out
+
+
+def stands_beside(
+    piece: Piece,
+    value: Destination,
+    rows: Mapping[str, SavedRow],
+    picks: Iterable[EarlierPick] = (),
+) -> bool:
+    """Whether a destination names exactly the saved assignments the piece's card lists or
+    links as it is, and exactly those of them that hold the note under the card's own school day
+    (``beside_listed``): a choice made beside another list, kept with none where the card
+    lists any, or made while a listed assignment was an earlier occurrence that holds this
+    one since, does not stand and is asked again. Anything that is no list is unequal. Always
+    true for a piece read from the school's own cards."""
+    if note_of(piece) is None:
+        return True
+    as_it_is = beside_listed(piece, {}, rows, picks)
+    given = {key: value.get(key, []) for key in LIST_KEYS}
+    return all(
+        isinstance(names, list) and names == as_it_is.get(key, []) for key, names in given.items()
+    )
+
+
+def slots_shown(
+    group: Sequence[Piece],
+    mapping: Mapping[str, Destination],
+    rows: Mapping[str, SavedRow] | None = None,
+    picks: Iterable[EarlierPick] = (),
+) -> list[int]:
+    """The slots the group's stored answers use, then one fresh slot per open piece after them.
+    With ``rows``, an answer that does not stand beside its card's list (``stands_beside``)
+    uses no slot."""
+    picks = list(picks)
     used = sorted(
         {
             int(mapping[p.name]["new"])
             for p in group
-            if p.name in mapping and "new" in mapping[p.name]
+            if p.name in mapping
+            and "new" in mapping[p.name]
+            and (rows is None or stands_beside(p, mapping[p.name], rows, picks))
         }
     )
     top = max(used, default=0)
@@ -527,19 +712,25 @@ def entries(
     picks: Iterable[EarlierPick],
     mapping: Mapping[str, Destination],
 ) -> list[ListEntry]:
-    """The destination list: listed rows, linked rows, rows found for another piece of the
-    group, "Find under another name", and the new slots."""
+    """The destination list: listed rows (``listed_among``), linked rows, rows found for another
+    piece of the group, "Find under another name", and the new slots, each value made by
+    ``beside_listed``."""
+    picks = list(picks)
+
+    def offered(value: Destination) -> str:
+        return value_json(beside_listed(piece, value, rows, picks))
+
     out: list[ListEntry] = []
-    listed_rows = listed(piece, rows.values())
+    listed_rows = listed_among(piece, rows)
     out += [
-        ListEntry("listed", value_json({"existing": r.assignment_id}), r.assignment_id)
+        ListEntry("listed", offered({"existing": r.assignment_id}), r.assignment_id)
         for r in listed_rows
     ]
     shown = {r.assignment_id for r in listed_rows}
     for row in linked(piece, picks, rows):
         if row.assignment_id not in shown:
             out.append(
-                ListEntry("linked", value_json({"linked": row.assignment_id}), row.assignment_id)
+                ListEntry("linked", offered({"linked": row.assignment_id}), row.assignment_id)
             )
             shown.add(row.assignment_id)
     for other in sorted(group, key=lambda p: p.name):
@@ -548,11 +739,13 @@ def entries(
             continue
         target = str(value["found"])
         if target not in shown and target in rows:
-            out.append(ListEntry("found_for_another", value_json(value), target))
+            found = {key: kept for key, kept in value.items() if key not in LIST_KEYS}
+            out.append(ListEntry("found_for_another", offered(found), target))
             shown.add(target)
     out.append(ListEntry("find", ""))
     out += [
-        ListEntry("new_slot", value_json({"new": k}), None, k) for k in slots_shown(group, mapping)
+        ListEntry("new_slot", offered({"new": k}), None, k)
+        for k in slots_shown(group, mapping, rows, picks)
     ]
     return out
 
@@ -560,15 +753,18 @@ def entries(
 def offerable(
     piece: Piece, value: Destination, rows: Mapping[str, SavedRow], picks: Iterable[EarlierPick]
 ) -> bool:
-    """Whether a stored destination can still be offered to the piece."""
+    """Whether a stored destination can still be offered to the piece: for a teacher's note
+    card, only beside the saved assignments the card offers as it is (``stands_beside``)."""
     kind = dest_kind(value)
+    if not stands_beside(piece, value, rows, picks):
+        return False
     if kind == "new":
         return True
     target = str(value[kind])
     if target not in rows:
         return False
     if kind == "existing":
-        return any(r.assignment_id == target for r in listed(piece, [rows[target]]))
+        return any(r.assignment_id == target for r in listed_among(piece, rows))
     if kind == "linked":
         return any(r.assignment_id == target for r in linked(piece, picks, rows))
     return True
@@ -584,7 +780,7 @@ def offered_as_it_stands(
     if kind not in ("existing", "linked"):
         return offerable(piece, value, rows, picks)
     target = str(value[kind])
-    if target not in rows:
+    if target not in rows or not stands_beside(piece, value, rows, picks):
         return False
     if kind == "existing":
         return lists_row(piece, rows[target])
@@ -616,7 +812,7 @@ def in_list(
     piece: Piece, rows: Mapping[str, SavedRow], picks: Iterable[EarlierPick]
 ) -> list[SavedRow]:
     """The saved assignments the piece's list shows: listed rows and linked rows."""
-    out = {r.assignment_id: r for r in listed(piece, rows.values())}
+    out = {r.assignment_id: r for r in listed_among(piece, rows)}
     for row in linked(piece, picks, rows):
         out.setdefault(row.assignment_id, row)
     return [out[key] for key in sorted(out)]
@@ -662,9 +858,10 @@ def defaults(
     preselected "Already saved" only on the one assignment holding its words and school day;
     with none it is never preselected "Already saved": its class, title, due date and words
     don't tell one week's note from another's. An assignment listed only as saved under another
-    title (``saved_under_another_title``), or only for the card as it was read (``listed``), is
-    never preselected, and a lone piece with one listed starts on no choice: the family answers
-    same or new. A lone piece the evidence can't tell from saved homework (``unsure``) starts on
+    title (``saved_under_another_title``), only as an earlier occurrence of a teacher's note
+    (``earlier_occurrence``), or only for the card as it was read (``listed``), is never
+    preselected, and a lone piece with one listed starts on no choice: the family answers same
+    or new. A lone piece the evidence can't tell from saved homework (``unsure``) starts on
     no choice too."""
     picks = list(picks)
     candidates: dict[str, str] = {}
@@ -672,12 +869,16 @@ def defaults(
         if piece.name in stored:
             continue
         if note_of(piece) is not None:
-            noted = sorted(r.assignment_id for r in rows.values() if holds_note(piece, r))
+            noted = sorted(
+                r.assignment_id for r in listed_among(piece, rows) if holds_note(piece, r)
+            )
             if len(noted) == 1 and writes_nothing(piece, noted[0]):
                 candidates[piece.name] = noted[0]
             continue
         options = [
-            r for r in rows.values() if same_name_in_window(piece, r) or holds_note(piece, r)
+            r
+            for r in listed_among(piece, rows)
+            if same_name_in_window(piece, r) or holds_note(piece, r)
         ] + linked_by_name(piece, picks, rows)
         exact = sorted(
             {
@@ -700,7 +901,8 @@ def defaults(
             [name] = names
             piece = next(p for p in pieces if p.name == name)
             same = rows[target].pair == piece.pair or holds_note(piece, rows[target])
-            out[name] = {("existing" if same else "linked"): target}
+            kind = "existing" if same else "linked"
+            out[name] = beside_listed(piece, {kind: target}, rows, picks)
     for group in groups.values():
         if len(group) != 1:
             continue
@@ -708,7 +910,7 @@ def defaults(
         if piece.name in stored or piece.name in out:
             continue
         if (
-            not listed(piece, rows.values())
+            not listed_among(piece, rows)
             and not linked(piece, picks, rows)
             and not unsure(piece, rows.values())
         ):
@@ -765,6 +967,55 @@ class DateQuestion:
     options: tuple[tuple[str, date], ...]
     """``(as_saved, day)`` for the saved date, ``(piece_date, day)`` for each piece's."""
     pieces: tuple[str, ...]
+    no_date: bool = False
+    """Whether the question also offers keeping no due date, answered ``NO_DUE``: asked where
+    a teacher's note sets a date and the saved assignment chosen for it has none."""
+
+
+NO_DUE: Final = "none"
+"""The stored answer of a due-date question that keeps the saved assignment with no due date."""
+
+
+DUE_OR_NONE: Final = "due_or_none"
+"""How a due-date question that offers keeping no due date is named while it is open
+(``open_name``): its answer decides whether saving writes anything, so a page shows the
+answer before a Save applies it."""
+
+
+def open_name(question: DateQuestion) -> str:
+    """How a date question is named among a destination's open questions: by its kind, or
+    ``DUE_OR_NONE`` where it offers keeping no due date."""
+    return DUE_OR_NONE if question.no_date else question.kind
+
+
+def date_values(question: DateQuestion) -> tuple[str, ...]:
+    """Each answer a date question takes, as it is stored: ``NO_DUE`` first where it is
+    offered, then each date it offers."""
+    days = tuple(day.isoformat() for _, day in question.options)
+    return (NO_DUE, *days) if question.no_date else days
+
+
+def keeps_no_due(questions: Iterable[DateQuestion], answers: Mapping[tuple[str, str], Any]) -> bool:
+    """Whether a due-date question among these is answered with keeping no due date."""
+    return any(
+        q.kind == "due" and q.no_date and answers.get((q.kind, q.subject)) == NO_DUE
+        for q in questions
+    )
+
+
+def from_note_alone(piece: Piece) -> bool:
+    """Whether a piece's due date is the deadline the teacher's note it was read from
+    settles, with no date the family set in its place."""
+    task = None if piece.reading is None else piece.reading.teacher_note
+    return task is not None and piece.due is not None and piece.due == task.deadline
+
+
+def undated_landing(piece: Piece) -> Piece:
+    """A piece read from a teacher's note as it lands where the family keeps no due date:
+    its reading without the deadline the note settles and without the note's claim of it."""
+    if piece.reading is None or piece.reading.teacher_note is None:
+        return piece
+    return dataclasses.replace(piece, reading=intake.without_note_deadline(piece.reading))
 
 
 def subject_for(dest: tuple[str, ...], names: Iterable[str]) -> str:
@@ -792,24 +1043,126 @@ def subject_now(subject: str) -> str:
     return json.dumps([["new", dest[3]], names], separators=(",", ":"))
 
 
+def family_dated(piece: Piece) -> bool:
+    """Whether a piece read from a teacher's note has a due date the family set or cleared:
+    one other than the deadline the note settles, none where it settles one included."""
+    task = None if piece.reading is None else piece.reading.teacher_note
+    return task is not None and piece.due != task.deadline
+
+
+def gives_a_date(piece: Piece, row: SavedRow | None) -> bool:
+    """Whether a card's due date is in play where it goes: every date a card has, except the
+    own, untouched date of a teacher's note the saved assignment already holds. A date the
+    family set on a card is in play, held or not."""
+    if piece.due is None:
+        return False
+    return row is None or not holds_note(piece, row) or family_dated(piece)
+
+
+def lone_held_edit(members: Sequence[Piece], row: SavedRow | None) -> bool:
+    """Whether the one card going to a saved assignment is a teacher's note it already holds
+    with a due date the family set or cleared: that date is written with no question,
+    whatever the saved one."""
+    return (
+        row is not None
+        and len(members) == 1
+        and holds_note(members[0], row)
+        and family_dated(members[0])
+    )
+
+
+def dates_in_play(members: Sequence[Piece], row: SavedRow | None) -> tuple[tuple[str, date], ...]:
+    """The due dates in play for a destination, the same in every order of its cards and for
+    a saved assignment or a new one: the saved assignment's date where it has one
+    (``as_saved``), then in order each other date a card gives (``piece_date``,
+    ``gives_a_date``). The due-date question and the date written both read this one list."""
+    saved = () if row is None or row.due is None else (row.due,)
+    given = sorted({p.due for p in members if p.due is not None and gives_a_date(p, row)})
+    return (
+        *(("as_saved", day) for day in saved),
+        *(("piece_date", day) for day in given if day not in saved),
+    )
+
+
+AMONG: Final = "among:"
+"""How the digest of the answers a due-date answer was chosen among begins
+(``offered_digest``), which tells it from a digest of corrections."""
+
+
+def offered_digest(values: Iterable[str]) -> str:
+    """The digest a due-date answer is stored with: of the set of answers it was chosen
+    among, whatever their order, so the answer stands only while that set is offered."""
+    text = json.dumps(sorted(set(values)), separators=(",", ":"))
+    return AMONG + hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+CLEARED_SHOWN: Final = "cleared:"
+"""How a page names, before a due-date question's field, what it signs of the question's
+clearings (``clearing_of``), and how that value itself begins, which tells it from a date."""
+
+
+def clearing_key(subject: str) -> str:
+    """What the clearings of a due-date question are counted under: the saved assignment it is
+    about, whichever cards go there, or a new slot's whole subject."""
+    now = subject_now(subject)
+    try:
+        dest = json.loads(now)[0]
+    except (ValueError, TypeError, IndexError, KeyError):
+        return now
+    saved = isinstance(dest, list) and dest[:1] == ["id"]
+    return json.dumps(dest, separators=(",", ":")) if saved else now
+
+
+def clearing_of(subject: str, cleared: Mapping[str, str]) -> frozenset[str]:
+    """The clearings counted for a due-date question (``clearing_key``), as one value beside the
+    answers it offers; none where nothing of it was cleared. An answer is kept and signed with
+    it, so one from a page drawn before a clearing never stands after it."""
+    count = cleared.get(clearing_key(subject))
+    return frozenset() if count is None else frozenset({CLEARED_SHOWN + count})
+
+
+def set_offered(question: DateQuestion, cleared: Mapping[str, str]) -> str:
+    """The digest of the answers a due-date question offers as it is asked, with its clearings
+    so far (``clearing_of``): the one an answer to it is kept with."""
+    return offered_digest([*date_values(question), *clearing_of(question.subject, cleared)])
+
+
+def chosen_among(digest: str, question: DateQuestion, cleared: Mapping[str, str]) -> bool:
+    """Whether a due-date answer stored with this digest stands for the question as it is
+    offered: its digest is of exactly the answers the question offers, with no clearing of it
+    since (``set_offered``). An answer stored with a digest that names no set of answers, as
+    one kept before the sets were recorded, stands for none, so its question is asked."""
+    return digest == set_offered(question, cleared)
+
+
+def shared_due(kind: str, subject: str) -> bool:
+    """Whether an answer is the due date of a destination of two or more cards."""
+    return kind == "due" and len(answer_names(kind, subject)) > 1
+
+
 def date_questions(
     dest: tuple[str, ...], members: Sequence[Piece], row: SavedRow | None
 ) -> list[DateQuestion]:
-    """The due date asked where the pieces differ or differ from the saved one, and the assigned
+    """The due date asked where the dates in play differ (``dates_in_play``), and the assigned
     date asked where a saved one differs from a piece's or the pieces differ. A piece read from
-    a teacher's note the saved one holds by its words and school day asks no due date: the
-    saved one's stands."""
+    a teacher's note the saved one holds by its words and school day asks no due date for its
+    own date: the saved one's stands; a date the family set on it is asked beside the others,
+    except on a lone held card (``lone_held_edit``). Where the saved one has no due date and
+    the one date in play is the deadline a teacher's note settles, the due date is asked with
+    that date beside keeping no due date (``DateQuestion.no_date``); a card read from the
+    school's list fills the date with no question."""
     out: list[DateQuestion] = []
     names = tuple(sorted(p.name for p in members))
     subject = subject_for(dest, names)
-    dues = sorted(
-        {p.due for p in members if p.due is not None and (row is None or not holds_note(p, row))}
-    )
-    if row is not None and row.due is not None and dues and (len(dues) > 1 or dues[0] != row.due):
-        due_options = (("as_saved", row.due), *(("piece_date", d) for d in dues if d != row.due))
-        out.append(DateQuestion("due", subject, due_options, names))
+    play = dates_in_play(members, row)
+    dues = [] if lone_held_edit(members, row) else [day for tag, day in play if tag != "as_saved"]
+    giving = [p for p in members if gives_a_date(p, row)]
+    if row is not None and row.due is not None and dues:
+        out.append(DateQuestion("due", subject, play, names))
+    elif row is not None and len(dues) == 1 and all(from_note_alone(p) for p in giving):
+        out.append(DateQuestion("due", subject, play, names, no_date=True))
     elif len(dues) > 1:
-        out.append(DateQuestion("due", subject, tuple(("piece_date", d) for d in dues), names))
+        out.append(DateQuestion("due", subject, play, names))
     days = sorted({p.assigned for p in members if p.assigned is not None})
     if (
         row is not None
@@ -828,17 +1181,9 @@ def date_questions(
 
 
 def date_answered(question: DateQuestion, answers: Mapping[tuple[str, str], Any]) -> bool:
-    """Whether a date question's stored answer is one of the dates it offers; an answer
+    """Whether a date question's stored answer is one of the answers it offers; an answer
     given for options a correction changed is no answer."""
-    got = answers.get((question.kind, question.subject))
-    return any(day.isoformat() == got for _, day in question.options)
-
-
-def family_dated(piece: Piece) -> bool:
-    """Whether a piece read from a teacher's note has a due date the family set or cleared:
-    one other than the deadline the note settles, none where it settles one included."""
-    task = None if piece.reading is None else piece.reading.teacher_note
-    return task is not None and piece.due != task.deadline
+    return answers.get((question.kind, question.subject)) in date_values(question)
 
 
 def written_dates(
@@ -848,20 +1193,29 @@ def written_dates(
     answers: Mapping[tuple[str, str], Any],
 ) -> tuple[date | None, date | None, bool]:
     """The due and assigned dates saving writes, and whether every date question is answered;
-    an unanswered due date counts as the saved one. Where every piece was read from a teacher's
-    note the saved one holds by its words and school day, the due date is the saved one, none
-    included, unless the family set or cleared one on a piece (``family_dated``): then it is
-    the family's."""
+    an unanswered due date counts as the saved one, none where there is none. With no
+    question the due date is the one date in play (``dates_in_play``), whichever card gives
+    it; a lone held card's date the family set or cleared (``lone_held_edit``); and none
+    where every card is a teacher's note the saved one holds, no card gives a date and the
+    family cleared one. A due-date question that offers keeping no due date writes none
+    while it is open and where that is its answer."""
     ready = True
-    if row is not None and members and all(holds_note(p, row) for p in members):
-        given = [p.due for p in members if family_dated(p)]
-        due = given[0] if given else row.due
+    play = dates_in_play(members, row)
+    cleared = (
+        row is not None
+        and all(holds_note(p, row) for p in members)
+        and any(family_dated(p) for p in members)
+        and not any(gives_a_date(p, row) for p in members)
+    )
+    due: date | None
+    if lone_held_edit(members, row):
+        due = members[0].due
+    elif cleared:
+        due = None
+    elif row is not None and row.due is not None:
+        due = row.due
     else:
-        due = (
-            row.due
-            if row is not None and row.due is not None
-            else (members[0].due if members else None)
-        )
+        due = play[0][1] if len(play) == 1 else None
     assigned = (
         row.assigned
         if row is not None and row.assigned is not None
@@ -870,7 +1224,10 @@ def written_dates(
     for question in questions:
         got = answers.get((question.kind, question.subject))
         chosen = next((d for _, d in question.options if d.isoformat() == got), None)
-        if chosen is None:
+        if question.no_date and chosen is None:
+            due = None
+            ready = ready and got == NO_DUE
+        elif chosen is None:
             ready = False
         elif question.kind == "due":
             due = chosen
@@ -1238,11 +1595,25 @@ def validate(
 
 
 def fresh_slots(
-    pieces: Sequence[Piece], mapping: Mapping[str, Destination], name: tuple[str, str], count: int
+    pieces: Sequence[Piece],
+    mapping: Mapping[str, Destination],
+    name: tuple[str, str],
+    count: int,
+    rows: Mapping[str, SavedRow] | None = None,
+    picks: Iterable[EarlierPick] = (),
 ) -> list[int]:
-    """New slots of a name group numbered after the highest the mapping uses."""
-    pairs = {p.name: p.pair for p in pieces}
-    used = {int(v["new"]) for n, v in mapping.items() if "new" in v and pairs.get(n) == name}
+    """New slots of a name group numbered after the highest the mapping uses. With ``rows``,
+    an answer that does not stand beside its card's list (``stands_beside``) uses no slot."""
+    picks = list(picks)
+    by_name = {p.name: p for p in pieces}
+    used = {
+        int(v["new"])
+        for n, v in mapping.items()
+        if "new" in v
+        and n in by_name
+        and by_name[n].pair == name
+        and (rows is None or stands_beside(by_name[n], v, rows, picks))
+    }
     top = max(used, default=0)
     return [top + i for i in range(1, count + 1)]
 
@@ -1261,9 +1632,13 @@ def closure(
     mapping: Mapping[str, Destination],
     unit: UnitCheck,
     check: Callable[[Mapping[str, Destination]], Validation],
+    rows: Mapping[str, SavedRow] | None = None,
+    picks: Iterable[EarlierPick] = (),
 ) -> dict[str, Destination]:
     """Every piece a refusal names moved to a new slot of its own, again for any unit that
-    becomes refused, until none is."""
+    becomes refused, until none is. With ``rows``, each new slot is made as its card offers it
+    (``beside_listed``)."""
+    picks = list(picks)
     by_name = {p.name: p for p in pieces}
     moved_mapping: dict[str, Destination] = {k: dict(v) for k, v in mapping.items()}
     todo = sorted({n for r in unit.refusals for n in r.pieces})
@@ -1271,8 +1646,12 @@ def closure(
     for _ in range(len(pieces) + 1):
         for name in todo:
             if name not in moved:
-                [slot] = fresh_slots(pieces, moved_mapping, by_name[name].pair, 1)
-                moved_mapping[name] = {"new": slot}
+                [slot] = fresh_slots(pieces, moved_mapping, by_name[name].pair, 1, rows, picks)
+                moved_mapping[name] = (
+                    {"new": slot}
+                    if rows is None
+                    else beside_listed(by_name[name], {"new": slot}, rows, picks)
+                )
                 moved.add(name)
         result = check(moved_mapping)
         todo = sorted({n for u in result.units for r in u.refusals for n in r.pieces} - moved)
@@ -1288,9 +1667,13 @@ def offers(
     unit: UnitCheck,
     entry_values: Mapping[str, Sequence[str]],
     check: Callable[[Mapping[str, Destination]], Validation],
+    rows: Mapping[str, SavedRow] | None = None,
+    picks: Iterable[EarlierPick] = (),
 ) -> list[Offer]:
     """Changes that clear the refused unit and refuse no other, the move to new slots always
-    among them, fewest pieces changed first; at most ``MOST_OFFERS``."""
+    among them, fewest pieces changed first; at most ``MOST_OFFERS``. A piece counts as changed
+    where its destination differs apart from the list it names, and the move's new slots are
+    made as each card offers them (``rows``, ``picks``, ``closure``)."""
     refused_before = {u.unit for u in check(mapping).units if u.refusals}
 
     def good(changed: Mapping[str, Destination]) -> bool:
@@ -1299,8 +1682,15 @@ def offers(
             for u in check(changed).units
         )
 
+    def place(value: Destination | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return {key: kept for key, kept in value.items() if key not in LIST_KEYS}
+
     def as_offer(changed: Mapping[str, Destination]) -> Offer:
-        names = sorted(n for n in set(changed) | set(mapping) if changed.get(n) != mapping.get(n))
+        names = sorted(
+            n for n in set(changed) | set(mapping) if place(changed.get(n)) != place(mapping.get(n))
+        )
         return Offer(
             tuple((n, value_json(changed[n])) for n in names),
             tuple((n, value_json(mapping[n]) if n in mapping else None) for n in names),
@@ -1315,7 +1705,7 @@ def offers(
             changed[name] = value_of(value)
             if good(changed):
                 out.append(as_offer(changed))
-    moved = as_offer(closure(pieces, mapping, unit, check))
+    moved = as_offer(closure(pieces, mapping, unit, check, rows, picks))
     ranked = sorted({o for o in out if o != moved}, key=lambda o: (len(o.changes), o.changes))
     return sorted([*ranked[: MOST_OFFERS - 1], moved], key=lambda o: (len(o.changes), o.changes))
 
@@ -1375,6 +1765,50 @@ class PreviewEntry:
     beside_new: bool = False
     """Whether its typed title is asked because a new assignment of this review would share it
     (``renames_beside_new``)."""
+    links: tuple[date, ...] = ()
+    """The school days saving links to the saved assignment (``linked_days``); empty where it
+    links none."""
+
+    @property
+    def writes_nothing(self) -> bool:
+        """Whether saving writes nothing at all there: no homework and no school day linked."""
+        return self.nothing_new and not self.links
+
+
+def notes_landing(piece: Piece) -> tuple[tuple[str, date, str], ...]:
+    """Each teacher's note a card lands with, once for the class the card has and once for the
+    class the note was read under where that is another (``intake.noted_as``): the note the card
+    was read from, and each joined note the family selected. Both what a page says saving links
+    (``linked_days``) and what a save remembers read it."""
+    if piece.reading is None:
+        return ()
+    selected = {source.tag for source in piece.noted}
+    joined = [task for task in piece.reading.joined_notes if note_tag(task) in selected]
+    return (
+        *own_note(piece),
+        *(noted for task in joined for noted in intake.noted_as(task, piece.pair[0])),
+    )
+
+
+def linked_days(members: Sequence[Piece], row: SavedRow | None) -> tuple[date, ...]:
+    """The school days saving links to a saved assignment, in date order: the day of each
+    teacher's note the cards land with (``notes_landing``) that the record does not have there
+    for each of the note's classes (``SavedRow.records``), once whatever the number of classes.
+    Saving leaves each of those days on the assignment, with the words where it keeps them for
+    the first time and remembered beside them otherwise, with each class that is not the
+    assignment's own. Empty for a new assignment and for cards that land with no note."""
+    if row is None:
+        return ()
+    landing = {noted for piece in members for noted in notes_landing(piece)}
+    return tuple(sorted({noted[1] for noted in landing if not row.records(noted)}))
+
+
+def keeps_note_words(piece: Piece, row: SavedRow) -> bool:
+    """Whether a saved assignment keeps the words of the teacher's note a piece was read from,
+    under any school day and whatever its class and title: choosing it for the note is about
+    this occurrence of the note alone."""
+    noted = note_of(piece)
+    return noted is not None and any(words == noted[0] for words, _ in row.noted)
 
 
 def digest_of(fields: Mapping[str, Any]) -> str:
@@ -1398,8 +1832,13 @@ def preview(
     kinds: Mapping[str, str] | None = None,
     writes_nothing: Callable[[Piece, str], bool] = lambda p, t: True,
 ) -> list[PreviewEntry]:
-    """One entry per chosen destination. "Nothing new" holds only when saving writes nothing at
-    all there: no words, no date moved or filled, no kind, no title, no open question. Its digest
+    """One entry per chosen destination. "Nothing new" holds only when saving writes no
+    homework there: no words, no date moved or filled, no kind, no title, no open question.
+    The school days saving links to the saved assignment are named apart (``linked_days``)
+    and enter the digest only where there are any, so saving writes nothing at all only
+    where both say so (``PreviewEntry.writes_nothing``). Where
+    the family keeps no due date for a teacher's note, the record's test reads the note as it
+    lands then, without its deadline (``undated_landing``). Its digest
     holds everything its lines read: the dates, words and proposed title it writes, the kind the
     assignment is left with (``kind_left``), and of the saved row it lands on, the dates, words,
     kind, class and title its lines name, and whether
@@ -1426,7 +1865,7 @@ def preview(
         kind_asked = kind_question(dest, members, row, kinds)
         kind_change = row is not None and written_kind is not None and written_kind != row.kind
         revision, choice = instructions(dest, members)
-        open_questions = tuple(q.kind for q in asked if not date_answered(q, answers))
+        open_questions = tuple(open_name(q) for q in asked if not date_answered(q, answers))
         if kind_asked is not None and answers.get(("kind", kind_asked.subject)) not in KINDS:
             open_questions += ("kind",)
         if titles_asked(members, row, rows, twice):
@@ -1441,7 +1880,12 @@ def preview(
             and new_title is None
             and not open_questions
             and not (revision is not None and choice is None)
-            and all(writes_nothing(m, row.assignment_id) for m in members)
+            and all(
+                writes_nothing(
+                    undated_landing(m) if keeps_no_due(asked, answers) else m, row.assignment_id
+                )
+                for m in members
+            )
         )
         overlap = tuple(
             sorted(
@@ -1475,6 +1919,9 @@ def preview(
         }
         if new_title is not None:
             fields["new_title"] = new_title
+        links = linked_days(members, row)
+        if links:
+            fields["links"] = [day.isoformat() for day in links]
         out.append(
             PreviewEntry(
                 unit.unit,
@@ -1496,6 +1943,7 @@ def preview(
                 None if row is None else row.kind,
                 new_title,
                 row is not None and row.assignment_id in beside_new,
+                links,
             )
         )
     return out
@@ -1691,8 +2139,16 @@ def corrected(
     teacher's note through ``intake.with_family_deadline``, which also takes none where its
     own date is given as none; on any other reading through ``intake.family_due``, every
     claim the school gave kept at its own date and source. A due date given as none on a
-    reading made from no note is passed over."""
+    reading made from no note is passed over, and so is every instruction correction on one
+    made from a teacher's note: a note's words have no box, so one kept for its row is another
+    card's."""
     fields, dates = fields or {}, dates or {}
+    if reading.teacher_note is not None:
+        fields = {
+            field: value
+            for field, value in fields.items()
+            if field != "instruction" and not instruction_field(field)
+        }
     if not fields and not dates:
         return reading
     change: dict[str, Any] = {}
@@ -1807,10 +2263,12 @@ def pieces_from(
     answered "These are different assignments" gives one piece per assigned day and one for its
     undated cards, each read from its own cards and dated by them alone. Each piece keeps its
     fields with no correction beside the corrected ones. A piece takes what each joined note
-    the family selected adds, by piece name and note tag in ``joined`` (``with_joined``), before
-    its corrections, so the page, a refusal and the save read one reading; with it, the places
-    of those notes' cards (``Piece.noted_cards``) and their uncertain fields, and the notes
-    themselves beside its own cards' marks (``Piece.noted``, ``Piece.own_uncertain``)."""
+    the family selected adds, by piece name and note tag in ``joined`` (``with_joined``), after
+    its corrections (``corrected``), so a correction changes the card's own words and never a
+    note's, even where the two are the same, and the page, a refusal and the save read one
+    reading; with it, the places of those notes' cards (``Piece.noted_cards``) and their
+    uncertain fields, and the notes themselves beside its own cards' marks (``Piece.noted``,
+    ``Piece.own_uncertain``)."""
     rows = list(homework_assembly(list(readings), now=now).rows)
     placed = cards_placed(readings)
     corrections = corrections or {}
@@ -1833,13 +2291,14 @@ def pieces_from(
         mine = [card for card in (*wordless, *carried) if card in cards]
         tags = {tag for piece_name, tag in joined if piece_name == name}
         fixed = corrected(
-            with_joined(reading, tags, now) if tags else reading,
+            reading,
             corrections.get(row.key),
             corrections.get(dates_key(name)),
             texts,
             mine,
             now=now,
         )
+        fixed = with_joined(fixed, tags, now)
         read = AsRead(
             row.reading.course,
             row.reading.title,
@@ -2037,18 +2496,19 @@ UNJOINED: Final = "0"
 (``saved_notes``), so it stays unticked; it adds nothing and removes nothing."""
 
 
-def saved_notes(tasks: Iterable[NoteTask], row: SavedRow) -> frozenset[str]:
-    """The ``note_tag`` of each joined note that ``row`` shows saved, so selecting it adds
-    nothing there: the row keeps the note's words, single-spaced, as a school instruction under
-    the note's first school day and, where the note settles a date, a claim of that date seen in
-    a teacher's note. Changed words, another school day's occurrence, a date the family changed
-    or cleared when the note was saved, and a note whose words were never kept as an
-    instruction, such as one that added only a date claim, are not shown saved. A tag is shown
-    saved only when every note of it is."""
+def saved_notes(tasks: Iterable[NoteTask], row: SavedRow, course: str) -> frozenset[str]:
+    """The ``note_tag`` of each joined note that ``row`` shows saved, so selecting it writes
+    nothing there: the record has the note's words there under its first school day for the
+    class its card has (``course``) and for the class it was read under (``intake.noted_as``)
+    and, where the note settles a date, a claim of that date seen in a teacher's note. Changed
+    words, another school day's occurrence, the same words and day of another teacher's note, a
+    date the family changed or cleared when the note was saved, and a note whose words were
+    never kept as an instruction are not shown saved. A tag is shown saved only when every note
+    of it is."""
     shown: set[str] = set()
     unproven: set[str] = set()
     for task in tasks:
-        held = (" ".join(task.words.split()), task.first_day) in row.noted and (
+        held = all(row.records(noted) for noted in intake.noted_as(task, course)) and (
             task.deadline is None
             or (SourceChannel.LMS, task.deadline.isoformat(), intake.TEACHER_NOTE) in row.claims
         )
@@ -2207,7 +2667,13 @@ def carry(
     old_rows = homework_assembly(list(before), now=KEY_INSTANT).rows
     new_rows = homework_assembly(list(after), now=KEY_INSTANT).rows
     result = _cleared_with_name(before, after, old_rows, new_rows, answers, aside)
-    return Carry(result.delete, result.marks, result.aside_insert, result.aside_delete)
+    return Carry(
+        result.delete,
+        result.marks,
+        result.aside_insert,
+        result.aside_delete,
+        frozenset(clearing_key(subject) for kind, subject in result.delete if kind == "due"),
+    )
 
 
 def _cleared_with_name(

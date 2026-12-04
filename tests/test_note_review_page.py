@@ -29,6 +29,8 @@ from fastapi.testclient import TestClient
 from blossom.app import create_app
 from blossom.reconciliation import SourceChannel
 from blossom.routes.inbox import REVIEW_FIELDS, review_field
+from blossom.school_instructions import InstructionSeen
+from blossom.stores.project_state import Assignment, AssignmentKind
 from tests.import_review_cases import every_row
 from tests.support import (
     SAME_ORIGIN,
@@ -6878,3 +6880,355 @@ def test_an_ordinary_note_under_a_subject_heading_is_offered_unticked_and_saves_
         ("English 8", "Study the vocabulary on page 12", None),
     ]
     assert words == {"Study the vocabulary on page 12": [PLAIN_LINE]}
+
+
+FIRST_SCHOOL_WEEK = TWO_SCHOOL_WEEKS.split("\n11/09/2026", 1)[0]
+"""The note under its first school day alone."""
+NEXT_SCHOOL_WEEK = (
+    "Homework for Wren\n11/09/2026 - Monday\nSpanish -\nSpelling packet due Friday.\n"
+)
+"""The same note under the next Monday alone."""
+
+
+def test_a_note_remembered_under_a_later_school_day_is_already_saved_when_pasted(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A note saved under its first school day and pasted under the next week's asks whether
+    it is the same assignment. With that later day remembered for the kept words, as a
+    screenshot's Save remembers it where the family answers that it is the same homework, the
+    later week pasted is a card saved already, selected, asking nothing, and its Save changes
+    no table of the record."""
+    with client_in(tmp_path, today="2026-11-09") as client:
+        page = homework_selected(client, FIRST_SCHOOL_WEEK)
+        assert client.post("/parent/inbox/keep", data=ticked_form(page)).status_code == 303
+        store = store_of(client)
+        [row] = store.all_assignments()
+        asked = homework_selected(client, NEXT_SCHOOL_WEEK)
+        remembered = store.remember_instruction_day(
+            row.assignment_id, "Spelling packet due Friday.", datetime.date(2026, 11, 9)
+        )
+        again = client.post("/parent/inbox/read", data={"text": NEXT_SCHOOL_WEEK}).text
+        before = every_row(client)
+        kept = client.post("/parent/inbox/keep", data=ticked_form(again))
+        after = every_row(client)
+        rows = store_of(client).all_assignments()
+
+    shown = card(again, "Spelling packet")
+    assert 'name="occurrence-' in card(asked, "Spelling packet")
+    assert remembered is True
+    assert '<span class="pill">Already saved</span>' in shown
+    assert 'name="occurrence-' not in shown
+    assert numbers(again, r'<input type="checkbox" name="take-(\d+)" value="1" checked>')
+    assert kept.status_code in (200, 303)
+    assert after == before
+    assert rows == [row]
+
+
+ESSAY_WORDS = "Essay. Write about your favorite book."
+"""A note that sets no due date, titled "Essay"."""
+IDENTITY_LABEL = re.compile(
+    r'<label><input type="radio" name="identity-\d+" value="([^"]*)"[^>]*>(.*?)</label>', re.S
+)
+"""One choice of the question of which homework a card is, from its label element's start to its
+end: its value and what the label holds, which is the choice's accessible name."""
+
+
+def choices_named(page: str) -> list[tuple[str, str]]:
+    """Each choice of the question of which homework the page's card is: its value, and the whole
+    text of its label element, single-spaced."""
+    return [
+        (html.unescape(value), " ".join(html.unescape(re.sub(r"<[^>]+>", "", held)).split()))
+        for value, held in IDENTITY_LABEL.findall(page)
+    ]
+
+
+def essay_kept(client: TestClient, name: str, course: str, title: str) -> str:
+    """A saved assignment of this class and title, which keeps the Essay note's words under
+    Monday, November 2, and remembers them under the next Monday for an English 8 note: what
+    its choice says after its name."""
+    store = store_of(client)
+    store.put_on_record(
+        [
+            Assignment(
+                assignment_id=name,
+                course=course,
+                title=title,
+                due_date=None,
+                dependencies=[],
+                reported_submission_status="not_reported",
+                assigned_on=None,
+                kind=AssignmentKind.HOMEWORK,
+            )
+        ],
+        {},
+    )
+    first, next_week = datetime.date(2026, 11, 2), datetime.date(2026, 11, 9)
+    store.settle_school_instructions(
+        name,
+        (InstructionSeen(ESSAY_WORDS, SourceChannel.LMS, None, first),),
+        None,
+        authored_by="parent",
+        now=datetime.datetime(2026, 11, 2, 12, tzinfo=datetime.UTC),
+        today=first,
+    )
+    own = course == "English 8"
+    assert store.remember_instruction_day(name, ESSAY_WORDS, next_week, "" if own else "English 8")
+    return f"No due date yet. Id {name}."
+
+
+def essay_asked(client: TestClient) -> str:
+    """The review of the English 8 Essay note pasted under Monday, November 16, selected by a
+    Review changes press."""
+    page = client.post("/parent/inbox/read", data={"text": one_note("English 8", ESSAY_WORDS)})
+    form = ticked_form(page.text) | {"take-0": "1", "recheck": "1"}
+    return client.post("/parent/inbox/find", data=form).text
+
+
+DIFFERENT = ("different", "Different homework The school's is saved as its own assignment.")
+"""The choice for new homework, where a listed assignment has another title or class."""
+DIFFERENT_NAMED = (
+    "different",
+    "Different homework with the same title The school's is saved as its own assignment.",
+)
+"""The same choice where every listed assignment has the card's title and class."""
+COMPARES_ONLY = "class and title only"
+"""What no form of the question says of how the listed homework was found."""
+FIND_IT_BELOW = "If this is homework saved here under another name, find it below."
+
+
+@pytest.mark.parametrize(
+    ("course", "title", "named"),
+    [
+        pytest.param("History 8", "Essay", "Essay, History 8", id="class"),
+        pytest.param("English 8", "Book report", "Book report, English 8", id="title"),
+        pytest.param("History 8", "Book report", "Book report, History 8", id="class-and-title"),
+        pytest.param("English 8", "Essay", "Same homework", id="exact"),
+        pytest.param("ENGLISH 8", "essay", "Same homework", id="case-alone"),
+        pytest.param("English  8", "Essay", "Same homework", id="spacing-alone"),
+    ],
+)
+def test_the_one_homework_a_note_may_be_is_named_where_its_title_or_class_differs(
+    tmp_path: pathlib.Path, course: str, title: str, named: str
+) -> None:
+    """An English 8 "Essay" note pasted a week after the last one a saved assignment has its words
+    for: the question is "Is this the same homework?", and the label of the saved one's choice
+    begins with its title and class where either is not the note's, and with "Same homework"
+    where they are the same apart from spacing and case, then its due date and its id. The choice
+    for new homework speaks of the same title only where they are the same."""
+    with client_in(tmp_path, today="2026-11-16") as client:
+        details = essay_kept(client, "assignment-essay", course, title)
+        page = essay_asked(client)
+
+    asked = fieldset_of(page, "identity-question-0")
+    assert "<legend>Is this the same homework?</legend>" in asked
+    assert choices_named(asked) == [
+        ("same:assignment-essay", f"{named} {details}"),
+        DIFFERENT_NAMED if named == "Same homework" else DIFFERENT,
+    ]
+    assert COMPARES_ONLY not in page
+    assert FIND_IT_BELOW in page
+
+
+@pytest.mark.parametrize(
+    ("saved", "typed", "before", "after"),
+    [
+        pytest.param("Essay", "Book report", "Same homework", "Essay, English 8", id="begins"),
+        pytest.param(
+            "Book report", "Book report", "Book report, English 8", "Same homework", id="stops"
+        ),
+        pytest.param(
+            "Book report", "book  REPORT", "Book report, English 8", "Same homework", id="case"
+        ),
+    ],
+)
+def test_a_title_typed_on_the_card_is_what_the_one_homework_is_compared_with(
+    tmp_path: pathlib.Path, saved: str, typed: str, before: str, after: str
+) -> None:
+    """The same note with a title typed on its card and Review changes pressed: the saved title and
+    class are named where they differ from the card as it reads with the typed title, and not
+    from the note as it was pasted."""
+    with client_in(tmp_path, today="2026-11-16") as client:
+        details = essay_kept(client, "assignment-essay", "English 8", saved)
+        page = essay_asked(client)
+        editing = opened(client, page, 0).text
+        form = ticked_form(editing) | {"title-0": typed, "recheck": "1"}
+        shown = client.post("/parent/inbox/find", data=form).text
+
+    assert choices_named(page)[0] == ("same:assignment-essay", f"{before} {details}")
+    assert titles(shown) == [" ".join(typed.split())]
+    assert choices_named(shown) == [
+        ("same:assignment-essay", f"{after} {details}"),
+        DIFFERENT_NAMED if after == "Same homework" else DIFFERENT,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("course", "different"),
+    [
+        pytest.param("History 8", DIFFERENT, id="one-differs"),
+        pytest.param("English 8", DIFFERENT_NAMED, id="all-the-same"),
+    ],
+)
+def test_several_homework_a_note_may_be_are_each_named_by_title_and_class(
+    tmp_path: pathlib.Path, course: str, different: tuple[str, str]
+) -> None:
+    """Two saved assignments listed for one note, one or both of its own title and class: each
+    choice names its title and class, under "Which homework is this?", and the choice for new
+    homework speaks of the same title only where both have it."""
+    with client_in(tmp_path, today="2026-11-16") as client:
+        own = essay_kept(client, "assignment-own", "English 8", "Essay")
+        other = essay_kept(client, "assignment-other", course, "Essay")
+        page = essay_asked(client)
+
+    asked = fieldset_of(page, "identity-question-0")
+    assert "<legend>Which homework is this?</legend>" in asked
+    assert sorted(choices_named(asked)) == [
+        different,
+        ("same:assignment-other", f"Essay, {course} {other}"),
+        ("same:assignment-own", f"Essay, English 8 {own}"),
+    ]
+    assert COMPARES_ONLY not in page
+
+
+def test_a_school_card_about_homework_of_its_own_name_keeps_same_homework(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The school's own card, whose class and title are those of homework from her note: its one
+    choice begins "Same homework"."""
+    with client_in(tmp_path, today="2026-09-03") as client:
+        homework_from_a_note(
+            store_of(client),
+            course="Health",
+            title="Course Guide Due",
+            due_date=datetime.date(2026, 9, 9),
+            note=GUIDE_NOTE,
+        )
+        page = client.post("/parent/inbox/read", data={"text": GUIDE_CARD}).text
+
+    [mine, different] = choices_named(page)
+    assert mine[1].startswith("Same homework Due Wednesday, September 9, 2026. From her note: ")
+    assert different == DIFFERENT_NAMED
+    assert COMPARES_ONLY not in page
+    assert FIND_IT_BELOW in page
+
+
+def test_markup_in_a_saved_title_and_class_is_text_in_the_one_homework_s_choice(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A saved assignment whose title and class hold markup characters, listed alone for an
+    English 8 note: the choice's label gives them as they were saved, escaped, inside the label."""
+    course, title = 'History <i>8</i> & "B"', "</label><b>Essay</b> & more"
+    with client_in(tmp_path, today="2026-11-16") as client:
+        details = essay_kept(client, "assignment-essay", course, title)
+        page = essay_asked(client)
+
+    assert choices_named(page)[0] == ("same:assignment-essay", f"{title}, {course} {details}")
+    assert "<b>Essay" not in page
+    assert "<i>8" not in page
+
+
+ESSAY_IN_INK = "Essay due Friday. Write it in ink."
+"""A note above an English 8 card whose title is its own, so it joins that card."""
+
+
+def essay_list(course: str) -> str:
+    """A paste of one school day with the note above the class's own Essay card."""
+    note = one_note(course, ESSAY_IN_INK, "11/17/2026 - Tuesday")
+    return f"{note}{course} - Due: Essay:\n"
+
+
+def english_essay_found_in_history(client: TestClient, words: str) -> None:
+    """The English 8 Essay card, with these words of a note above it, sent to the saved History 8
+    Essay by the search for "essay" and saved, the note ticked."""
+    store_of(client).put_on_record(
+        [
+            Assignment(
+                assignment_id="assignment-history",
+                course="History 8",
+                title="Essay",
+                due_date=datetime.date(2026, 11, 17),
+                dependencies=[],
+                reported_submission_status="not_reported",
+                assigned_on=None,
+                kind=AssignmentKind.HOMEWORK,
+            )
+        ],
+        {},
+    )
+    text = essay_list("English 8").replace(ESSAY_IN_INK, words)
+    page = client.post("/parent/inbox/read", data={"text": text}).text
+    [key] = re.findall(r'id="search-(\d+)"', page)
+    form = ticked_form(page) | {f"search-{key}": "essay", "find": key}
+    found = client.post("/parent/inbox/find", data=form).text
+    [choice] = [
+        html.unescape(value)
+        for value in re.findall(r'name="choose" value="([^"]+)"', found)
+        if "assignment-history" in value
+    ]
+    page = client.post("/parent/inbox/find", data=ticked_form(found) | {"choose": choice}).text
+    ticks = dict.fromkeys(joined_ticks(page), "1")
+    form = ticked_form(page) | ticks | {"recheck": "1"}
+    page = client.post("/parent/inbox/find", data=form).text
+    kept = client.post("/parent/inbox/keep", data=ticked_form(page) | ticks)
+    assert kept.status_code == 303, kept.text
+    [row] = store_of(client).all_assignments()
+    assert row.assignment_id == "assignment-history"
+
+
+def test_a_note_saved_on_another_class_s_assignment_starts_ticked_when_the_list_is_pasted_again(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The English 8 Essay card sent to the History 8 Essay with its note ticked and saved, then
+    the same list pasted again: the note starts ticked, the card is already saved, and a save
+    of the page as it opens writes nothing."""
+    with client_in(tmp_path, today="2026-11-16") as client:
+        english_essay_found_in_history(client, ESSAY_IN_INK)
+        page = client.post("/parent/inbox/read", data={"text": essay_list("English 8")}).text
+        before = every_row(client)
+        again = client.post("/parent/inbox/keep", data=ticked_form(page))
+        after = every_row(client)
+
+    assert list(joined_ticks(page).values()) == [True]
+    assert '<span class="pill">Already saved</span>' in card(page, "Essay")
+    assert again.status_code == 303
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    ("course", "saved"),
+    [pytest.param("English 8", False, id="linked"), pytest.param("History 8", True, id="its-own")],
+)
+def test_a_further_day_an_assignment_remembers_for_its_own_class_is_no_save_of_another_class_s_note(
+    tmp_path: pathlib.Path, course: str, saved: bool
+) -> None:
+    """The History 8 Essay, which the English 8 name leads to, keeps a note's words from one day
+    and remembers them for its own class from Tuesday, November 17. Pasted that Tuesday above the
+    English 8 card, the note starts unticked; alone, it is asked about, and a save with no answer
+    writes nothing. The same note of History 8 is ticked above its card and already saved alone."""
+    tuesday = datetime.date(2026, 11, 17)
+    with client_in(tmp_path, today="2026-11-16") as client:
+        english_essay_found_in_history(client, "Bring a pencil to class.")
+        store = store_of(client)
+        store.settle_school_instructions(
+            "assignment-history",
+            (InstructionSeen(ESSAY_IN_INK, SourceChannel.LMS, None, datetime.date(2026, 11, 3)),),
+            None,
+            authored_by="parent",
+            now=datetime.datetime(2026, 11, 3, 12, tzinfo=datetime.UTC),
+            today=datetime.date(2026, 11, 3),
+        )
+        assert store.remember_instruction_day("assignment-history", ESSAY_IN_INK, tuesday, "")
+        joined = client.post("/parent/inbox/read", data={"text": essay_list(course)}).text
+        text = one_note(course, ESSAY_IN_INK, "11/17/2026 - Tuesday")
+        alone = client.post("/parent/inbox/read", data={"text": text}).text
+        before = every_row(client)
+        ticked = {"take-0": "1", "recheck": "1"}
+        asked = client.post("/parent/inbox/find", data=ticked_form(alone) | ticked).text
+        client.post("/parent/inbox/keep", data=ticked_form(asked))
+        after = every_row(client)
+
+    assert list(joined_ticks(joined).values()) == [saved]
+    assert ('<span class="pill">Already saved</span>' in alone) is saved
+    listed = [value for value, _ in choices_named(asked)]
+    assert listed == ([] if saved else ["same:assignment-history", "different"])
+    assert after == before

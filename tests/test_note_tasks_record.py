@@ -10,12 +10,15 @@ made-up titles. The year is 2026, where November 2nd is a Monday.
 import dataclasses
 import hashlib
 import pathlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
-from typing import Final
+from itertools import cycle
+from typing import Final, NamedTuple
 
 import pytest
 
+from blossom.candidates import readings_for
+from blossom.captures import candidate_basis
 from blossom.intake import (
     CLAIMED,
     FAMILY_CONFIDENCE,
@@ -31,12 +34,14 @@ from blossom.intake import (
     IdentityAnswer,
     Kept,
     NotAsked,
+    Pick,
     Read,
     Reading,
     TaskAnswer,
     by_hand,
     changes_for,
     conflicting_choices,
+    identity_basis,
     join_effects,
     joins_moved_from,
     keep,
@@ -52,6 +57,7 @@ from blossom.intake import (
 )
 from blossom.reconciliation import SourceChannel
 from blossom.school_instructions import InstructionSeen, SubmittedChoice
+from blossom.stores.intake_decisions import DecisionToKeep
 from blossom.stores.project_state import Assignment, AssignmentKind, ProjectStateStore
 from blossom.teacher_notes import NoteBlock, NoteTask, Standing, read_notes
 from tests.support import fixture_clock, homework_from_a_note, reported, waiting_note
@@ -2368,3 +2374,673 @@ def test_answers_for_a_card_or_no_reading_are_ignored_and_the_rest_kept() -> Non
 
     assert read.items[2] == answered().items[2]
     assert read.answers == (kept,)
+
+
+def same_day_relisting() -> tuple[Reading, Reading]:
+    """The map project note first listed on Monday, and the same words first listed on the
+    Tuesday: two school days, one deadline, Wednesday, November 4."""
+    later = note_reading(one_task("Humanities", nov(3), "Map project due on Wednesday"), now=NOW)
+    return map_project(), later
+
+
+def test_the_same_words_listed_another_day_and_due_the_saved_rows_day_are_new_work(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A row that keeps the note's words under another school day and is due the note's day
+    is none of the note's rows: with no assignment named as chosen, the reading is new work
+    with no question, and kept it is a second row. Naming another assignment changes
+    nothing."""
+    first, later = same_day_relisting()
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        keep((first,), store, now=NOW, today=TODAY)
+        (change,) = changes_for((later,), store)
+        (beside,) = changes_for((later,), store, chosen=("assignment-another",))
+        kept = keep((later,), store, now=NOW, today=TODAY)
+        dues = [row.due_date for row in store.all_assignments()]
+    finally:
+        store.close()
+
+    assert (first.due_date, later.due_date) == (nov(4), nov(4))
+    for found in (change, beside):
+        assert (found.state, found.identity_asked) == (NEW, False)
+        assert found.assignment_id != first.assignment_id
+    assert kept == Kept(added=1, updated=0, unchanged=0)
+    assert dues == [nov(4), nov(4)]
+
+
+def test_the_same_words_listed_another_day_land_on_the_saved_row_the_family_chose(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The same reading with the saved row named as the family's choice (``chosen``): the
+    record's same-day rule does not take that row away, so the reading is about it, and kept
+    it adds no row, the first time or again."""
+    first, later = same_day_relisting()
+    named = (first.assignment_id,)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        keep((first,), store, now=NOW, today=TODAY)
+        (change,) = changes_for((later,), store, chosen=named)
+        kept = keep((later,), store, chosen=named, now=NOW, today=TODAY)
+        again = keep((later,), store, chosen=named, now=NOW, today=TODAY)
+        dues = [row.due_date for row in store.all_assignments()]
+    finally:
+        store.close()
+
+    assert change.assignment_id == first.assignment_id
+    assert (change.state, change.identity_asked) != (NEW, False)
+    assert isinstance(kept, Kept)
+    assert isinstance(again, Kept)
+    assert (kept.added, again.added) == (0, 0)
+    assert dues == [nov(4)]
+
+
+# ------------------------------------------------------------------ a note's own day held already
+
+ESSAY_WORDS: Final = "Essay due November 20."
+"""A note that sets its own due date, Friday, November 20, whatever week it is listed under."""
+ESSAY_UNDATED: Final = "Essay. Write about your favorite book."
+"""A note that sets no due date."""
+
+
+class Held(NamedTuple):
+    """One saved assignment that keeps the Essay note's words: the school days it keeps them
+    under, the day they were first read under first, its due date and its title."""
+
+    days: tuple[int, ...]
+    due: date | None = nov(20)
+    title: str = "Essay"
+
+
+PASTED: Final = 16
+"""The school day, in November, of the note pasted in each of these cases."""
+ONE_HOLDER: Final = {
+    "its-own-day": (ESSAY_WORDS, [Held((16,))]),
+    "its-own-day-and-an-earlier-one": (ESSAY_WORDS, [Held((16, 9))]),
+    "remembered": (ESSAY_WORDS, [Held((9, 16))]),
+    "remembered-due-another-day": (ESSAY_WORDS, [Held((9, 16, 23), date(2026, 12, 9))]),
+    "remembered-with-no-due-date": (ESSAY_WORDS, [Held((9, 16), None)]),
+    "remembered-beside-another-week-due-that-day": (ESSAY_WORDS, [Held((9, 16)), Held((9,))]),
+    "remembered-beside-another-week-due-apart": (ESSAY_WORDS, [Held((9, 16)), Held((9,), nov(24))]),
+    "remembered-under-another-title": (ESSAY_WORDS, [Held((9, 16), nov(20), "Book report")]),
+    "remembered-undated": (ESSAY_UNDATED, [Held((9, 16), None), Held((23,), None)]),
+}
+"""Cases where one saved assignment, the first, holds the pasted note's own day."""
+MANY_HOLDERS: Final = {
+    "both-first-read-that-day": (ESSAY_WORDS, [Held((16,)), Held((16,))]),
+    "both-remember-other-days": (ESSAY_WORDS, [Held((16, 9)), Held((9, 16))]),
+    "due-apart": (ESSAY_WORDS, [Held((16, 9)), Held((9, 16), nov(24))]),
+    "first-read-that-day-due-apart": (ESSAY_WORDS, [Held((16,)), Held((16,), nov(24))]),
+    "one-with-no-due-date": (ESSAY_WORDS, [Held((16, 9)), Held((9, 16), None)]),
+    "neither-with-a-due-date": (ESSAY_WORDS, [Held((16, 9), None), Held((9, 16), None)]),
+    "both-due-weeks-away": (
+        ESSAY_WORDS,
+        [Held((16, 9), date(2026, 12, 9)), Held((9, 16), date(2026, 12, 9))],
+    ),
+    "three": (ESSAY_WORDS, [Held((16, 9)), Held((9, 16)), Held((23, 16))]),
+    "one-under-another-title": (
+        ESSAY_WORDS,
+        [Held((16, 9)), Held((9, 16), nov(20), "Book report")],
+    ),
+    "both-under-other-titles": (
+        ESSAY_WORDS,
+        [Held((16, 9), nov(20), "Report"), Held((9, 16), nov(20), "Book report")],
+    ),
+    "beside-another-week-due-apart": (
+        ESSAY_WORDS,
+        [Held((16, 9)), Held((9, 16)), Held((23,), nov(24))],
+    ),
+    "undated": (ESSAY_UNDATED, [Held((16, 9), None), Held((9, 16), None)]),
+}
+"""Cases where every saved assignment is listed and two or more hold the pasted note's day."""
+EARLIER_ANSWERS: Final = ("none", "the-first", "the-last", "different", "her-homework")
+"""What the record keeps for the note's class and title before the paste: nothing; an answer
+that put it on the first saved assignment, or on the last; an answer that it was different
+homework; or nothing, with the first saved assignment made from her own note."""
+
+
+def essay_note(words: str, day: int) -> Reading:
+    """The Essay note listed under this day of November, as a reading."""
+    return note_reading(one_task("English 8", nov(day), words), now=NOW)
+
+
+def held_on_record(store: ProjectStateStore, words: str, rows: Sequence[Held]) -> list[str]:
+    """The saved assignments of a case, each keeping the note's words under its days: ids."""
+    ids = []
+    for place, row in enumerate(rows):
+        name = f"assignment-essay-{place}"
+        store.put_on_record(
+            [
+                Assignment(
+                    assignment_id=name,
+                    course="English 8",
+                    title=row.title,
+                    due_date=row.due,
+                    dependencies=[],
+                    reported_submission_status="not_reported",
+                    assigned_on=None,
+                    kind=AssignmentKind.HOMEWORK,
+                )
+            ],
+            {},
+        )
+        seen = InstructionSeen(words, SourceChannel.LMS, None, nov(row.days[0]))
+        store.settle_school_instructions(
+            name, (seen,), None, authored_by="parent", now=NOW, today=TODAY
+        )
+        for day in row.days[1:]:
+            assert store.remember_instruction_day(name, words, nov(day))
+        ids.append(name)
+    return ids
+
+
+def answered_earlier(
+    store: ProjectStateStore,
+    monkeypatch: pytest.MonkeyPatch,
+    earlier: str,
+    reading: Reading,
+    ids: Sequence[str],
+) -> None:
+    """The record with what ``earlier`` names (``EARLIER_ANSWERS``) kept in it."""
+    if earlier == "her-homework":
+        monkeypatch.setattr(store, "assignments_made_from_notes", lambda: {ids[0]})
+    if earlier in ("none", "her-homework"):
+        return
+    different = earlier == "different"
+    store.record_intake_decision(
+        DecisionToKeep(
+            kind="different" if different else "which",
+            course=reading.course,
+            title=reading.title,
+            due_date=reading.due_date,
+            lands_on="assignment-" + "cd" * 16
+            if different
+            else ids[0 if "first" in earlier else -1],
+            shown=tuple(ids),
+            basis=identity_basis([], (), set()),
+            creation="cd" * 16 if different else None,
+        ),
+        authored_by="parent",
+        channel=SourceChannel.PARENT_ENTRY,
+        now=NOW,
+        today=TODAY,
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "earlier"), list(zip(sorted(ONE_HOLDER), cycle(EARLIER_ANSWERS), strict=False))
+)
+def test_a_pasted_note_one_assignment_holds_under_its_own_day_is_saved_already(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, case: str, earlier: str
+) -> None:
+    """One saved assignment keeps the note's words under the pasted note's own school day:
+    the note is that assignment, saved already, whatever other days the assignment keeps,
+    whatever its due date and title, whatever stands beside it and whatever was answered
+    before. It asks nothing, and saving it adds and changes no assignment."""
+    words, rows = ONE_HOLDER[case]
+    reading = essay_note(words, PASTED)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        ids = held_on_record(store, words, rows)
+        answered_earlier(store, monkeypatch, earlier, reading, ids)
+        before = store.all_assignments()
+        (change,) = changes_for((reading,), store)
+        made = keep((reading,), store, now=NOW, today=TODAY)
+        after = store.all_assignments()
+    finally:
+        store.close()
+
+    assert (change.assignment_id, change.state, change.identity_asked) == (ids[0], KNOWN, False)
+    assert made == Kept(added=0, updated=0, unchanged=1)
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    ("case", "earlier"), list(zip(sorted(MANY_HOLDERS), cycle(EARLIER_ANSWERS), strict=False))
+)
+def test_a_pasted_note_two_assignments_hold_under_its_own_day_asks_which_and_adds_none(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, case: str, earlier: str
+) -> None:
+    """Two or more saved assignments keep the note's words under the pasted note's own school
+    day: the note asks which homework it is, listing each of them with none chosen, before
+    any due date, name or earlier answer says. Saved with no answer it writes nothing, so the
+    count stays; the answer that it is one of them leaves every assignment as it was; the
+    answer that it is different homework adds one, and the same answer again adds none."""
+    words, rows = MANY_HOLDERS[case]
+    reading = essay_note(words, PASTED)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        ids = held_on_record(store, words, rows)
+        answered_earlier(store, monkeypatch, earlier, reading, ids)
+        before = store.all_assignments()
+        (asked,) = changes_for((reading,), store)
+        unanswered = keep((reading,), store, now=NOW, today=TODAY)
+        after_unanswered = store.all_assignments()
+        named = IdentityAnswer(ids[0], asked.identity_shown, asked.identity_basis)
+        onto = keep((reading,), store, identities={0: named}, now=NOW, today=TODAY)
+        after_naming = store.all_assignments()
+        (again,) = changes_for((reading,), store)
+        apart = IdentityAnswer(None, again.identity_shown, again.identity_basis, "ab" * 16)
+        added = keep((reading,), store, identities={0: apart}, now=NOW, today=TODAY)
+        after_different = store.all_assignments()
+        retried = keep((reading,), store, identities={0: apart}, now=NOW, today=TODAY)
+        last = store.all_assignments()
+    finally:
+        store.close()
+
+    assert asked.identity_asked
+    assert asked.on_record is None
+    assert sorted(asked.identity_shown) == ids
+    assert isinstance(unanswered, list)
+    assert after_unanswered == before
+    assert onto == Kept(added=0, updated=0, unchanged=1)
+    assert after_naming == before
+    assert again.identity_asked
+    assert added == Kept(added=1, updated=0, unchanged=0)
+    assert len(after_different) == len(before) + 1
+    assert retried == Kept(added=0, updated=0, unchanged=1)
+    assert last == after_different
+
+
+def test_a_pasted_note_held_twice_lists_no_other_week_due_its_own_day(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Beside two assignments that hold the pasted note's own day, one that keeps the words
+    under another week only and is due the note's date is another occurrence, and is not
+    listed."""
+    reading = essay_note(ESSAY_WORDS, PASTED)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        ids = held_on_record(store, ESSAY_WORDS, [Held((16, 9)), Held((9, 16)), Held((23,))])
+        (asked,) = changes_for((reading,), store)
+    finally:
+        store.close()
+
+    assert asked.identity_asked
+    assert sorted(asked.identity_shown) == ids[:2]
+
+
+@pytest.mark.parametrize("due", [nov(20), nov(24)], ids=["due-that-day", "due-apart"])
+def test_a_pasted_note_held_under_another_week_alone_follows_its_own_rules(
+    tmp_path: pathlib.Path, due: date
+) -> None:
+    """No assignment holds the pasted note's own day. One that keeps the words under another
+    week and is due the note's date is another occurrence, so the note is new work; one due
+    another day is asked about."""
+    reading = essay_note(ESSAY_WORDS, PASTED)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        held_on_record(store, ESSAY_WORDS, [Held((9,), due)])
+        (change,) = changes_for((reading,), store)
+    finally:
+        store.close()
+
+    assert (change.state == NEW) is (due == nov(20))
+    assert change.identity_asked is (due != nov(20))
+
+
+@pytest.mark.parametrize("day", [9, 16], ids=["the-first-day", "a-further-day"])
+def test_in_one_paste_only_the_class_a_day_was_read_in_is_saved_already(
+    tmp_path: pathlib.Path, day: int
+) -> None:
+    """An assignment remembers a day of the Essay note read in Religion 8. One paste with the
+    same words under that day in Religion 8 and in Art 8, in either order: the Religion 8 note
+    is that assignment, saved already, and the Art 8 one is new work."""
+    notes = [
+        note_reading(one_task(course, nov(day), ESSAY_WORDS), now=NOW)
+        for course in ("Religion 8", "Art 8")
+    ]
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        [essay] = held_on_record(store, ESSAY_WORDS, [Held((9,))])
+        assert store.remember_instruction_day(essay, ESSAY_WORDS, nov(day), "Religion 8")
+        religion, art = changes_for(tuple(notes), store)
+        art_first, religion_last = changes_for((notes[1], notes[0]), store)
+        made = keep(tuple(notes), store, now=NOW, today=TODAY)
+        courses = sorted(row.course for row in store.all_assignments())
+    finally:
+        store.close()
+
+    for linked, other in ((religion, art), (religion_last, art_first)):
+        assert (linked.assignment_id, linked.state, linked.identity_asked) == (essay, KNOWN, False)
+        assert (other.on_record, other.state, other.identity_asked) == (None, NEW, False)
+    assert made == Kept(added=1, updated=0, unchanged=1)
+    assert courses == ["Art 8", "English 8"]
+
+
+class Linked(NamedTuple):
+    """One saved assignment that keeps the Essay note's words from one school day and remembers
+    further ones: its class, that day, each further day with the class its note was read in
+    (empty for the assignment's own), its due date and its title."""
+
+    course: str
+    first: int
+    further: tuple[tuple[int, str], ...] = ()
+    due: date | None = nov(20)
+    title: str = "Essay"
+
+
+def linked_on_record(store: ProjectStateStore, words: str, row: Linked, name: str) -> str:
+    """The saved assignment a case names, keeping the words under its days: its id."""
+    store.put_on_record(
+        [
+            Assignment(
+                assignment_id=name,
+                course=row.course,
+                title=row.title,
+                due_date=row.due,
+                dependencies=[],
+                reported_submission_status="not_reported",
+                assigned_on=None,
+                kind=AssignmentKind.HOMEWORK,
+            )
+        ],
+        {},
+    )
+    seen = InstructionSeen(words, SourceChannel.LMS, None, nov(row.first))
+    store.settle_school_instructions(
+        name, (seen,), None, authored_by="parent", now=NOW, today=TODAY
+    )
+    for day, course in row.further:
+        assert store.remember_instruction_day(name, words, nov(day), course)
+    return name
+
+
+LATER: Final = 23
+"""The school day, in November, of a note pasted after another day of it was linked."""
+LINKED_ROWS: Final = {
+    "another-class": Linked("History 8", 9, ((16, "English 8"),)),
+    "another-class-from-its-first-day": Linked("History 8", 9, ((9, "English 8"),)),
+    "another-class-and-title": Linked("History 8", 9, ((16, "English 8"),), title="Book essay"),
+    "another-title": Linked("English 8", 9, ((16, ""),), title="Book essay"),
+    "another-class-that-read-the-words-that-day": Linked("History 8", LATER, ((16, "English 8"),)),
+}
+"""Saved assignments that remember the English 8 Essay note for another school day than the one
+pasted, each under another class or title than the note's."""
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-one-of-its-own-name"])
+@pytest.mark.parametrize("case", sorted(LINKED_ROWS))
+def test_another_day_of_a_linked_note_asks_which_homework_it_is_and_lists_the_linked_one(
+    tmp_path: pathlib.Path, case: str, beside: bool
+) -> None:
+    """A saved assignment remembers the pasted words for the pasted class under another school
+    day, whatever its own class and title. The undated note lists it, with any saved assignment
+    of the note's own name, and asks. Saved with no answer nothing is written; answered as the
+    linked one no assignment changes; answered as different homework there is one more, and
+    the same answer again adds none."""
+    reading = essay_note(ESSAY_UNDATED, LATER)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked = linked_on_record(store, ESSAY_UNDATED, LINKED_ROWS[case], "assignment-linked")
+        own = [parents_row(store, "English 8", "Essay", date(2026, 12, 18), None)] if beside else []
+        before = store.all_assignments()
+        (asked,) = changes_for((reading,), store)
+        unanswered = keep((reading,), store, now=NOW, today=TODAY)
+        after_unanswered = store.all_assignments()
+        named = IdentityAnswer(linked, asked.identity_shown, asked.identity_basis)
+        onto = keep((reading,), store, identities={0: named}, now=NOW, today=TODAY)
+        after_naming = store.all_assignments()
+        (again,) = changes_for((reading,), store)
+        apart = IdentityAnswer(None, again.identity_shown, again.identity_basis, "ab" * 16)
+        added = keep((reading,), store, identities={0: apart}, now=NOW, today=TODAY)
+        retried = keep((reading,), store, identities={0: apart}, now=NOW, today=TODAY)
+        last = store.all_assignments()
+    finally:
+        store.close()
+
+    assert asked.identity_asked
+    assert sorted(asked.identity_shown) == sorted([linked, *own])
+    assert isinstance(unanswered, list)
+    assert after_unanswered == before
+    assert onto == Kept(added=0, updated=0, unchanged=1)
+    assert after_naming == before
+    assert again.identity_asked
+    assert (added, retried) == (Kept(1, 0, 0), Kept(0, 0, 1))
+    assert len(last) == len(before) + 1
+
+
+@pytest.mark.parametrize("due", [nov(20), nov(24)], ids=["due-that-day", "due-apart"])
+@pytest.mark.parametrize("case", sorted(LINKED_ROWS))
+def test_another_day_of_a_linked_dated_note_is_asked_about_only_where_the_dates_differ(
+    tmp_path: pathlib.Path, case: str, due: date
+) -> None:
+    """The same with a note that sets its own due date: a linked assignment due that day holds
+    another occurrence, so the pasted note is new work, as beside one of the note's own name;
+    one due another day is listed and asked about."""
+    row = LINKED_ROWS[case]._replace(due=due)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked = linked_on_record(store, ESSAY_WORDS, row, "assignment-linked")
+        (change,) = changes_for((essay_note(ESSAY_WORDS, LATER),), store)
+    finally:
+        store.close()
+
+    assert (change.state == NEW) is (due == nov(20))
+    assert change.identity_shown == (() if due == nov(20) else (linked,))
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(Linked("English 8", 9, title="Book essay"), id="its-class-no-link"),
+        pytest.param(Linked("History 8", 9), id="another-class-no-link"),
+        pytest.param(Linked("History 8", LATER), id="another-class-that-day-no-link"),
+        pytest.param(Linked("History 8", 9, ((16, ""),)), id="linked-for-its-own-class"),
+        pytest.param(Linked("History 8", 9, ((16, "Religion 8"),)), id="linked-for-a-third-class"),
+        pytest.param(
+            Linked("English 8", 9, ((16, "Religion 8"),), title="Book essay"),
+            id="its-class-linked-for-another",
+        ),
+    ],
+)
+def test_an_assignment_with_no_link_for_the_pasted_class_is_not_listed_under_another_title(
+    tmp_path: pathlib.Path, row: Linked
+) -> None:
+    """A saved assignment of another class or title keeps the pasted words, and no further
+    school day is remembered there for the pasted class: the note is new work and is asked
+    nothing."""
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked_on_record(store, ESSAY_UNDATED, row, "assignment-kept")
+        (change,) = changes_for((essay_note(ESSAY_UNDATED, LATER),), store)
+    finally:
+        store.close()
+
+    assert (change.state, change.identity_asked, change.on_record) == (NEW, False, None)
+
+
+@pytest.mark.parametrize("more", [False, True], ids=["one-assignment", "one-in-each-class"])
+@pytest.mark.parametrize("words", [ESSAY_WORDS, ESSAY_UNDATED], ids=["dated", "undated"])
+def test_a_linked_note_is_saved_already_whatever_else_the_paste_holds(
+    tmp_path: pathlib.Path, words: str, more: bool
+) -> None:
+    """The History 8 Essay remembers the English 8 note for the pasted day. The paste has a note
+    for every class with saved homework, down to a record of that one assignment: the English 8
+    note is that Essay, saved already, as it is when pasted alone."""
+    others = ["History 8", *(["Art 8", "Religion 8"] if more else [])]
+    notes = [
+        note_reading(one_task(course, nov(16), f"Bring item {at}."), now=NOW)
+        for at, course in enumerate(others)
+    ]
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        row = Linked("History 8", 9, ((16, "English 8"),))
+        essay = linked_on_record(store, words, row, "assignment-linked")
+        for course in others[1:]:
+            parents_row(store, course, "Worksheet", nov(18), None)
+        (alone,) = changes_for((essay_note(words, 16),), store)
+        first, *_ = changes_for((essay_note(words, 16), *notes), store)
+        *_, last = changes_for((*notes, essay_note(words, 16)), store)
+        made = keep((essay_note(words, 16), *notes), store, now=NOW, today=TODAY)
+        essays = [row.course for row in store.all_assignments() if row.title == "Essay"]
+    finally:
+        store.close()
+
+    for change in (alone, first, last):
+        assert (change.assignment_id, change.state, change.identity_asked) == (essay, KNOWN, False)
+    assert made == Kept(added=len(notes), updated=0, unchanged=1)
+    assert essays == ["History 8"]
+
+
+@pytest.mark.parametrize(
+    ("read_class", "shown"), [("Religion", True), ("Music", False)], ids=["its-class", "another"]
+)
+def test_a_pasted_card_s_joined_note_is_shown_saved_where_it_was_linked_from_its_class(
+    tmp_path: pathlib.Path, read_class: str, shown: bool
+) -> None:
+    """A pasted Religion card lands on an Art assignment its name was found under, which keeps
+    the joined note's words from another school day and remembers this one for a note of one
+    class. The joined note is shown saved there where that is its own class, and not where it
+    is another teacher's."""
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        (card,) = with_joined(joined_read(INK), {(0, 0)}, now=NOW).items
+        row = card.assignment().model_copy(update={"course": "Art"})
+        store.put_on_record([row], {row.assignment_id: card.claims})
+        earlier = InstructionSeen(INK, SourceChannel.LMS, None, date(2026, 10, 27))
+        store.settle_school_instructions(
+            row.assignment_id, (earlier,), None, authored_by="parent", now=NOW, today=TODAY
+        )
+        assert store.remember_instruction_day(row.assignment_id, INK, nov(3), read_class)
+        store.record_intake_decision(
+            DecisionToKeep(
+                kind="renamed",
+                course="Religion",
+                title="Short essay",
+                due_date=row.due_date,
+                lands_on=row.assignment_id,
+                shown=(row.assignment_id,),
+                basis=identity_basis([], (), set()),
+            ),
+            authored_by="parent",
+            channel=SourceChannel.PARENT_ENTRY,
+            now=NOW,
+            today=TODAY,
+        )
+        items = joined_read(INK).items
+        (change,) = changes_for(items, store, left_out=frozenset())
+        found = proven(store, items)
+    finally:
+        store.close()
+
+    assert change.assignment_id == row.assignment_id
+    assert found == (frozenset({(0, 0)}) if shown else frozenset())
+
+
+@pytest.mark.parametrize("read_day", [16, LATER], ids=["its-linked-day", "another-day"])
+def test_a_link_made_for_a_class_the_assignment_has_since_been_given_counts_as_its_own(
+    tmp_path: pathlib.Path, read_day: int
+) -> None:
+    """A History 8 assignment of another title remembers the English 8 note for one day, and the
+    record gives the assignment English 8. Pasted under that day the note is saved already;
+    under another it lists that assignment and asks, and a save with no answer writes nothing."""
+    row = Linked("History 8", 9, ((16, "English 8"),), title="Book essay")
+    reading = essay_note(ESSAY_UNDATED, read_day)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked = linked_on_record(store, ESSAY_UNDATED, row, "assignment-linked")
+        [saved] = store.all_assignments()
+        store.upsert_assignments([saved.model_copy(update={"course": "English 8"})])
+        (change,) = changes_for((reading,), store)
+        made = keep((reading,), store, now=NOW, today=TODAY)
+        titles = [(item.course, item.title) for item in store.all_assignments()]
+    finally:
+        store.close()
+
+    if read_day == LATER:
+        assert change.identity_asked
+        assert change.identity_shown == (linked,)
+        assert isinstance(made, list)
+    else:
+        assert (change.assignment_id, change.state) == (linked, KNOWN)
+        assert made == Kept(added=0, updated=0, unchanged=1)
+    assert titles == [("English 8", "Book essay")]
+
+
+def test_an_assignment_linked_for_the_class_by_other_words_is_not_listed_for_these(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A History 8 assignment of another title remembers an English 8 note of other words. The
+    Essay note pasted for English 8 is new work and is asked nothing."""
+    row = Linked("History 8", 9, ((16, "English 8"),), title="Book essay")
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked_on_record(store, "Book essay. Bring your draft.", row, "assignment-linked")
+        (change,) = changes_for((essay_note(ESSAY_UNDATED, LATER),), store)
+    finally:
+        store.close()
+
+    assert (change.state, change.identity_asked, change.on_record) == (NEW, False, None)
+
+
+def test_a_linked_assignment_s_own_day_is_no_save_of_another_class_s_note(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A History 8 Essay with no due date keeps the words from one day and remembers them for
+    English 8 from another. The English 8 note pasted under the first day, answered as that
+    Essay, is no note saved there before: its due date is the Essay's."""
+    reading = essay_note(ESSAY_WORDS, LATER)
+    row = Linked("History 8", LATER, ((16, "English 8"),), due=None)
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked = linked_on_record(store, ESSAY_WORDS, row, "assignment-linked")
+        (asked,) = changes_for((reading,), store)
+        named = IdentityAnswer(linked, asked.identity_shown, asked.identity_basis)
+        made = keep((reading,), store, identities={0: named}, now=NOW, today=TODAY)
+        dues = [item.due_date for item in store.all_assignments()]
+    finally:
+        store.close()
+
+    assert asked.identity_asked
+    assert made == Kept(added=0, updated=1, unchanged=0)
+    assert dues == [nov(20)]
+
+
+@pytest.mark.parametrize("by", ["nothing", "an-earlier-choice", "this-choice"])
+def test_an_assignment_the_family_chose_for_the_name_counts_its_own_days_whatever_its_class(
+    tmp_path: pathlib.Path, by: str
+) -> None:
+    """A History 8 assignment of another title keeps the words from one day and remembers them for
+    English 8 from another. The English 8 note pasted under the first day asks which homework it
+    is. Where the family chose that assignment for the note's name, before or on this card, it is
+    saved there already: nothing is asked, nothing is written and no choice is kept."""
+    reading = essay_note(ESSAY_UNDATED, LATER)
+    row = Linked("History 8", LATER, ((16, "English 8"),), title="Book essay")
+    store = ProjectStateStore.open(tmp_path / "blossom.sqlite3", fixture_clock())
+    try:
+        linked = linked_on_record(store, ESSAY_UNDATED, row, "assignment-linked")
+        basis = candidate_basis(readings_for(store, store.all_assignments()))
+        picks = None
+        if by == "an-earlier-choice":
+            store.record_intake_decision(
+                DecisionToKeep(
+                    kind="renamed",
+                    course="English 8",
+                    title="Essay",
+                    due_date=None,
+                    lands_on=linked,
+                    shown=(linked,),
+                    basis=basis,
+                ),
+                authored_by="parent",
+                channel=SourceChannel.PARENT_ENTRY,
+                now=NOW,
+                today=TODAY,
+            )
+        elif by == "this-choice":
+            (asked,) = changes_for((reading,), store)
+            assert asked.offers is not None
+            picks = {0: Pick(linked, basis, asked.offers)}
+        (change,) = changes_for((reading,), store, picks=picks)
+        rows = store.all_assignments()
+    finally:
+        store.close()
+
+    if by == "nothing":
+        assert change.identity_asked
+        assert change.identity_shown == (linked,)
+    else:
+        assert (change.assignment_id, change.state, change.identity_asked) == (linked, KNOWN, False)
+        assert change.identity_decision is None
+    assert len(rows) == 1
