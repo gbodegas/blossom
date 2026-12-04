@@ -598,6 +598,19 @@ def box_texts(piece: Piece) -> tuple[str, ...]:
     return () if piece.as_read is None or words_kept_as_read(piece) else piece.as_read.texts
 
 
+def box_answers(piece: Piece, field: str) -> bool:
+    """Whether an unsure field has a box, on the card that asks of it, whose correction answers it.
+    One a selected joined note marks (``noting``) and the due or assigned label (``badge``) have
+    none. A date has its piece's own box. Any other field has its row's, apart from those of a
+    split row's note (``split_note``) and the instructions of any teacher's note
+    (``words_kept_as_read``). Only "Confirm as read" answers a field with none."""
+    if noting(piece, field) or field == "badge":
+        return False
+    if field in PIECE_FIELDS:
+        return True
+    return not (split_note(piece) or (field == "instruction" and words_kept_as_read(piece)))
+
+
 def fold_answers(piece: Piece, field: str, corrections: Corrections) -> bool:
     """Whether a correction Blossom can use answers an unsure field: the row's box for its
     class, title or instructions, and the piece's own box for its due date (``footer``) or
@@ -608,13 +621,9 @@ def fold_answers(piece: Piece, field: str, corrections: Corrections) -> bool:
     words typed in its own empty box; nothing typed for another card stands for it. Where no
     card of the piece is marked so, an instruction correction answers where it takes effect:
     for a text the row has, or for one of the row's cards read with no words. In saved
-    progress of shape 3, the field's own correction answers it. A field one of the piece's
-    selected joined notes marks (``noting``) is answered by no correction, and neither are the
-    instructions of a piece with no Instructions box (``words_kept_as_read``), nor any field but
-    its own dates of a split row's note (``split_note``)."""
-    if noting(piece, field) or (field == "instruction" and words_kept_as_read(piece)):
-        return False
-    if split_note(piece) and field not in PIECE_FIELDS:
+    progress of shape 3, the field's own correction answers it. A field with no box of its own
+    (``box_answers``) is answered by no correction."""
+    if not box_answers(piece, field):
         return False
     row = corrections.get(piece.key, {})
     dates = corrections.get(dates_key(piece.name), {})

@@ -76,6 +76,7 @@ from blossom.screenshot_save import (
     ReviewState,
     asked_apart,
     asked_as,
+    box_answers,
     confirm_fields,
     confirm_of,
     confirm_owner,
@@ -662,18 +663,16 @@ def joined_questions(
 def confirm_question(
     piece: Piece, field: str, values: Mapping[tuple[str, str], str], fold: str
 ) -> "Question":
-    """Confirm as read, for a field the reader wasn't sure of, pointing to the box of "Correct
-    what was read" that corrects it (``fold``, its fold's summary's id), except for the due or
-    assigned label, which is confirmed only. A field a selected joined note of the piece
-    marks (``noting``) is asked of the teacher's note, after the card's own sentence where a
-    card of the piece marks it too, and so is any field but a date of a split row's note
-    (``split_note``): each points to no box, since no correction answers it."""
+    """Confirm as read, for a field the reader wasn't sure of, pointing to "Correct what was read"
+    (``fold``, its fold's summary's id) only where the card has the box that corrects it
+    (``box_answers``). A field a selected joined note of the piece marks (``noting``) is asked of
+    the teacher's note, after the card's own sentence where a card of the piece marks it too, and
+    so is any field but a date of a split row's note (``split_note``)."""
     subject = confirm_of(piece, field)
     legend = SAID["unsure"].format(named=FIELD_NAMES[field])
     in_note = SAID["unsure_note"].format(named=FIELD_NAMES[field])
     noted = bool(noting(piece, field))
-    of_split = split_note(piece) and field not in PIECE_FIELDS
-    if of_split:
+    if split_note(piece) and field not in PIECE_FIELDS:
         legend = in_note
     elif noted:
         beside = field in asked_as(piece, piece.own_uncertain)
@@ -683,7 +682,7 @@ def confirm_question(
         answer_field("confirm", subject),
         legend,
         options,
-        fold="" if noted or of_split or field == "badge" else fold,
+        fold=fold if box_answers(piece, field) else "",
     )
 
 

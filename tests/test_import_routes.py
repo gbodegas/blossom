@@ -69965,39 +69965,54 @@ def test_typed_text_given_back_beside_a_note_above_names_the_school_card_it_was_
     assert set(named) == {(label, school) for label in ("Class", "Title", "Instructions")}, said
 
 
+@pytest.mark.parametrize("words_in", ["title", "instruction"])
 def test_a_note_of_its_own_row_is_asked_about_as_a_card_is_with_its_boxes(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, words_in: str
 ) -> None:
-    """A teacher's note read alone, unsure of its class, its title or its instructions: the card
-    asks of each in a card's own words, points to "Correct what was read", and a title or class
-    typed there answers it."""
+    """A teacher's note read alone, its words in its title or its instruction, the reader unsure of
+    its class, its title and its instructions: the card asks of each in a card's own words. It
+    points to "Correct what was read" for the class and the title, whose boxes the card has and
+    which typing there answers, and for the instructions, with no box, it offers "Confirm as read"
+    alone: a Save writes nothing until that is checked. Saved and opened again, the assignment has
+    the class and title typed and the note's words."""
     with here(open_settings(tmp_path)) as browser:
-        card = note_card("Math 8", PRACTICE_WORDS, 200)
         marks = [{"field": f, "reason": "faint"} for f in ("course", "title", "instruction")]
+        card = note_card("Math 8", PRACTICE_WORDS, 200) | {"title": None, words_in: PRACTICE_WORDS}
         shot = homework_answer(
             headings=[{"text": "Monday 11/16/2026", "y": 150, "uncertain": None}],
             cards=[{**card, "uncertain": marks}],
         )
         draft_id, page = read_again(browser, monkeypatch, shot)
         [name] = fields_named(review_form(page), "answer:destination:")
-        asked = practice_page(page, [name]).asked
+        drawn = practice_page(page, [name])
         typed = {
             f"correct:{of_card(name, 'course')}": "Math 9",
             f"correct:{of_card(name, 'title')}": "Practice set 3",
         }
         page = typed_with(browser, draft_id, page, typed)
         save_writes_nothing(browser, draft_id, page)
-        confirm = {f"answer:confirm:{of_card(name, 'instruction')}": "as_read"}
-        saved_once(browser, draft_id, pressed(browser, draft_id, page, "review", confirm))
-        titles = [a.title for a in state_of(browser).project_state.all_assignments()]
+        field = f"answer:confirm:{of_card(name, 'instruction')}"
+        [(value, checked)] = options_of(page, field)
+        done = saved_once(
+            browser, draft_id, pressed(browser, draft_id, page, "review", {field: value})
+        )
+        [row] = [
+            a for a in state_of(browser).project_state.all_assignments() if a.course == "Math 9"
+        ]
+        on_its_page = instructions_on_its_page(browser, str(row.assignment_id))
 
-    assert set(asked) == {of_card(name, f) for f in ("course", "title", "instruction")}
-    for subject, question in asked.items():
-        named = {"course": "class", "title": "title", "instruction": "instructions"}
-        unsure = screenshot_page.SAID["unsure"].format(named=named[json.loads(subject)[1]])
-        assert question.said.startswith(unsure), question.said
-        assert screenshot_page.SAID["correct_it"] in question.said
-    assert "Practice set 3" in titles
+    said = {"course": "class", "title": "title", "instruction": "instructions"}
+    assert set(drawn.asked) == {of_card(name, f) for f in said}
+    for part, named in said.items():
+        question = drawn.asked[of_card(name, part)]
+        assert question.said.startswith(screenshot_page.SAID["unsure"].format(named=named))
+        assert screenshot_page.SAID["confirm"] in question.said
+        boxed = any(json.loads(box)[1].startswith(part) for box in drawn.boxes)
+        assert boxed is (part != "instruction")
+        assert (screenshot_page.SAID["correct_it"] in question.said) is boxed, question.said
+    assert not checked
+    assert says(done, imports.counted(1, 0, 0, 0)), import_review_cases.page_text(done)
+    assert (row.title, on_its_page) == ("Practice set 3", [PRACTICE_WORDS])
 
 
 @pytest.mark.parametrize(
