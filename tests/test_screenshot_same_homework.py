@@ -1964,6 +1964,86 @@ def test_another_card_choosing_the_book_essay_beside_the_note(
     assert book.assignment_id in [item.assignment_id for item in books]
 
 
+SCHOOL_ESSAY: Final = homework_card(
+    course="English 8",
+    title="Essay",
+    instruction="Bring your outline.",
+    footer="Due (11/6/2026)",
+    y_top=200,
+    y_bottom=280,
+)
+"""An Essay card of the school's list whose instructions are not the note's words."""
+
+
+def test_one_earlier_essay_beside_a_remembered_link_of_another_assignment_asks_once(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Book essay saved from the school's list; an Essay card of the school's list sent to it
+    through "Find under another name" and saved, so the name Essay is remembered as the Book
+    essay; the note saved as a new Essay under November 9. The same note read under November 16
+    beside a ready Math card offers the November 9 Essay as the same homework, "Saved before as
+    Book essay" and new work, nothing chosen, under "Is this the same homework?". Ticked and
+    saved with the question open: Math saved once, the Essay and the Book essay as they stood,
+    and the page says what to answer first."""
+    with here(open_settings(tmp_path)) as browser:
+        saved_card(browser, monkeypatch, FIRST_WEEK, BOOK)
+        [book] = of_class(browser, "English 8")
+        draft_id, page = later_week(
+            browser,
+            monkeypatch,
+            homework_answer(
+                headings=[{"text": "Monday 11/2/2026", "y": 150, "uncertain": None}],
+                cards=[SCHOOL_ESSAY],
+            ),
+        )
+        [card_field] = sorted({name for name, _, _, _ in destinations_drawn(page)})
+        found = results_of(found_for(browser, page, card_field, "Book essay"))
+        [form] = [
+            form for words, form in found.items() if words.startswith("English 8: Book essay")
+        ]
+        returned = chosen_from(browser, draft_id, form)
+        as_saved = {
+            **dates_offered(returned, "answer:due:", "11/20"),
+            **dates_offered(returned, "answer:assigned:", "11/9"),
+        }
+        returned = followed(
+            browser,
+            send(
+                browser,
+                draft_id,
+                page_post(returned, "review", choose=as_saved, tick=units_on(returned)),
+            ),
+        )
+        linked_saved = followed(
+            browser, send(browser, draft_id, page_post(returned, "save", tick=units_on(returned)))
+        )
+        saved_as_new_elsewhere(browser, monkeypatch, FIRST_WEEK)
+        [essay] = [item for item in of_class(browser, "English 8") if item != book]
+        before = of_class(browser, "English 8")
+        draft_id, page = later_week(browser, monkeypatch, note_and_math(LATER_WEEK, SHORT))
+        field = note_field(page)
+        saved = followed(
+            browser, send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        )
+        essays, maths = of_class(browser, "English 8"), of_class(browser, "Math 8")
+
+    assert len(as_saved) == 2
+    assert says(linked_saved, imports.counted(0, 1, 0, 0)), import_review_cases.page_text(
+        linked_saved
+    )
+    offered = choices_for(page, field)
+    assert [(value, chosen) for value, chosen, _ in offered] == [
+        ({"existing": essay.assignment_id, "same": True}, False),
+        ({"linked": book.assignment_id}, False),
+        ({"new": 1, "beside": [essay.assignment_id]}, False),
+    ]
+    assert offered[1][2].startswith(LINKED)
+    assert SAME_LEGEND in html.unescape(review_form(page))
+    assert says(saved, ANSWER_FIRST), import_review_cases.page_text(saved)
+    assert len(maths) == 1
+    assert essays == before
+
+
 # ------------------------------------------------------------------ a stale New is withdrawn
 
 
