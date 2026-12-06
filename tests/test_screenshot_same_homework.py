@@ -1728,13 +1728,13 @@ def test_new_after_same_restores_the_cleared_title_and_its_refusal(
     assert len(maths) == 1
 
 
-def test_a_cleared_title_says_a_title_is_needed_where_same_no_longer_stands(
+def test_a_blank_title_shows_its_error_when_same_is_asked_again_after_a_class_correction(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The note's class moved to "Science 8" and its title cleared, Same chosen, all in one
-    Review changes: Same no longer stands for the card, so the destination is asked again with
-    nothing chosen, and the title box is drawn empty with "A title is needed." beneath it. No
-    homework table changes and the Essay reads as before."""
+    Review changes: Same is asked again after the class correction, with nothing chosen, and
+    the title box is drawn empty with "A title is needed." beneath it. No homework table
+    changes and the Essay reads as before."""
     with here(open_settings(tmp_path)) as browser:
         week_saved(browser, monkeypatch, SHORT)
         [essay] = of_class(browser, "English 8")
