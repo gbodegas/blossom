@@ -521,9 +521,10 @@ def test_with_same_standing_the_note_hides_its_type_and_boxes_and_carries_what_w
 ) -> None:
     """A title and a due date typed on the note's card, then the saved Essay chosen with the
     page's radio and Review changes: the card shows its destination choices and the line that the
-    note leaves the saved assignment unchanged, with no Type question and no box to type in, and
-    the typed values travel as hidden fields of the same names. New, then Review changes, shows
-    the Type question and the boxes again with what was typed. Same again and a Save of the
+    note leaves the saved assignment unchanged, with no Type question, no box to type in and no
+    Correct what was read, and the typed values travel as hidden fields of the same names. New,
+    then Review changes, shows the Type question again and the card as any card after Review
+    changes: what was typed, with its Correct what was read. Same again and a Save of the
     note writes nothing but the review's own tables. The Math card keeps its own controls on
     every page."""
     with here(open_settings(tmp_path)) as browser:
@@ -583,18 +584,22 @@ def test_with_same_standing_the_note_hides_its_type_and_boxes_and_carries_what_w
         assert {name for kind, name in visible_controls(part) if kind == "radio"} == {field}
         carried = hidden_values(part, "correct:")
         assert {name: carried.get(name) for name in boxes} == boxes
+        assert re.search(r'name="press" value="correct:[^"]+"', part) is None
     part = article_of(new_page, field)
     assert chosen_value(new_page, field) == next(iter(new.values()))
     assert TYPE_LEGEND in part
     assert SAME_LINE not in part
-    assert shown_values(part, "correct:") | boxes == shown_values(part, "correct:")
+    assert {name: hidden_values(part, "correct:").get(name) for name in boxes} == boxes
+    assert '<span class="authored-text">Book essay</span>' in part
+    assert re.search(r'name="press" value="correct:[^"]+"', part) is not None
     assert any(name.startswith("answer:kind:") for _, name in visible_controls(part))
     for shown in (page, same_page, new_page, again):
         math = article_of(shown, math_field)
         assert TYPE_LEGEND in math
         assert any(name.startswith("answer:kind:") for _, name in visible_controls(math))
     assert says(saved, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(saved)
-    assert tables_changed(before, after) <= REVIEW_TABLES
+    # The typed values are the review's own progress, kept beside its draft; no homework table.
+    assert tables_changed(before, after) <= REVIEW_TABLES | {"import_draft_progress"}
     assert essays == [essay]
 
 
