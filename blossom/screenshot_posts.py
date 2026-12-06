@@ -532,7 +532,8 @@ def read_change(
 def _same_keys(state: ReviewState, chosen: Mapping[str, list[str]]) -> set[str]:
     """The box keys whose cleared class, title or due date refuses nothing on this press: the
     dates of each piece whose destination sent is the same-homework answer, and the row of
-    pieces that all have it. Such a box still travels with the page as typed."""
+    pieces that all have it. Such a box still travels with the page as typed. A press that
+    sends no such answer waives nothing."""
     same: set[str] = set()
     for name, values in chosen.items():
         if not name.startswith("answer:destination:"):
@@ -542,6 +543,8 @@ def _same_keys(state: ReviewState, chosen: Mapping[str, list[str]]) -> set[str]:
                 same.add(name.removeprefix("answer:destination:"))
         except (ValueError, TypeError, KeyError, AttributeError):
             continue
+    if not same:
+        return set()
     rows = {p.key for p in state.open if p.name in same}
     whole = {key for key in rows if all(p.name in same for p in state.open if p.key == key)}
     return whole | {dates_key(name) for name in same}
