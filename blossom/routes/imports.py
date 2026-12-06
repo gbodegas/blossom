@@ -110,6 +110,7 @@ from blossom.screenshot_review import (
     dest_key,
     dest_kind,
     offered_as_it_stands,
+    same_answer,
     typed_day,
     unit_name,
     value_json,
@@ -6333,7 +6334,13 @@ async def find(request: Request, draft_id: str, state: State) -> Response:
         return said_page(request, marks_of(state), FIND_SAID["gone"], 404)
     places = {image.sha256: index + 1 for index, image in enumerate(found.images)}
     terms = words.casefold().split()
-    listed = {str(e.stands_for) for e in review.entries.get(piece.name, []) if e.stands_for}
+    # The card's ordinary choices are left out; a saved assignment the card offers only as the
+    # same homework is found as any other.
+    listed = {
+        str(e.stands_for)
+        for e in review.entries.get(piece.name, [])
+        if e.stands_for and not same_answer(value_of(e.value))
+    }
     rows = sorted(
         (
             row

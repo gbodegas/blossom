@@ -1164,7 +1164,8 @@ def test_same_after_a_find_leaves_the_saved_essay_unchanged(
     assert list(same) == [field]
     assert SAME_LINE in import_review_cases.page_text(reviewed)
     assert says_whole(saved, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(saved)
-    assert tables_changed(before, after) <= REVIEW_TABLES
+    # After Choose this one, the Save also writes the review's progress table.
+    assert tables_changed(before, after) <= FIND_SAVE_TABLES
     assert essays == [essay]
     assert page_after == page_before
 
