@@ -1653,6 +1653,37 @@ def test_same_finishes_through_a_waived_field_error_and_math_saves_once(
     assert tables_changed(middle, after) == set()
 
 
+def test_same_kept_with_nothing_typed_is_stored_and_drawn_chosen_on_a_fresh_page(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same chosen with the page's radio and Review changes, nothing typed, then Keep these
+    answers from the page where Same stands: the review keeps the same-homework answer for the
+    note, and a fresh load of the review draws it chosen with the line that the note leaves the
+    saved assignment unchanged."""
+    with here(open_settings(tmp_path)) as browser:
+        week_saved(browser, monkeypatch, SHORT)
+        draft_id, page = later_week(browser, monkeypatch, note_and_math(LATER_WEEK, SHORT))
+        field = note_field(page)
+        same = same_choice(page)
+        reviewed = followed(
+            browser,
+            send(browser, draft_id, page_post(page, "review", choose=same, tick=units_on(page))),
+        )
+        kept = send(browser, draft_id, page_post(reviewed, "keep", tick=units_on(reviewed)))
+        student = state_of(browser).project_state.student_id()
+        stored = state_of(browser).import_drafts.review_answers(student, draft_id).answers
+        fresh = loaded(browser, draft_id)
+
+    subject = field.removeprefix("answer:destination:")
+    assert is_same(chosen_value(reviewed, field))
+    assert kept.status_code in (200, 303), kept.text
+    assert [a.value for a in stored if (a.kind, a.subject) == ("destination", subject)] == [
+        same[field]
+    ]
+    assert chosen_value(fresh, field) == same[field]
+    assert SAME_LINE in article_of(fresh, field)
+
+
 def test_new_after_same_restores_the_cleared_title_and_its_refusal(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
