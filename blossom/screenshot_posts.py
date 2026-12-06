@@ -55,6 +55,7 @@ from blossom.screenshot_review import (
     field_most,
     instruction_index,
     joined_of,
+    same_answer,
     typed_day,
     usable_correction,
     value_json,
@@ -528,6 +529,24 @@ def read_change(
     )
 
 
+def _same_keys(state: ReviewState, chosen: Mapping[str, list[str]]) -> set[str]:
+    """The box keys whose cleared class, title or due date refuses nothing on this press: the
+    dates of each piece whose destination sent is the same-homework answer, and the row of
+    pieces that all have it. Such a box still travels with the page as typed."""
+    same: set[str] = set()
+    for name, values in chosen.items():
+        if not name.startswith("answer:destination:"):
+            continue
+        try:
+            if same_answer(value_of(values[0])):
+                same.add(name.removeprefix("answer:destination:"))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+    rows = {p.key for p in state.open if p.name in same}
+    whole = {key for key in rows if all(p.name in same for p in state.open if p.key == key)}
+    return whole | {dates_key(name) for name in same}
+
+
 def _number(text: str) -> int:
     if not text.isdigit() or len(text) > 12:
         raise PostRefused
@@ -791,6 +810,8 @@ def read_review(
         elif name not in chosen:
             left_open[name] = as_marked
     folded = box_corrections(state, boxes, carried, none_given)
+    waived = _same_keys(state, chosen)
+    folded = folded._replace(needed=tuple(n for n in folded.needed if n[0] not in waived))
     corrections = folded.corrections
     answers = []
     conflicted: dict[str, tuple[str, ...]] = {}

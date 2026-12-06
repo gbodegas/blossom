@@ -74,6 +74,7 @@ from blossom.screenshot_review import (
     pieces_from,
     preview,
     proposed_title,
+    same_answer,
     saved_notes,
     saved_under_another_title,
     slot_id,
@@ -1831,7 +1832,8 @@ def _unconfirmed(
     """Whether a field the reader wasn't sure of, on a row of the unit, is neither confirmed as
     read nor answered by a correction Blossom can use in the fold's box, a piece's due date
     waits for which due date Blossom uses, or a piece's date was typed as text Blossom can't
-    read."""
+    read, except on a piece whose destination is the same-homework answer, which writes no
+    date."""
     pieces = [state.by_name[name] for name in unit]
     return (
         any(
@@ -1841,7 +1843,11 @@ def _unconfirmed(
             for field in confirm_fields(piece)
         )
         or any(not piece.due_resolved for piece in pieces)
-        or any(unreadable_dates(piece, corrections) for piece in pieces)
+        or any(
+            unreadable_dates(piece, corrections)
+            for piece in pieces
+            if not same_answer(state.mapping.get(piece.name, {}))
+        )
     )
 
 

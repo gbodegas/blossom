@@ -55,8 +55,8 @@ Destination = Mapping[str, Any]
 """A stored destination: ``{"existing": id}``, ``{"linked": id}``, ``{"found": id, "offer":
 basis}`` or ``{"new": slot}``. A teacher's note card's answer that it is the same homework as a
 saved assignment listed as an earlier occurrence is ``{"existing": id, "same": true}``
-(``same_answer``), and its new work names those assignments, ``"beside": [ids]``
-(``beside_listed``)."""
+(``same_answer``), and its new work names every saved assignment the card lists for the note's
+words, ``"beside": [ids]`` (``beside_listed``)."""
 
 
 # ------------------------------------------------------------------ what the rules read
@@ -337,12 +337,15 @@ def earlier_occurrence(piece: Piece, row: SavedRow) -> bool:
     """Whether a saved assignment of the piece's class keeps the words of the teacher's note
     task the piece was read from under a school day other than the one the task was first
     listed under: another occurrence of the same words, which may be the same homework or new
-    work, so the family is asked, whatever the two titles and due dates."""
+    work, so the family is asked, whatever the two titles and due dates. Both school days must
+    be known: an unknown day is no evidence that the words came on another day."""
     noted = note_of(piece)
     if noted is None or row.pair[0] != piece.pair[0]:
         return False
     words, first_day = noted
-    return any(text == words and day != first_day for text, day in row.noted)
+    if first_day is None:
+        return False
+    return any(text == words and day is not None and day != first_day for text, day in row.noted)
 
 
 def same_name_in_window(piece: Piece, row: SavedRow) -> bool:
@@ -507,12 +510,12 @@ def only_an_earlier_occurrence(piece: Piece, row: SavedRow) -> bool:
 
 def beside_listed(piece: Piece, value: Destination, rows: Mapping[str, SavedRow]) -> dict[str, Any]:
     """A destination as the piece's card offers it, the one place such a value is made: new work
-    on a teacher's note card names the saved assignments the card lists as earlier occurrences,
-    by id in order (``beside``), so it stands only beside that list (``stands_beside``); with
-    none listed, and for any other destination, it names none."""
+    on a teacher's note card names the saved assignments the card lists for the note's words
+    (``note_rows``), by id in order (``beside``), so it stands only beside that list
+    (``stands_beside``); with none listed, and for any other destination, it names none."""
     out = {key: held for key, held in value.items() if key != "beside"}
     if dest_kind(value) == "new" and note_of(piece) is not None:
-        names = sorted(row.assignment_id for row in earlier_occurrences(piece, rows.values()))
+        names = note_rows(piece, rows)
         if names:
             out["beside"] = names
     return out
@@ -520,14 +523,26 @@ def beside_listed(piece: Piece, value: Destination, rows: Mapping[str, SavedRow]
 
 def stands_beside(piece: Piece, value: Destination, rows: Mapping[str, SavedRow]) -> bool:
     """Whether new work on a teacher's note card names exactly the saved assignments the card
-    lists as earlier occurrences at this moment (``beside_listed``): a value without the list
+    lists for the note's words at this moment (``beside_listed``): a value without the list
     stands beside nothing, and anything that is no list is unequal. Always true for any other
     destination and for a piece read from the school's own cards."""
     if dest_kind(value) != "new" or note_of(piece) is None:
         return True
-    names = sorted(row.assignment_id for row in earlier_occurrences(piece, rows.values()))
     given = value.get("beside", [])
-    return isinstance(given, list) and given == names
+    return isinstance(given, list) and given == note_rows(piece, rows)
+
+
+def note_rows(piece: Piece, rows: Mapping[str, SavedRow]) -> list[str]:
+    """The saved assignments, by id in order, a teacher's note card lists for the note's words:
+    its earlier occurrences and those holding the words under the card's own school day
+    (``holds_note``), as it stands or as it was read."""
+    read = piece_as_read(piece)
+    held = {
+        row.assignment_id
+        for row in rows.values()
+        if holds_note(piece, row) or (read is not None and holds_note(read, row))
+    }
+    return sorted({row.assignment_id for row in earlier_occurrences(piece, rows.values())} | held)
 
 
 def listed(piece: Piece, rows: Iterable[SavedRow]) -> list[SavedRow]:
@@ -631,7 +646,9 @@ def entries(
         )
         for r in listed_rows
     ]
-    shown = {r.assignment_id for r in listed_rows}
+    # A row listed only as an earlier occurrence still has its remembered link and a line found
+    # for another card beside its same-homework choice.
+    shown = {r.assignment_id for r in listed_rows if not only_an_earlier_occurrence(piece, r)}
     for row in linked(piece, picks, rows):
         if row.assignment_id not in shown:
             out.append(
@@ -658,10 +675,10 @@ def offerable(
     piece: Piece, value: Destination, rows: Mapping[str, SavedRow], picks: Iterable[EarlierPick]
 ) -> bool:
     """Whether a stored destination can still be offered to the piece. New work on a teacher's
-    note card stands only beside the earlier occurrences its card lists (``stands_beside``). The
-    same-homework answer stands only for a saved assignment the card lists only as an earlier
-    occurrence (``only_an_earlier_occurrence``); an ordinary saved destination only where the
-    piece, as it stands or as read, may take it (``chosen_as_saved``)."""
+    note card stands only beside the list its card makes for the note's words (``stands_beside``).
+    The same-homework answer stands only for a saved assignment the card lists only as an
+    earlier occurrence (``only_an_earlier_occurrence``); an ordinary saved destination only where
+    the piece, as it stands or as read, may take it (``chosen_as_saved``)."""
     kind = dest_kind(value)
     if kind == "new":
         return stands_beside(piece, value, rows)

@@ -1455,7 +1455,10 @@ class CardShown:
     def left_as_saved(self) -> bool:
         """Whether the card is drawn with the same-homework answer chosen: it then shows its
         destination choices without its Type question or its boxes, and carries what they hold
-        as hidden fields, so the next press reads the card as if they were shown."""
+        as hidden fields, so the next press reads the card as if they were shown. A box still
+        refused is drawn open with its sentence, so such a card is not."""
+        if any(box.refused for box in self.boxes):
+            return False
         return bool(self.same) and any(
             choice.checked and choice.value == self.same for choice in self.control.choices
         )
@@ -2493,7 +2496,15 @@ def rows_shown(
                 about=about,
                 notes=_type_lines(state, row_pieces, labels, places, previews, asks_where),
             )
-        return CardShown(
+        same = "" if stored is None or not same_answer(stored) else value_json(stored)
+        if same:
+            row_same = all(
+                same_answer(state.mapping.get(p.name, {}))
+                for p in open_pieces
+                if p.key == piece.key
+            )
+            boxes = tuple(_same_waives(box, row_same) for box in boxes)
+        card = CardShown(
             piece.name,
             about,
             sources,
@@ -2506,8 +2517,14 @@ def rows_shown(
             control,
             kind,
             piece.name in opened or any(box.refused or box.marks for box in boxes),
-            "" if stored is None or not same_answer(stored) else value_json(stored),
+            same,
         )
+        if card.left_as_saved:
+            # The fold is not drawn, so a question leads to no "Correct what was read" link.
+            card = dataclasses.replace(
+                card, checks=tuple(dataclasses.replace(q, fold="") for q in card.checks)
+            )
+        return card
 
     ordered = sorted(
         state.validation.units, key=lambda u: min(first_card(state.by_name[n]) for n in u.unit)
@@ -2961,6 +2978,21 @@ def _box_twice(box: Box, twice: Mapping[str, tuple[str, ...]]) -> Box:
     )
 
 
+def _same_waives(box: Box, row_same: bool) -> Box:
+    """A box of a card whose destination is the same-homework answer, with the refusal that
+    answer waives left unsaid: a cleared due date, a date typed as text Blossom can't read, and
+    a cleared class or title where every open piece of its row has that answer (``row_same``).
+    What the box holds still travels with the page; any other refusal stays."""
+    if box.refused is None:
+        return box
+    _, field = json.loads(box.subject)
+    cleared = box.refused == NEEDED.get(field) and (field == "due" or row_same)
+    unread = box.carried is not None and box.refused == SAID["unreadable"].format(
+        value=box.carried[1]
+    )
+    return dataclasses.replace(box, refused=None) if cleared or unread else box
+
+
 def _answers_twice(
     names: Sequence[NameQuestion],
     splits: Sequence[Question],
@@ -3405,7 +3437,9 @@ def _still_open(
         for f in confirm_fields(m)
     ):
         still.append("confirm")
-    for field in sorted({f for m in members for f in unreadable_dates(m, corrections)}):
+    # The same-homework answer writes no date, so a date it was typed beside holds nothing.
+    unread = () if entry.dest[0] == "same" else members
+    for field in sorted({f for m in unread for f in unreadable_dates(m, corrections)}):
         if field not in still:
             still.append(field)
     if any(not m.due_resolved for m in members):
@@ -3431,15 +3465,20 @@ def _choose_first(state: ReviewState, piece: Piece) -> str:
 
 def _destination_question(state: ReviewState, piece: Piece) -> str:
     """How a piece's destination question is named (``PieceControl.question``): where the
-    piece lists an earlier occurrence of its teacher's note, "same" with one saved assignment
-    among its choices and "which" with several. A piece whose words a saved assignment holds
-    under its own school day (``holds_note``) is that occurrence, saved already, and keeps
-    "where it goes"."""
+    piece lists an earlier occurrence of its teacher's note, "same" with one same-homework
+    choice (``same_answer``) and "which" with several; a remembered link or a line found for
+    another card is not counted. A piece whose words a saved assignment holds under its own
+    school day (``holds_note``) is that occurrence, saved already, and keeps "where it
+    goes"."""
     rows = state.rows.values()
     if not earlier_occurrences(piece, rows) or any(holds_note(piece, row) for row in rows):
         return "destination"
-    saved = [e for e in state.entries.get(piece.name, []) if e.stands_for is not None]
-    return "same_homework" if len(saved) == 1 else "which_homework"
+    same = [
+        e
+        for e in state.entries.get(piece.name, [])
+        if e.stands_for is not None and e.value and same_answer(value_of(e.value))
+    ]
+    return "same_homework" if len(same) == 1 else "which_homework"
 
 
 def _asked_as(blocks: Iterable[tuple[int, BlockShown]]) -> set[str]:
