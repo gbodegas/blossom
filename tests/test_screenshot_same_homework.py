@@ -1728,6 +1728,43 @@ def test_new_after_same_restores_the_cleared_title_and_its_refusal(
     assert len(maths) == 1
 
 
+def test_a_cleared_title_says_a_title_is_needed_where_same_no_longer_stands(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The note's class moved to "Science 8" and its title cleared, Same chosen, all in one
+    Review changes: Same no longer stands for the card, so the destination is asked again with
+    nothing chosen, and the title box is drawn empty with "A title is needed." beneath it. No
+    homework table changes and the Essay reads as before."""
+    with here(open_settings(tmp_path)) as browser:
+        week_saved(browser, monkeypatch, SHORT)
+        [essay] = of_class(browser, "English 8")
+        before = dump(tmp_path)
+        week_saved_essay = details(browser, essay.assignment_id)
+        draft_id, page = later_week(browser, monkeypatch, note_and_math(LATER_WEEK, SHORT))
+        field = note_field(page)
+        boxes = typed_on(article_of(page, field), {"course": "Science 8", "title": ""})
+        page = opened_for_typing(browser, draft_id, page, boxes)
+        answer = send(
+            browser,
+            draft_id,
+            page_post(page, "review", choose=same_choice(page), typed=boxes, tick=units_on(page)),
+        )
+        returned = followed(browser, answer)
+        after = dump(tmp_path)
+        essays = of_class(browser, "English 8")
+        essay_page = details(browser, essay.assignment_id)
+
+    part = article_of(returned, field)
+    [title] = [name for name in boxes if json.loads(name.removeprefix("correct:"))[1] == "title"]
+    assert chosen_value(returned, field) is None
+    assert shown_values(part, "correct:").get(title) == ""
+    assert screenshot_page.NEEDED["title"] in html.unescape(part)
+    assert rows_changed(before, after) == {}
+    assert essays == [essay]
+    assert essay_page == week_saved_essay
+    assert answer.status_code == 200, import_review_cases.page_text(returned)
+
+
 def test_help_links_on_a_same_card_with_an_unsure_day_lead_to_controls_on_the_page(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2232,22 +2269,25 @@ BARE_NEW: Final = '{"new":1}'
 """New work as the main line's page draws it on every card: no list of saved assignments."""
 
 
-def test_bare_new_work_kept_beside_the_saved_occurrence_writes_nothing_while_math_saves(
+def test_a_bare_new_work_value_the_page_does_not_offer_is_refused_whole_by_keep(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The note saved under the later week. That week's note read again beside a ready Math
-    card, with new work kept by a Keep these answers press as the main line's page sends it, the
-    bare ``{"new": 1}``: a hand-made value, made on purpose, since this page draws new work
-    naming the saved occurrence. Reopened, the kept new work is not chosen; Save: Math saved
-    once and the Essay as it stood, nothing written for the note."""
+    card, and a Keep these answers press sent by hand with the bare ``{"new": 1}`` for the note,
+    a value this page does not offer, since it draws new work naming the saved occurrence: the
+    press is refused whole and the review keeps nothing of it, Math's answer included.
+    Reopened, the page starts on the saved Essay; Save writes Math once and leaves the Essay as
+    it stood."""
     with here(open_settings(tmp_path)) as browser:
         saved_as_new_elsewhere(browser, monkeypatch, LATER_WEEK)
         [essay] = of_class(browser, "English 8")
         draft_id, page = later_week(browser, monkeypatch, note_and_math(LATER_WEEK, SHORT))
         field = note_field(page)
         bare = {field: BARE_NEW}
+        student = state_of(browser).project_state.student_id()
+        held = state_of(browser).import_drafts.review_answers(student, draft_id).answers
         kept = send(browser, draft_id, page_post(page, "keep", choose=bare, tick=units_on(page)))
-        assert kept.status_code in (200, 303), kept.text
+        after_keep = state_of(browser).import_drafts.review_answers(student, draft_id).answers
         reopened = loaded(browser, draft_id)
         saved = followed(
             browser,
@@ -2255,7 +2295,10 @@ def test_bare_new_work_kept_beside_the_saved_occurrence_writes_nothing_while_mat
         )
         essays, maths = of_class(browser, "English 8"), of_class(browser, "Math 8")
 
+    assert kept.status_code == 303, kept.text
+    assert after_keep == held
     assert not any(chosen for value, chosen, _ in choices_for(reopened, field) if "new" in value)
+    assert json.loads(chosen_value(reopened, field) or "null") == {"existing": essay.assignment_id}
     assert "Saved: 1 new assignment." in import_review_cases.page_text(saved)
     assert essays == [essay]
     assert len(maths) == 1
