@@ -62,6 +62,8 @@ LATER_WEEK: Final = "Monday 11/16/2026"
 SAME_LEGEND: Final = "Is this the same homework?"
 SAME_LINE: Final = "This note leaves the saved assignment unchanged."
 ANSWER_FIRST: Final = "Answer first: whether this is the same homework."
+ANSWER_WHICH: Final = "Answer first: which homework this is."
+"""What a note ticked and saved with the question open says when it lists several."""
 REVIEW_TABLES: Final = frozenset(
     {"grade_acceptances", "import_drafts", "import_draft_images", "import_draft_answers"}
 )
@@ -984,6 +986,189 @@ def test_find_under_another_name_sends_a_note_to_a_saved_assignment_of_another_t
     assert [item.assignment_id for item in after] == [reading.assignment_id]
 
 
+ALREADY_SAVED: Final = "Already saved. Nothing new is written."
+FOUND_ESSAY: Final = f"English 8: Essay, no due date, no assigned date, “{LONG}”"
+FOUND_CANAL: Final = (
+    "World History: Canal Era comparison essay, due Fri 8/21, assigned Fri 8/14, no instructions"
+)
+FIND_SAVE_TABLES: Final = REVIEW_TABLES | {"import_draft_progress"}
+"""The tables a Save of a note sent by Find to its own saved assignment writes."""
+
+
+def found_for(browser: TestClient, page: str, field: str, words: str) -> str:
+    """The card's own Find under another name button pressed, then its search form's own fields
+    sent with these words typed: the page of results."""
+    [find_id] = re.findall(r'form="(find-[0-9]+)"', article_of(page, field))
+    finding = followed(browser, press_outside(browser, page, find_id))
+    search = re.search(r'<form method="post" action="([^"]+/find)">(.*?)</form>', finding, re.S)
+    assert search is not None, finding[:400]
+    typed = import_review_cases.RawPost(
+        [
+            *(
+                (name, value)
+                for name, value in import_review_cases.small_form_fields(search.group(2))
+                if name != "words"
+            ),
+            ("words", words),
+        ]
+    )
+    return browser.post(
+        search.group(1),
+        content=import_review_cases.as_a_browser_sends(typed),
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    ).text
+
+
+def results_of(found: str) -> dict[str, str]:
+    """Each result of a Find page by its words, single-spaced: its Choose this one form."""
+    forms = re.findall(
+        r'<form method="post" action="[^"]+/review" class="choice">.*?</form>', found, re.S
+    )
+    return {
+        " ".join(html.unescape(re.sub(r"<[^>]+>", " ", label)).split()): form
+        for form in forms
+        for label in re.findall(r"<p\b[^>]*>(.*?)</p>", form, re.S)
+    }
+
+
+def chosen_from(browser: TestClient, draft_id: str, form: str) -> str:
+    """A Find result's Choose this one form posted with its own fields: the review returned."""
+    return followed(
+        browser,
+        browser.post(
+            f"/parent/imports/{draft_id}/review",
+            content=import_review_cases.as_a_browser_sends(
+                import_review_cases.small_form_fields(form)
+            ),
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        ),
+    )
+
+
+def found_value(form: str, field: str) -> str:
+    """The destination a Find result's form sends for this field."""
+    [value] = [v for n, v in import_review_cases.small_form_fields(form) if n == field]
+    return value
+
+
+def test_find_lists_a_saved_essay_the_card_offers_as_the_same_homework_and_it_writes_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Week 1's note saved as the Essay. From the later week's note, "Find under another name"
+    with the words "Essay" lists the Canal Era comparison essay and the English 8 Essay; Choose
+    this one on the Essay returns the card with that found choice selected, saying it is already
+    saved. Save counts one assignment already up to date and writes only the review's own
+    tables; the Essay and its own page read as before."""
+    with here(open_settings(tmp_path)) as browser:
+        week_saved(browser, monkeypatch, LONG)
+        [essay] = of_class(browser, "English 8")
+        page_before = details(browser, essay.assignment_id)
+        draft_id, page = later_week(browser, monkeypatch, note_under(LATER_WEEK, LONG))
+        field = note_field(page)
+        results = results_of(found_for(browser, page, field, "Essay"))
+        assert list(results) == [FOUND_CANAL, FOUND_ESSAY]
+        form = results[FOUND_ESSAY]
+        returned = chosen_from(browser, draft_id, form)
+        before = dump(tmp_path)
+        saved = followed(
+            browser, send(browser, draft_id, page_post(returned, "save", tick=units_on(returned)))
+        )
+        after = dump(tmp_path)
+        essays = of_class(browser, "English 8")
+        page_after = details(browser, essay.assignment_id)
+
+    assert json.loads(found_value(form, field)) == {"found": essay.assignment_id}
+    assert chosen_value(returned, field) == found_value(form, field)
+    assert says(returned, ALREADY_SAVED), import_review_cases.page_text(returned)
+    assert actions_of(returned) == ["save"]
+    assert says_whole(saved, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(saved)
+    assert tables_changed(before, after) == FIND_SAVE_TABLES
+    assert essays == [essay]
+    assert page_after == page_before
+
+
+def test_find_onto_an_assignment_of_another_class_updates_it_and_leaves_the_essay(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With week 1's Essay saved, the later week's note sent by Find to the record's Canal Era
+    comparison essay: Save says "Saved: 0 new assignments. 1 updated.", the note's words are
+    added to that assignment's own page and its row is kept, and the Essay reads as before."""
+    with here(open_settings(tmp_path)) as browser:
+        week_saved(browser, monkeypatch, LONG)
+        [essay] = of_class(browser, "English 8")
+        [canal] = of_class(browser, "World History")
+        canal_before = details(browser, canal.assignment_id)
+        draft_id, page = later_week(browser, monkeypatch, note_under(LATER_WEEK, LONG))
+        field = note_field(page)
+        results = results_of(found_for(browser, page, field, "Essay"))
+        form = results[FOUND_CANAL]
+        returned = chosen_from(browser, draft_id, form)
+        before = dump(tmp_path)
+        saved = followed(
+            browser, send(browser, draft_id, page_post(returned, "save", tick=units_on(returned)))
+        )
+        after = dump(tmp_path)
+        essays = of_class(browser, "English 8")
+        canals = of_class(browser, "World History")
+        canal_after = details(browser, canal.assignment_id)
+
+    assert json.loads(found_value(form, field)) == {"found": canal.assignment_id}
+    assert chosen_value(returned, field) == found_value(form, field)
+    assert says_whole(saved, "Saved: 0 new assignments. 1 updated."), import_review_cases.page_text(
+        saved
+    )
+    assert tables_changed(before, after) == FIND_SAVE_TABLES | {
+        "intake_decisions",
+        "school_instructions",
+        "sqlite_sequence",
+    }
+    assert canals == [canal]
+    assert "Write about your favorite book." not in html.unescape(canal_before)
+    assert "Write about your favorite book." in html.unescape(canal_after)
+    assert essays == [essay]
+
+
+@pytest.mark.parametrize("found", ["listed", "chosen"])
+def test_same_after_a_find_leaves_the_saved_essay_unchanged(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, found: str
+) -> None:
+    """After "Find under another name" has listed the saved Essay, or after its Choose this one
+    was pressed, the note's Same radio with Review changes says the note leaves the saved
+    assignment unchanged, and Save writes only the review's own tables; the Essay and its own
+    page read as before."""
+    with here(open_settings(tmp_path)) as browser:
+        week_saved(browser, monkeypatch, LONG)
+        [essay] = of_class(browser, "English 8")
+        page_before = details(browser, essay.assignment_id)
+        draft_id, page = later_week(browser, monkeypatch, note_under(LATER_WEEK, LONG))
+        field = note_field(page)
+        results = results_of(found_for(browser, page, field, "Essay"))
+        assert FOUND_ESSAY in results
+        if found == "chosen":
+            page = chosen_from(browser, draft_id, results[FOUND_ESSAY])
+        else:
+            page = loaded(browser, draft_id)
+        same = same_choice_of(page, essay.assignment_id)
+        reviewed = followed(
+            browser,
+            send(browser, draft_id, page_post(page, "review", choose=same, tick=units_on(page))),
+        )
+        before = dump(tmp_path)
+        saved = followed(
+            browser, send(browser, draft_id, page_post(reviewed, "save", tick=units_on(reviewed)))
+        )
+        after = dump(tmp_path)
+        essays = of_class(browser, "English 8")
+        page_after = details(browser, essay.assignment_id)
+
+    assert list(same) == [field]
+    assert SAME_LINE in import_review_cases.page_text(reviewed)
+    assert says_whole(saved, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(saved)
+    assert tables_changed(before, after) <= REVIEW_TABLES
+    assert essays == [essay]
+    assert page_after == page_before
+
+
 SCHOOL_DATE_RADIO: Final = re.compile(
     r'<input type="radio" name="(answer:(?:due|assigned):[^"]+)" value="([^"]*)"[^>]*>'
     r" <span>(.*?)</span>",
@@ -1107,8 +1292,9 @@ def test_new_kept_beside_one_essay_asks_again_once_a_second_is_saved_while_math_
     """New work chosen for the note beside the one saved Essay and kept by a Keep these answers
     press; another review reads the note under a further week and saves it as new work, a
     second Essay with the note's words. Back on the first review, Save with the note ticked
-    beside the ready Math card: Math is saved once, no Essay is added, and the note asks "Which
-    homework is this?" with nothing chosen."""
+    beside the ready Math card: Math is saved once, no Essay is added, the page says "Answer
+    first: which homework this is.", and the note asks "Which homework is this?" with nothing
+    chosen."""
     with here(open_settings(tmp_path)) as browser:
         week_saved(browser, monkeypatch, SHORT)
         [essay] = of_class(browser, "English 8")
@@ -1139,6 +1325,8 @@ def test_new_kept_beside_one_essay_asks_again_once_a_second_is_saved_while_math_
     ]
     assert len(two) == 2
     assert says_whole(saved, imports.counted(1, 0, 0, 1)), import_review_cases.page_text(saved)
+    assert says(saved, ANSWER_WHICH), import_review_cases.page_text(saved)
+    assert not says(saved, ANSWER_FIRST), import_review_cases.page_text(saved)
     assert len(maths) == 1
     assert essays == two
     assert "Which homework is this?" in html.unescape(review_form(again))
