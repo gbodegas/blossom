@@ -454,8 +454,9 @@ def instruction_question(
     record: ProjectStateStore, dest: tuple[str, ...], members: Sequence[Piece]
 ) -> Change | None:
     """The change carrying the record's question about which instructions apply, for every
-    piece going to an existing destination; None when nothing is asked."""
-    if dest[0] == "new" or not members:
+    piece going to an existing destination; None when nothing is asked, and for the same
+    homework as a saved assignment, which writes nothing."""
+    if dest[0] in ("new", "same") or not members:
         return None
     readings = tuple(
         landing(record, p.reading, dest[1])
@@ -931,7 +932,7 @@ def checked_beside(
     renamed: set[tuple[str, str]] = set()
     named: set[tuple[str, str]] = set()
     for dest, names in checked.destinations.items():
-        if names[0] not in own or dest[0] == "new" or (row := rows.get(dest[1])) is None:
+        if names[0] not in own or dest[0] in ("new", "same") or (row := rows.get(dest[1])) is None:
             continue
         members = [by_name[n] for n in names]
         typed = typed_rename(members, row)
@@ -1407,12 +1408,20 @@ def _homework_transaction(
             return AlreadySaved(tuple(already))
         return NotSaved("changed", tuple(changed), tuple(already))
     pairs: list[tuple[str, str]] = []
+    left_as_saved: list[tuple[str, str]] = []
     by_entry = {entry.dest: entry for entry in state.preview}
     added = updated = unchanged = 0
     written: list[str] = []
     for chosen in ready:
         for dest, names in sorted(state.validation.destinations.items()):
             if not set(names) <= set(chosen):
+                continue
+            if dest[0] == "same":
+                # The same homework as a saved assignment: recorded in the receipt and counted
+                # as already up to date, with nothing written.
+                left_as_saved += [(n, dest[1]) for n in sorted(names)]
+                pairs += [(n, dest[1]) for n in sorted(names)]
+                unchanged += 1
                 continue
             target = _write(record, state, dest, names, now, today, hooks)
             pairs += [(n, target) for n in sorted(names)]
@@ -1510,7 +1519,13 @@ def _homework_transaction(
         changed_units=tuple(changed),
         already_units=tuple(already),
         counts=(added, updated, unchanged, left),
-        stored=stored_corrections(record, state, pairs, press.corrections, as_read=True),
+        stored=stored_corrections(
+            record,
+            state,
+            [pair for pair in pairs if pair not in left_as_saved],
+            press.corrections,
+            as_read=True,
+        ),
         consumed=frozenset(consumed),
         screenshot_answers_kept=frozenset(kept),
         screenshot_answers_withdrawn=withdrawn,
@@ -1932,7 +1947,10 @@ def _write(
     row's, the earlier-pick decision, unless one for that name already lands there, the row holds
     the words and school day of the teacher's note it was read from, the row is one saved under
     another title that the review asked about (``saved_under_another_title``), or the card's title
-    is the one this save gave the row."""
+    is the one this save gave the row. The same homework as a saved assignment writes nothing
+    and is refused here as changed."""
+    if dest[0] == "same":
+        raise _Changed
     by_name = state.by_name
     members = sorted((by_name[n] for n in names), key=lambda p: p.name)
     row = state.rows.get(dest[1]) if dest[0] != "new" else None
