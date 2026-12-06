@@ -51,6 +51,7 @@ from blossom.screenshot_review import (
     kind_question,
     offers,
     reference,
+    same_answer,
     settles_due,
     subject_for,
     title_holder,
@@ -1446,6 +1447,18 @@ class CardShown:
     """Whether its boxes are shown to type in: after its Correct what was read press, while the
     page it came from showed them, or where a box is refused or marked; a closed card shows its
     corrected values as text and carries every box hidden."""
+    same: str = ""
+    """The answer that its teacher's note is the same homework as a saved assignment, as its
+    radio's value, where that is the card's stored destination; empty otherwise."""
+
+    @property
+    def left_as_saved(self) -> bool:
+        """Whether the card is drawn with the same-homework answer chosen: it then shows its
+        destination choices without its Type question or its boxes, and carries what they hold
+        as hidden fields, so the next press reads the card as if they were shown."""
+        return bool(self.same) and any(
+            choice.checked and choice.value == self.same for choice in self.control.choices
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1563,9 +1576,13 @@ class RowsShown:
 
     @property
     def editing(self) -> bool:
-        """Whether any card's boxes are open: Save isn't offered then."""
+        """Whether any card's boxes are shown open: Save isn't offered then. A card drawn with
+        the same-homework answer chosen shows none (``CardShown.left_as_saved``)."""
         return any(
-            card.open for unit in self.units for block in unit.blocks for card in block.cards
+            card.open and not card.left_as_saved
+            for unit in self.units
+            for block in unit.blocks
+            for card in block.cards
         )
 
     @property
@@ -2450,6 +2467,7 @@ def rows_shown(
             named = title if folded(course) == folded(head.course) else f"{course}: {title}"
             read_as = SAID["read_as"].format(title=named)
         piece_choices = _choices(state, piece, piece.name in state.defaulted, labels)
+        stored = state.mapping.get(piece.name)
         control = PieceControl(
             piece.name,
             piece_choices,
@@ -2488,6 +2506,7 @@ def rows_shown(
             control,
             kind,
             piece.name in opened or any(box.refused or box.marks for box in boxes),
+            "" if stored is None or not same_answer(stored) else value_json(stored),
         )
 
     ordered = sorted(
