@@ -2853,3 +2853,252 @@ def test_school_cards_of_a_split_row_with_different_words_each_save_their_own(
         None: f"{PRACTICE} {NOTE_OWN}",
     }
     assert again == count == 4
+
+
+TYPED_IN_THE_BLANK: Final = "Bring a ruler and a pencil."
+
+
+def blank_boxes(browser: TestClient, draft_id: str, page: str) -> list[str]:
+    """The field of each empty Instructions box of a card read with no words, once, in page
+    order, with every card's corrections open."""
+    opened = import_review_cases.every_card_open(browser, draft_id, page)
+    names = [
+        html.unescape(name) for name in re.findall(r'name="(correct:[^"]+)"', review_form(opened))
+    ]
+    return list(
+        dict.fromkeys(name for name in names if re.search(r"instruction:[0-9a-f]{64}:", name))
+    )
+
+
+def note_read_two_ways(order: str, *, words_unsure: bool) -> list[tuple[bytes, object]]:
+    """``practice_shots`` with the note read two ways on its screenshot: Monday's card reads
+    "Practice set due" as its title and "November 20." as its instructions, the reader unsure of
+    those words with ``words_unsure``; Tuesday's reads the whole sentence as its title and no
+    instructions, the reader unsure of them, so it has an empty Instructions box."""
+    shots = practice_shots(order)
+    at = 0 if order == "note_first" else 2
+    image, answer = shots[at]
+    assert isinstance(answer, dict)
+    part = {
+        **note_card("Math 8", "Practice set due", 200),
+        "instruction": "November 20.",
+        "uncertain": UNSURE_WORDS if words_unsure else [],
+    }
+    whole = {**note_card("Math 8", PRACTICE, 350), "uncertain": UNSURE_WORDS}
+    shots[at] = (image, {**answer, "cards": [part, whole]})
+    return shots
+
+
+@pytest.mark.parametrize("order", ["note_first", "note_last"])
+def test_filling_a_note_s_blank_box_leaves_its_unsure_words_to_be_confirmed(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    """The note on its own card is read two ways: one card read words the reader wasn't sure
+    of, the other none. Its question offers "Confirm as read" alone, since typing can't answer
+    for the words read. Words typed in the empty box and every card as new work: Review changes
+    offers no Save, the question stays open and a Save sent anyway writes nothing. Confirmed on
+    the page that refusal draws, Save adds three assignments, the note's holding its sentence
+    and the typed words, with nothing given back to copy; the same Save sent again adds
+    nothing."""
+    shots = note_read_two_ways(order, words_unsure=True)
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page, earlier = split_apart(browser, monkeypatch, shots)
+        asked = unsure_questions(page)
+        boxes = blank_boxes(browser, draft_id, page)
+        typed = dict.fromkeys(boxes, TYPED_IN_THE_BLANK)
+        page = opened_for_typing(browser, draft_id, page, typed)
+        post = page_post(page, "review", choose=all_new(page), typed=typed, tick=units_on(page))
+        page = followed(browser, send(browser, draft_id, post))
+        offered = actions_of(page)
+        still = unsure_questions(page)
+        before = dump(tmp_path)
+        held = followed(
+            browser, send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        )
+        unwritten = tables_changed(before, dump(tmp_path))
+        post = page_post(
+            held,
+            "review",
+            choose=all_new(held) | as_read(held, of_the_note=True),
+            typed=typed,
+            tick=units_on(held),
+        )
+        page = followed(browser, send(browser, draft_id, post))
+        answered_now = actions_of(page)
+        sent = page_post(page, "save", tick=units_on(page))
+        saved = followed(browser, send(browser, draft_id, sent))
+        stored = later_saved(browser, earlier)
+        count = len(of_class(browser, "Math 8"))
+        send(browser, draft_id, sent)
+        again = len(of_class(browser, "Math 8"))
+
+    [(name, ticked, words)] = asked
+    assert "|note-" in name
+    assert not ticked
+    assert "Confirm as read" in words
+    assert HINT not in words
+    assert len(boxes) == 1
+    assert offered == ["review"]
+    assert [(found, mark) for found, mark, _ in still] == [(name, False)]
+    assert says(held, STILL_A_QUESTION), import_review_cases.page_text(held)
+    assert unwritten <= REVIEW_TABLES, unwritten
+    assert answered_now == ["save"]
+    assert says(saved, imports.counted(3, 0, 0, 0)), import_review_cases.page_text(saved)
+    assert TYPED_BACK not in import_review_cases.page_text(saved)
+    assert PRACTICE in stored[None]
+    assert TYPED_IN_THE_BLANK in stored[None]
+    assert stored[date(2026, 11, 16)] == stored[date(2026, 11, 17)] == ODD
+    assert again == count == 4
+
+
+@pytest.mark.parametrize("order", ["note_first", "note_last"])
+def test_filling_a_note_s_blank_box_is_enough_where_its_other_words_are_sure(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    """The same note read two ways, the reader sure of the words one card read: its question
+    offers the correction beside "Confirm as read". Words typed in the other card's empty box
+    and every card as new work: Review changes offers Save with the question unticked, and Save
+    adds three assignments, the note's holding its sentence and the typed words, with nothing
+    given back to copy."""
+    shots = note_read_two_ways(order, words_unsure=False)
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page, earlier = split_apart(browser, monkeypatch, shots)
+        asked = unsure_questions(page)
+        boxes = blank_boxes(browser, draft_id, page)
+        typed = dict.fromkeys(boxes, TYPED_IN_THE_BLANK)
+        page = opened_for_typing(browser, draft_id, page, typed)
+        post = page_post(page, "review", choose=all_new(page), typed=typed, tick=units_on(page))
+        page = followed(browser, send(browser, draft_id, post))
+        offered = actions_of(page)
+        ticks = [ticked for _, ticked, _ in unsure_questions(page)]
+        saved = followed(
+            browser, send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        )
+        stored = later_saved(browser, earlier)
+
+    [(name, _, words)] = asked
+    assert "|note-" in name
+    assert HINT in words
+    assert len(boxes) == 1
+    assert offered == ["save"]
+    assert ticks == [False]
+    assert says(saved, imports.counted(3, 0, 0, 0)), import_review_cases.page_text(saved)
+    assert TYPED_BACK not in import_review_cases.page_text(saved)
+    assert PRACTICE in stored[None]
+    assert TYPED_IN_THE_BLANK in stored[None]
+    assert stored[date(2026, 11, 16)] == stored[date(2026, 11, 17)] == ODD
+
+
+@pytest.mark.parametrize("order", ["note_first", "note_last"])
+@pytest.mark.parametrize("note_goes", ["same", "new"])
+def test_the_school_cards_words_typed_into_a_blank_note_are_given_back_only_where_unsaved(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, order: str, note_goes: str
+) -> None:
+    """The note's two cards read no instructions, the reader unsure of them, and the parent
+    types into both empty boxes the very words the school cards read. With Same for the note,
+    nothing is written for it, so the finished page gives the typing back to copy although the
+    school assignments hold those words, and the earlier assignment is as it was. With new work
+    for the note, its assignment holds the words and nothing is given back."""
+    shots = practice_shots(order, note_unsure=True)
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page, earlier = split_apart(browser, monkeypatch, shots)
+        earlier_page = details(browser, earlier.assignment_id)
+        choose = all_new(page)
+        if note_goes == "same":
+            drawn = destinations_drawn(page)
+            choose |= {
+                field: value
+                for field, value, _, _ in drawn
+                if "|note-" in field and value and json.loads(value).get("same") is True
+            }
+        boxes = blank_boxes(browser, draft_id, page)
+        typed = dict.fromkeys(boxes, ODD)
+        page = opened_for_typing(browser, draft_id, page, typed)
+        post = page_post(page, "review", choose=choose, typed=typed, tick=units_on(page))
+        page = followed(browser, send(browser, draft_id, post))
+        offered = actions_of(page)
+        saved = followed(
+            browser, send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        )
+        stored = later_saved(browser, earlier)
+        earlier_after = details(browser, earlier.assignment_id)
+
+    text = import_review_cases.page_text(saved)
+    assert len(boxes) == 2
+    assert offered == ["save"]
+    assert stored[date(2026, 11, 16)] == stored[date(2026, 11, 17)] == ODD
+    assert earlier_after == earlier_page
+    if note_goes == "same":
+        assert says(saved, imports.counted(2, 0, 1, 0)), text
+        assert None not in stored
+        assert text.partition(TYPED_BACK)[2].count(ODD) == 2
+    else:
+        assert says(saved, imports.counted(3, 0, 0, 0)), text
+        assert TYPED_BACK not in text
+        assert ODD in stored[None]
+
+
+@pytest.mark.parametrize("order", ["note_first", "note_last"])
+def test_answering_one_of_two_notes_on_their_own_cards_leaves_the_other_s_question_open(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    """Two notes of the school cards' title, each listed under Monday and under Tuesday with no
+    instructions the reader was sure of, are each a card of their own in the split row, each
+    with its own question and empty boxes. Words typed in the first note's boxes only: Review
+    changes offers no Save and a Save sent anyway writes nothing, the second note's question
+    being open. Its boxes filled too, Save adds four assignments, each note's holding the words
+    typed for it."""
+    other = "Practice set due Friday, show your work."
+    shots = practice_shots(order)
+    at = 0 if order == "note_first" else 2
+    image, answer = shots[at]
+    assert isinstance(answer, dict)
+    cards = [
+        {**note_card("Math 8", words, y_top), "uncertain": UNSURE_WORDS}
+        for words, y_top in ((PRACTICE, 200), (other, 280), (PRACTICE, 450), (other, 530))
+    ]
+    shots[at] = (image, {**answer, "headings": [MONDAY, {**TUESDAY, "y": 400}], "cards": cards})
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page, earlier = split_apart(browser, monkeypatch, shots)
+        asked = [name for name, _, _ in unsure_questions(page)]
+        boxes = blank_boxes(browser, draft_id, page)
+        # A box's field ends with its card's place on the screenshot: the first note's cards
+        # are the first and the third there.
+        first = [box for box in boxes if box.endswith((':0"]', ':2"]'))]
+        second = [box for box in boxes if box not in first]
+        typed = dict.fromkeys(first, "Words for the first note.")
+        page = opened_for_typing(browser, draft_id, page, typed)
+        post = page_post(page, "review", choose=all_new(page), typed=typed, tick=units_on(page))
+        page = followed(browser, send(browser, draft_id, post))
+        offered = actions_of(page)
+        before = dump(tmp_path)
+        held = followed(
+            browser, send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        )
+        unwritten = tables_changed(before, dump(tmp_path))
+        typed |= dict.fromkeys(second, "Words for the second note.")
+        page = opened_for_typing(browser, draft_id, held, typed)
+        post = page_post(page, "review", choose=all_new(page), typed=typed, tick=units_on(page))
+        page = followed(browser, send(browser, draft_id, post))
+        answered_now = actions_of(page)
+        saved = followed(
+            browser, send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        )
+        notes = [
+            words_saved(browser, item)
+            for item in of_class(browser, "Math 8")
+            if item.assignment_id != earlier.assignment_id and item.assigned_on is None
+        ]
+
+    assert len(asked) == 2
+    assert all("|note-" in name for name in asked)
+    assert len(boxes) == 4
+    assert len(first) == len(second) == 2
+    assert offered == ["review"]
+    assert says(held, STILL_A_QUESTION), import_review_cases.page_text(held)
+    assert unwritten <= REVIEW_TABLES, unwritten
+    assert answered_now == ["save"]
+    assert says(saved, imports.counted(4, 0, 0, 0)), import_review_cases.page_text(saved)
+    assert TYPED_BACK not in import_review_cases.page_text(saved)
+    assert sorted("first" in words for words in notes) == [False, True]
+    assert sorted("second" in words for words in notes) == [False, True]
