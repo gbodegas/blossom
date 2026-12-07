@@ -3046,8 +3046,9 @@ def test_answering_one_of_two_notes_on_their_own_cards_leaves_the_other_s_questi
     instructions the reader was sure of, are each a card of their own in the split row, each
     with its own question and empty boxes. Words typed in the first note's boxes only: Review
     changes offers no Save and a Save sent anyway writes nothing, the second note's question
-    being open. Its boxes filled too, Save adds four assignments, each note's holding the words
-    typed for it."""
+    being open. Its boxes filled too, Save adds four assignments. Reopened, exactly one holds
+    the November 20 note's sentence, with the words typed for the first note and not the
+    second's, and exactly one the Friday note's, with the second's and not the first's."""
     other = "Practice set due Friday, show your work."
     shots = practice_shots(order)
     at = 0 if order == "note_first" else 2
@@ -3084,10 +3085,10 @@ def test_answering_one_of_two_notes_on_their_own_cards_leaves_the_other_s_questi
         saved = followed(
             browser, send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
         )
-        notes = [
+        reopened = [
             words_saved(browser, item)
             for item in of_class(browser, "Math 8")
-            if item.assignment_id != earlier.assignment_id and item.assigned_on is None
+            if item.assignment_id != earlier.assignment_id
         ]
 
     assert len(asked) == 2
@@ -3100,5 +3101,10 @@ def test_answering_one_of_two_notes_on_their_own_cards_leaves_the_other_s_questi
     assert answered_now == ["save"]
     assert says(saved, imports.counted(4, 0, 0, 0)), import_review_cases.page_text(saved)
     assert TYPED_BACK not in import_review_cases.page_text(saved)
-    assert sorted("first" in words for words in notes) == [False, True]
-    assert sorted("second" in words for words in notes) == [False, True]
+    # Each note's assignment is told by the note's own sentence, wherever it is listed.
+    [november] = [words for words in reopened if PRACTICE in words]
+    [friday] = [words for words in reopened if other in words]
+    assert "Words for the first note." in november
+    assert "Words for the second note." not in november
+    assert "Words for the second note." in friday
+    assert "Words for the first note." not in friday
