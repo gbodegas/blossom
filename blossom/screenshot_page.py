@@ -73,6 +73,7 @@ from blossom.screenshot_save import (
     fold_answers,
     instruction_subject,
     name_scope,
+    note_on_its_own_card,
     noting,
     own_carried,
     own_wordless,
@@ -2285,7 +2286,8 @@ def rows_shown(
     """The review's rows: the name questions, the split questions, and one group of what
     saving adds per unit, each destination as her week's card with the cards going there and
     its own questions, each card with its source, its questions about what was read, its fold
-    of corrections and where it goes, a row's Type on its first open card; then the group's
+    of corrections and where it goes, a row's boxes and Type on its first open card not read from
+    a teacher's note, where the row has one, whatever its cards are answered; then the group's
     refusals, offers and tick, plus the signed fields the review form carries. A joined note's
     tick a refused press sent twice with different answers (``sent_twice``, by field) says so
     in its own fieldset; one sent twice or marked so and left unanswered (``unresolved``, with
@@ -2362,7 +2364,14 @@ def rows_shown(
     finds = {piece.name: f"find-{number}" for number, piece in enumerate(open_pieces, 1)}
     choices_at = {piece.name: f"card-{number}" for number, piece in enumerate(open_pieces, 1)}
     folds = {piece.name: f"fix-{number}" for number, piece in enumerate(open_pieces, 1)}
+    # A row's Class, Title, Instructions and Type are drawn on its first open card not read
+    # from a teacher's note: a note's card can be answered the same homework, which hides them,
+    # while its row's school cards still save, and an answer must not move the boxes a press
+    # has signed. Where every open card of the row is read from a note, they are on its first.
     first_of_row: dict[str, str] = {}
+    for piece in open_pieces:
+        if not _from_a_note(piece):
+            first_of_row.setdefault(piece.key, piece.name)
     for piece in open_pieces:
         first_of_row.setdefault(piece.key, piece.name)
     confirm_on: dict[tuple[str, str, str], str] = {}
@@ -2374,7 +2383,13 @@ def rows_shown(
             # subject of its own (``confirm_of``) and is asked on the card the note joins.
             whose = confirm_owner(piece, field)
             asked = (whose, field, confirm_of(piece, field))
-            apart = field in PIECE_FIELDS or bool(noting(piece, field))
+            # A note that is a card of its own in a split row is asked about its instructions
+            # on its own card (``confirm_owner``).
+            apart = (
+                field in PIECE_FIELDS
+                or bool(noting(piece, field))
+                or (whose == piece.name and note_on_its_own_card(piece))
+            )
             confirm_on.setdefault(asked, piece.name if apart else first_of_row[piece.key])
             asking.setdefault(asked, []).append(piece)
     previews = {e.dest: e for e in state.preview}
@@ -2414,7 +2429,14 @@ def rows_shown(
         for (whose, field, subject), host in confirm_on.items():
             if host != piece.name:
                 continue
-            fold = folds[host] if field in PIECE_FIELDS else folds[first_of_row[whose]]
+            if field in PIECE_FIELDS:
+                fold = folds[host]
+            elif whose == piece.name and note_on_its_own_card(piece):
+                # A note on its own card in a split row: its instructions have a box only
+                # where one of its cards was read with no words, in the row's fold.
+                fold = folds[first_of_row[piece.key]] if own_wordless(piece) else ""
+            else:
+                fold = folds[first_of_row[whose]]
             # A row's question stands for every open piece unsure of that field under the
             # same subject, and a date's for its own piece, as "Still to answer" and the save
             # read them.

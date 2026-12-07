@@ -129,6 +129,7 @@ from blossom.screenshot_save import (
     confirm_posted,
     correction_text,
     fold_reads,
+    note_on_its_own_card,
     read_digest,
     review_state,
     save_homework,
@@ -4779,6 +4780,7 @@ def kept_for_later(
         }
     if review is not None and readings_checked:
         rows: dict[str, list[dict[str, str]]] = {}
+        own_notes: dict[str, list[dict[str, str]]] = {}
         for piece in review.open:
             read = piece.as_read
             if read is None:
@@ -4786,10 +4788,23 @@ def kept_for_later(
             texts = {"course": read.course, "title": read.title}
             for index, text in enumerate(read.texts):
                 texts[f"instruction:{index}"] = correction_text("instruction:0", text)
-            rows.setdefault(piece.key, []).append(texts)
+            if note_on_its_own_card(piece):
+                # Its row's Instructions boxes are its school cards', which give their texts.
+                own_notes.setdefault(piece.key, []).append(texts)
+            else:
+                rows.setdefault(piece.key, []).append(texts)
+        for key, notes in own_notes.items():
+            if key not in rows:
+                rows[key] = notes
+                own_notes[key] = []
         for key, pieces in rows.items():
             for field, text in pieces[0].items():
-                if all(other.get(field) == text for other in pieces):
+                others = (
+                    pieces
+                    if field.startswith("instruction:")
+                    else (*pieces, *own_notes.get(key, ()))
+                )
+                if all(other.get(field) == text for other in others):
                     drawn[(key, field)] = text
     for key, fields in corrections.items():
         for field, saved in fields.items():

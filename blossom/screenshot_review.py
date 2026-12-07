@@ -2025,6 +2025,7 @@ def pieces_from(
         cards: Sequence[CardPlace],
         is_split: bool,
         marks: frozenset[str],
+        own_words: bool = False,
     ) -> Piece:
         texts = row_texts(row.reading)
         wordless = wordless_of(placed, row.sources)
@@ -2033,9 +2034,18 @@ def pieces_from(
         carried = tuple(c for c in bare if usable_correction(f := wordless_field(c), fields.get(f)))
         mine = [card for card in (*wordless, *carried) if card in cards]
         tags = {tag for piece_name, tag in joined if piece_name == name}
+        row_fields = corrections.get(row.key)
+        if own_words and row_fields:
+            # A note that is a card of its own in a split row has no Instructions box: the
+            # row's instruction corrections are typed on its school cards and name their texts.
+            row_fields = {
+                field: value
+                for field, value in row_fields.items()
+                if field != "instruction" and instruction_index(field) is None
+            }
         fixed = corrected(
             with_joined(reading, tags, now) if tags else reading,
-            corrections.get(row.key),
+            row_fields,
             corrections.get(dates_key(name)),
             texts,
             mine,
@@ -2121,7 +2131,7 @@ def pieces_from(
             noted = intake.note_reading(task, now=now)
             as_note = row._replace(reading=noted, marks=marks, assigned=(), sources=places)
             name = f"{row.key}|note-{note_tag(task)}"
-            out.append(made(as_note, name, noted, places, False, marks))
+            out.append(made(as_note, name, noted, places, False, marks, own_words=True))
         return out
 
     for row in rows:
