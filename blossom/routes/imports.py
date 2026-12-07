@@ -4788,7 +4788,9 @@ def kept_for_later(
             texts = {"course": read.course, "title": read.title}
             for index, text in enumerate(read.texts):
                 texts[f"instruction:{index}"] = correction_text("instruction:0", text)
-            if note_on_its_own_card(piece):
+            # Only rows with multiple open cards need to distinguish the note from the school
+            # cards.
+            if sum(p.key == piece.key for p in review.open) > 1 and note_on_its_own_card(piece):
                 # Its row's Instructions boxes are its school cards', which give their texts.
                 own_notes.setdefault(piece.key, []).append(texts)
             else:
