@@ -583,7 +583,7 @@ def fold_answers(piece: Piece, field: str, corrections: Corrections) -> bool:
         own = own_wordless(piece)
         return (
             bool(own)
-            and not own_unsure_texts(piece)
+            and not own_unsure_words(piece)
             and all(usable_correction(f, row.get(f)) for f in map(wordless_field, own))
         )
     if usable_correction(field, row.get(field)):
@@ -623,6 +623,13 @@ def own_unsure_texts(piece: Piece) -> tuple[int, ...]:
     if read is None:
         return ()
     return tuple(dict.fromkeys(index for card, index in read.unsure_texts if card in piece.cards))
+
+
+def own_unsure_words(piece: Piece) -> tuple[CardPlace, ...]:
+    """The piece's own cards read with instruction words the reader wasn't sure of: only
+    "Confirm as read" answers for those words."""
+    read = piece.as_read
+    return () if read is None else tuple(c for c in read.unsure_words if c in piece.cards)
 
 
 def own_carried(piece: Piece) -> tuple[CardPlace, ...]:
@@ -1703,10 +1710,13 @@ def stored_corrections(
             # A note that is a card of its own in a split row keeps its own words: the row's
             # instruction corrections are its school cards'.
             # Words typed in the empty box of one of its own cards are its alone.
-            its_own = [name for name in names if field in own_words.get(name, ())]
-            asked = its_own or [
-                name for name in names if kind != "instruction" or name not in own_words
-            ]
+            # A note left as the same homework wrote none of them, so they are not claimed.
+            owners = [n for n in row_pieces.get(key, []) if field in own_words.get(n, ())]
+            asked = (
+                [name for name in owners if name in names]
+                if owners
+                else [name for name in names if kind != "instruction" or name not in own_words]
+            )
             if (
                 text is not None
                 and asked

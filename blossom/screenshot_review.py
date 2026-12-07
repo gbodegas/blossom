@@ -114,6 +114,10 @@ class AsRead:
     carried: tuple[CardPlace, ...] = ()
     """Those of ``bare`` whose own field holds words Blossom can use: words converted there
     from saved progress of shape 3, each of which offers that card's box holding them."""
+    unsure_words: tuple[CardPlace, ...] = ()
+    """The row's cards read with instruction words whose instructions the reader wasn't sure
+    of, whether or not those words are one of ``texts`` whole: a note's card can read part of
+    the note's sentence as its instructions."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1819,6 +1823,22 @@ def wordless_of(
     return tuple(out)
 
 
+def unsure_words_of(
+    placed: Mapping[CardPlace, PlacedCard], cards: Iterable[CardPlace]
+) -> tuple[CardPlace, ...]:
+    """The cards among these read with instruction words whose instructions the reader wasn't
+    sure of, in their order."""
+    out = []
+    for place in cards:
+        found = placed.get(place)
+        if found is None or found.card is None:
+            continue
+        card = found.card
+        if instruction_words(card.instruction) and "instruction" in card.uncertain_fields:
+            out.append(place)
+    return tuple(out)
+
+
 def unsure_texts_of(
     placed: Mapping[CardPlace, PlacedCard], cards: Iterable[CardPlace], texts: Sequence[str]
 ) -> tuple[tuple[CardPlace, int], ...]:
@@ -2061,6 +2081,7 @@ def pieces_from(
             unsure_texts_of(placed, row.sources, texts),
             bare,
             carried,
+            unsure_words_of(placed, row.sources),
         )
         mine_noted = tags & {note_tag(task) for task in reading.joined_notes}
         selected = tuple(found for found in row.joined if found.tag in mine_noted)

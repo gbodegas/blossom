@@ -76,6 +76,7 @@ from blossom.screenshot_save import (
     note_on_its_own_card,
     noting,
     own_carried,
+    own_unsure_words,
     own_wordless,
     read_digest,
     unit_digests,
@@ -2433,8 +2434,11 @@ def rows_shown(
                 fold = folds[host]
             elif whose == piece.name and note_on_its_own_card(piece):
                 # A note on its own card in a split row: its instructions have a box only
-                # where one of its cards was read with no words, in the row's fold.
-                fold = folds[first_of_row[piece.key]] if own_wordless(piece) else ""
+                # where one of its cards was read with no words, in the row's fold. Words
+                # typed there answer nothing while another of its cards read words the reader
+                # wasn't sure of, so the correction isn't offered then.
+                typing_answers = own_wordless(piece) and not own_unsure_words(piece)
+                fold = folds[first_of_row[piece.key]] if typing_answers else ""
             else:
                 fold = folds[first_of_row[whose]]
             # A row's question stands for every open piece unsure of that field under the
