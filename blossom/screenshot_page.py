@@ -3333,7 +3333,8 @@ def _type_line(
     title's suggestion on a new assignment or the saved assignment's kind. A piece with no
     destination waits for one. A piece answered as the same homework as a saved assignment
     writes nothing there and is asked no kind (``validate``), whatever its row's Type: its line
-    is the saved assignment's kind. With the field of the question it links to, if any."""
+    says that the note leaves the saved assignment unchanged and names no kind, since another
+    card of the save may write one there. With the field of the question it links to, if any."""
     value = state.mapping.get(piece.name)
     dest = None if value is None else dest_key(piece, value)
     names = None if dest is None else state.validation.destinations.get(dest)
@@ -3341,8 +3342,8 @@ def _type_line(
         return _choose_first(state, piece), ""
     members = [state.by_name[n] for n in names]
     row = state.rows.get(dest[1]) if dest[0] != "new" else None
-    if dest[0] == "same" and row is not None:
-        return TYPE_LINE["saved"].format(kind=KIND_WORD.get(row.kind or "", "homework")), ""
+    if dest[0] == "same":
+        return SAID["left_as_saved"], ""
     question = kind_question(dest, members, row, state.kinds)
     if question is not None:
         got = state.values.get(("kind", question.subject))
