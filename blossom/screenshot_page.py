@@ -3331,7 +3331,9 @@ def _type_line(
     ``destination_kind`` and the save work it out: a destination's kind question answered or
     waiting, her choice on this row or on another card going there, else the lead card's
     title's suggestion on a new assignment or the saved assignment's kind. A piece with no
-    destination waits for one. With the field of the question it links to, if any."""
+    destination waits for one. A piece answered as the same homework as a saved assignment
+    writes nothing there and is asked no kind (``validate``), whatever its row's Type: its line
+    is the saved assignment's kind. With the field of the question it links to, if any."""
     value = state.mapping.get(piece.name)
     dest = None if value is None else dest_key(piece, value)
     names = None if dest is None else state.validation.destinations.get(dest)
@@ -3339,6 +3341,8 @@ def _type_line(
         return _choose_first(state, piece), ""
     members = [state.by_name[n] for n in names]
     row = state.rows.get(dest[1]) if dest[0] != "new" else None
+    if dest[0] == "same" and row is not None:
+        return TYPE_LINE["saved"].format(kind=KIND_WORD.get(row.kind or "", "homework")), ""
     question = kind_question(dest, members, row, state.kinds)
     if question is not None:
         got = state.values.get(("kind", question.subject))
