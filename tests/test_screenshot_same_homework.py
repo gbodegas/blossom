@@ -3108,3 +3108,137 @@ def test_answering_one_of_two_notes_on_their_own_cards_leaves_the_other_s_questi
     assert "Words for the second note." not in november
     assert "Words for the second note." in friday
     assert "Words for the first note." not in friday
+
+
+# ------------------------------------------------------------------ the Type line beside Same
+
+
+KIND_FIRST: Final = "Answer “Homework or task for"
+"""How a line under a Type starts when it sends the reader to a destination's kind question."""
+NOTE_AS_SAVED: Final = "Fri 11/20: Saving now: homework, as saved."
+"""The line under the row's Type for the note answered Same: the saved assignment's own kind."""
+TYPE_NOTE: Final = re.compile(r'<p class="note">(.*?)</p>', re.S)
+KIND_ASKED: Final = re.compile(
+    r'<fieldset class="choice" id="(ask-\d+)"[^>]*>\s*<legend>Homework or task for ', re.S
+)
+
+
+def lines_under_types(page: str) -> list[tuple[str, str]]:
+    """Each line the review form draws under a Type that says what saving does with the kind or
+    what to answer first, in page order: its words, single-spaced, and the anchor it links to,
+    empty where it is no link."""
+    out = []
+    for inner in TYPE_NOTE.findall(review_form(page)):
+        words = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", inner)).split())
+        if "Saving now:" not in words and not words.endswith("first."):
+            continue
+        link = re.search(r'<a href="#([^"]+)"', inner)
+        out.append((words, "" if link is None else link.group(1)))
+    return out
+
+
+def kind_questions_drawn(page: str) -> list[str]:
+    """The anchor of each "Homework or task for ...?" question the review form draws."""
+    return KIND_ASKED.findall(html.unescape(review_form(page)))
+
+
+def same_and_task(
+    browser: TestClient, draft_id: str, page: str, *, monday_to_the_saved: bool
+) -> str:
+    """The split row's note answered Same and its school cards sent to new assignments, or
+    Monday's to the saved assignment with ``monday_to_the_saved``, by the page's own radios and
+    Review changes; then Task chosen under the row's Type and Review changes: that page."""
+    drawn = destinations_drawn(page)
+    fields = list(dict.fromkeys(field for field, _, _, _ in drawn))
+    [note] = [field for field in fields if "|note-" in field]
+    school = [field for field in fields if field != note]
+    choose = {
+        field: value
+        for field, value, _, _ in drawn
+        if field == note and value and json.loads(value).get("same") is True
+    }
+    for slot, field in enumerate(school, 1):
+        choose |= note_new(page, field, slot)
+    if monday_to_the_saved:
+        [saved] = [
+            value
+            for field, value, _, _ in drawn
+            if field == school[0] and value and set(json.loads(value)) == {"existing"}
+        ]
+        choose[school[0]] = saved
+    assert len(choose) == 3
+    post = page_post(page, "review", choose=choose, tick=units_on(page))
+    page = followed(browser, send(browser, draft_id, post))
+    [kind] = type_radios(page)[:1]
+    post = page_post(page, "review", choose={kind: "TASK"}, tick=units_on(page))
+    return followed(browser, send(browser, draft_id, post))
+
+
+@pytest.mark.parametrize("order", ["note_first", "note_last"])
+def test_task_chosen_beside_a_same_note_names_no_kind_question_the_page_does_not_draw(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    """The Math 8 note saved from the earlier week as homework, then read again on a screenshot
+    of its own beside two school cards of its title, the row's cards apart. Same for the note,
+    a new assignment for each school card and Task chosen under the row's Type: whichever
+    screenshot was uploaded first, the page draws no "Homework or task for ...?" question and
+    no line under the Type sends the reader to one. The note's line says the saved assignment's
+    kind, as saved, and each school card's line says a task, her choice. Save is offered, and
+    that one Save adds the two school cards as tasks, each read back from the record, and
+    leaves the earlier assignment and its page as they were."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page, earlier = split_apart(browser, monkeypatch, practice_shots(order))
+        earlier_page = details(browser, earlier.assignment_id)
+        page = same_and_task(browser, draft_id, page, monday_to_the_saved=False)
+        saved = followed(
+            browser, send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        )
+        after = of_class(browser, "Math 8")
+        earlier_after = details(browser, earlier.assignment_id)
+
+    lines = lines_under_types(page)
+    assert earlier.kind.value == "HOMEWORK"
+    assert kind_questions_drawn(page) == []
+    assert [words for words, _ in lines if KIND_FIRST in words] == []
+    assert sorted(lines) == [
+        (NOTE_AS_SAVED, ""),
+        ("Mon 11/16: Saving now: a task, your choice.", ""),
+        ("Tue 11/17: Saving now: a task, your choice.", ""),
+    ]
+    assert SAME_LINE in import_review_cases.page_text(page)
+    assert actions_of(page) == ["save"]
+    assert says(saved, imports.counted(2, 0, 1, 0)), import_review_cases.page_text(saved)
+    added = [item for item in after if item.assignment_id != earlier.assignment_id]
+    assert sorted((item.title, item.kind.value, item.assigned_on) for item in added) == [
+        ("Practice set", "TASK", date(2026, 11, 16)),
+        ("Practice set", "TASK", date(2026, 11, 17)),
+    ]
+    assert earlier in after
+    assert earlier_after == earlier_page
+
+
+@pytest.mark.parametrize("order", ["note_first", "note_last"])
+def test_a_school_card_sent_to_the_saved_homework_as_a_task_keeps_its_kind_question_linked(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    """The same row with the note answered Same, Monday's school card sent to the saved
+    homework, Tuesday's to a new assignment and Task chosen under the row's Type. The saved
+    assignment is homework and Monday's card would make it a task, so the page draws "Homework
+    or task for ...?" once, and Monday's line under the Type names that question and links to
+    it. The note's line names no question: it says the saved kind, as saved. Tuesday's says a
+    task, her choice."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page, earlier = split_apart(browser, monkeypatch, practice_shots(order))
+        page = same_and_task(browser, draft_id, page, monday_to_the_saved=True)
+
+    lines = lines_under_types(page)
+    [asked] = kind_questions_drawn(page)
+    assert earlier.kind.value == "HOMEWORK"
+    [(first, target)] = [line for line in lines if KIND_FIRST in line[0]]
+    assert first.startswith(f"Mon 11/16: {KIND_FIRST} Practice set, due Fri 11/20")
+    assert first.endswith("?” first.")
+    assert target == asked
+    assert sorted(line for line in lines if KIND_FIRST not in line[0]) == [
+        (NOTE_AS_SAVED, ""),
+        ("Tue 11/17: Saving now: a task, your choice.", ""),
+    ]
