@@ -110,6 +110,7 @@ from blossom.screenshot_review import (
     dest_key,
     dest_kind,
     offered_as_it_stands,
+    same_answer,
     typed_day,
     unit_name,
     value_json,
@@ -128,6 +129,7 @@ from blossom.screenshot_save import (
     confirm_posted,
     correction_text,
     fold_reads,
+    note_on_its_own_card,
     read_digest,
     review_state,
     save_homework,
@@ -4778,6 +4780,7 @@ def kept_for_later(
         }
     if review is not None and readings_checked:
         rows: dict[str, list[dict[str, str]]] = {}
+        own_notes: dict[str, list[dict[str, str]]] = {}
         for piece in review.open:
             read = piece.as_read
             if read is None:
@@ -4785,10 +4788,25 @@ def kept_for_later(
             texts = {"course": read.course, "title": read.title}
             for index, text in enumerate(read.texts):
                 texts[f"instruction:{index}"] = correction_text("instruction:0", text)
-            rows.setdefault(piece.key, []).append(texts)
+            # Only rows with multiple open cards need to distinguish the note from the school
+            # cards.
+            if sum(p.key == piece.key for p in review.open) > 1 and note_on_its_own_card(piece):
+                # Its row's Instructions boxes are its school cards', which give their texts.
+                own_notes.setdefault(piece.key, []).append(texts)
+            else:
+                rows.setdefault(piece.key, []).append(texts)
+        for key, notes in own_notes.items():
+            if key not in rows:
+                rows[key] = notes
+                own_notes[key] = []
         for key, pieces in rows.items():
             for field, text in pieces[0].items():
-                if all(other.get(field) == text for other in pieces):
+                others = (
+                    pieces
+                    if field.startswith("instruction:")
+                    else (*pieces, *own_notes.get(key, ()))
+                )
+                if all(other.get(field) == text for other in others):
                     drawn[(key, field)] = text
     for key, fields in corrections.items():
         for field, saved in fields.items():
@@ -6333,7 +6351,13 @@ async def find(request: Request, draft_id: str, state: State) -> Response:
         return said_page(request, marks_of(state), FIND_SAID["gone"], 404)
     places = {image.sha256: index + 1 for index, image in enumerate(found.images)}
     terms = words.casefold().split()
-    listed = {str(e.stands_for) for e in review.entries.get(piece.name, []) if e.stands_for}
+    # The card's ordinary choices are left out; a saved assignment the card offers only as the
+    # same homework is found as any other.
+    listed = {
+        str(e.stands_for)
+        for e in review.entries.get(piece.name, [])
+        if e.stands_for and not same_answer(value_of(e.value))
+    }
     rows = sorted(
         (
             row

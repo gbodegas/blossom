@@ -753,16 +753,18 @@ def test_a_note_lists_offers_and_preselects_the_row_holding_its_words_and_school
     }
 
 
-def test_next_week_s_identical_note_is_not_that_row() -> None:
+def test_next_week_s_identical_note_lists_that_row_only_as_the_same_homework_question() -> None:
+    """The same note under the next week's school day lists the row as an earlier occurrence:
+    it is offered only as the same homework, never as an ordinary saved destination, and
+    nothing is preselected."""
     piece = note_piece("next", shot(note("Humanities 8", title=PROJECT), day="Monday 11/23/2026"))
     saved = poster(piece, date(2026, 11, 16))
     rows = {saved.assignment_id: saved}
 
-    assert review.listed(piece, [saved]) == []
+    assert review.listed(piece, [saved]) == [saved]
     assert not review.offerable(piece, {"existing": saved.assignment_id}, rows, [])
-    assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {
-        piece.name: {"new": 1}
-    }
+    assert review.offerable(piece, {"existing": saved.assignment_id, "same": True}, rows, [])
+    assert review.defaults([piece], {piece.pair: [piece]}, rows, [], {}, lambda p, a: True) == {}
 
 
 def test_a_formal_piece_never_lists_a_row_by_its_noted_words() -> None:

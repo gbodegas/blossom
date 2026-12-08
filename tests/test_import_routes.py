@@ -45720,7 +45720,7 @@ def english(browser: TestClient) -> list[tuple[str, date | None]]:
     ],
     ids=["november", "october"],
 )
-def test_a_later_weeks_identical_note_starts_unselected_and_saves_as_new_work(
+def test_a_later_weeks_identical_note_asks_whether_it_is_the_same_homework_with_nothing_chosen(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
     first: str,
@@ -45729,9 +45729,10 @@ def test_a_later_weeks_identical_note_starts_unselected_and_saves_as_new_work(
     due: date | None,
 ) -> None:
     """A note saved under one school day and read again, word for word, under the next week's
-    is no saved row's: it starts unselected, is not "Already saved", and saving it adds new
-    work. The same note read again under its first day shows saved and selected. Each note
-    holds two sentences, so it sets no school date and both rows are saved undated."""
+    asks whether it is the same homework: it is not "Already saved", no destination starts
+    chosen and its tick starts unselected, and ticked and saved with the question open it
+    writes nothing. The same note read again under its first day shows saved and selected.
+    Each note holds two sentences, so it sets no school date and the row is saved undated."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page = read_review(browser, monkeypatch, (RED, note_under(first, words)))
         page = answered(browser, draft_id, page)
@@ -45750,9 +45751,11 @@ def test_a_later_weeks_identical_note_starts_unselected_and_saves_as_new_work(
     assert screenshot_page.SAID["already"] in html.unescape(review_form(same))
     assert UNIT_TICK.findall(review_form(same)) == [" checked"]
     assert screenshot_page.SAID["already"] not in html.unescape(review_form(again))
+    assert "Is this the same homework?" in html.unescape(review_form(again))
+    assert [chosen for _, value, chosen, _ in destinations_drawn(again) if value] == [False, False]
     assert UNIT_TICK.findall(review_form(again)) == [""]
-    assert says(resaved, imports.counted(1, 0, 0, 0)), resaved
-    assert rows == [("Essay", due), ("Essay", due)]
+    assert says(resaved, "Answer first: whether this is the same homework."), resaved
+    assert rows == [("Essay", due)]
 
 
 def english_row(browser: TestClient) -> tuple[Any, set[tuple[str, str | None]]]:

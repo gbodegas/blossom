@@ -74,6 +74,7 @@ from blossom.screenshot_review import (
     pieces_from,
     preview,
     proposed_title,
+    same_answer,
     saved_notes,
     saved_under_another_title,
     slot_id,
@@ -217,9 +218,10 @@ class Saved:
     stored: tuple[tuple[str, str, str], ...] = ()
     """The corrections this save can show it stored, and the dates and the class, title and
     instructions boxes left as read that it can show the assignments it saved them to hold, each
-    by its key, field and text (``stored_corrections``). ``pairs`` says where pieces landed, not
-    what they kept: a choice among dates or instructions can leave what was typed off an
-    assignment it names."""
+    by its key, field and text (``stored_corrections``), and those boxes left as read on a row
+    with a piece left as the same homework, which writes none. ``pairs`` says where pieces
+    landed, not what they kept: a choice among dates or instructions can leave what was typed
+    off an assignment it names."""
     consumed: frozenset[tuple[str, str]] = frozenset()
     """The answers, by kind and subject, this save's own transaction took off the review with the
     pieces it saved: none of them stays stored."""
@@ -454,8 +456,9 @@ def instruction_question(
     record: ProjectStateStore, dest: tuple[str, ...], members: Sequence[Piece]
 ) -> Change | None:
     """The change carrying the record's question about which instructions apply, for every
-    piece going to an existing destination; None when nothing is asked."""
-    if dest[0] == "new" or not members:
+    piece going to an existing destination; None when nothing is asked, and for the same
+    homework as a saved assignment, which writes nothing."""
+    if dest[0] in ("new", "same") or not members:
         return None
     readings = tuple(
         landing(record, p.reading, dest[1])
@@ -566,11 +569,23 @@ def fold_answers(piece: Piece, field: str, corrections: Corrections) -> bool:
     card of the piece is marked so, an instruction correction answers where it takes effect:
     for a text the row has, or for one of the row's cards read with no words. In saved
     progress of shape 3, the field's own correction answers it. A field one of the piece's
-    selected joined notes marks (``noting``) is answered by no correction."""
+    selected joined notes marks (``noting``) is answered by no correction. The instructions of
+    a note that is a card of its own in a split row (``note_on_its_own_card``) are answered by
+    no box of its row's school cards: only, where the reader was unsure of none of the words
+    its cards read, by words typed in the empty box of each of its own cards read with none."""
     if noting(piece, field):
         return False
     row = corrections.get(piece.key, {})
     dates = corrections.get(dates_key(piece.name), {})
+    if field == "instruction" and note_on_its_own_card(piece):
+        # Its row's Instructions boxes are its school cards' and change none of its words, so
+        # none of them answers for it: only words typed in its own cards' empty boxes do.
+        own = own_wordless(piece)
+        return (
+            bool(own)
+            and not own_unsure_words(piece)
+            and all(usable_correction(f, row.get(f)) for f in map(wordless_field, own))
+        )
     if usable_correction(field, row.get(field)):
         return True
     if field == "instruction":
@@ -610,6 +625,13 @@ def own_unsure_texts(piece: Piece) -> tuple[int, ...]:
     return tuple(dict.fromkeys(index for card, index in read.unsure_texts if card in piece.cards))
 
 
+def own_unsure_words(piece: Piece) -> tuple[CardPlace, ...]:
+    """The piece's own cards read with instruction words the reader wasn't sure of: only
+    "Confirm as read" answers for those words."""
+    read = piece.as_read
+    return () if read is None else tuple(c for c in read.unsure_words if c in piece.cards)
+
+
 def own_carried(piece: Piece) -> tuple[CardPlace, ...]:
     """The piece's own cards read with no words, the reader sure of them, whose own field
     holds words converted from saved progress of shape 3: each offers its box, holding them."""
@@ -631,7 +653,9 @@ def fold_reads(state: "ReviewState") -> dict[tuple[str, str], str | None]:
     canonical, the empty box of each open card read with no words it wasn't sure of, and the
     box of each open card read with no words that holds converted words (``own_carried``); a
     piece's due date (none while which due date waits) and assigned date, as ISO dates or
-    None."""
+    None. A note that is a card of its own in a split row (``note_on_its_own_card``) gives none
+    of the row's instruction texts while a school card of the row is open: those boxes are the
+    school cards' and hold their words."""
     out: dict[tuple[str, str], str | None] = {}
     for piece in state.open:
         read = piece.as_read
@@ -640,6 +664,11 @@ def fold_reads(state: "ReviewState") -> dict[tuple[str, str], str | None]:
         out[(piece.key, "course")] = canonical(read.course)
         out[(piece.key, "title")] = canonical(read.title)
         for index, text in enumerate(read.texts):
+            if note_on_its_own_card(piece):
+                # Its row's Instructions boxes are its school cards' and hold their words.
+                school_texts = {p.name for p in state.open if p.key == piece.key} - {piece.name}
+                if school_texts:
+                    continue
             out[(piece.key, f"instruction:{index}")] = canonical(text)
         for card in (*own_wordless(piece), *own_carried(piece)):
             out[(piece.key, wordless_field(card))] = ""
@@ -674,8 +703,20 @@ date, which its own date boxes set. Every other field is its row's."""
 def confirm_owner(piece: Piece, field: str) -> str:
     """Whose confirmation answers a piece's unsure field: the piece's own for a date, its row's
     for any other field. A piece of a row that isn't split is named by its row key, so both
-    are the same there."""
+    are the same there. A note that is a card of its own in a split row
+    (``note_on_its_own_card``) keeps its own words, so the question about its instructions is
+    its own too."""
+    if field == "instruction" and note_on_its_own_card(piece):
+        return piece.name
     return piece.name if field in PIECE_FIELDS else piece.key
+
+
+def note_on_its_own_card(piece: Piece) -> bool:
+    """Whether a piece is a teacher's note that joined no card of its row answered "These are
+    different assignments", so it is a card of its own there (``pieces_from``). It keeps its
+    own words: its row's Instructions boxes are its school cards', and the question about its
+    instructions is its own."""
+    return "|note-" in piece.name
 
 
 def confirm_of(piece: Piece, field: str) -> str:
@@ -931,7 +972,7 @@ def checked_beside(
     renamed: set[tuple[str, str]] = set()
     named: set[tuple[str, str]] = set()
     for dest, names in checked.destinations.items():
-        if names[0] not in own or dest[0] == "new" or (row := rows.get(dest[1])) is None:
+        if names[0] not in own or dest[0] in ("new", "same") or (row := rows.get(dest[1])) is None:
             continue
         members = [by_name[n] for n in names]
         typed = typed_rename(members, row)
@@ -1407,12 +1448,20 @@ def _homework_transaction(
             return AlreadySaved(tuple(already))
         return NotSaved("changed", tuple(changed), tuple(already))
     pairs: list[tuple[str, str]] = []
+    left_as_saved: list[tuple[str, str]] = []
     by_entry = {entry.dest: entry for entry in state.preview}
     added = updated = unchanged = 0
     written: list[str] = []
     for chosen in ready:
         for dest, names in sorted(state.validation.destinations.items()):
             if not set(names) <= set(chosen):
+                continue
+            if dest[0] == "same":
+                # The same homework as a saved assignment: recorded in the receipt and counted
+                # as already up to date, with nothing written.
+                left_as_saved += [(n, dest[1]) for n in sorted(names)]
+                pairs += [(n, dest[1]) for n in sorted(names)]
+                unchanged += 1
                 continue
             target = _write(record, state, dest, names, now, today, hooks)
             pairs += [(n, target) for n in sorted(names)]
@@ -1510,7 +1559,14 @@ def _homework_transaction(
         changed_units=tuple(changed),
         already_units=tuple(already),
         counts=(added, updated, unchanged, left),
-        stored=stored_corrections(record, state, pairs, press.corrections, as_read=True),
+        stored=stored_corrections(
+            record,
+            state,
+            [pair for pair in pairs if pair not in left_as_saved],
+            press.corrections,
+            as_read=True,
+            unwritten=frozenset(name for name, _ in left_as_saved),
+        ),
         consumed=frozenset(consumed),
         screenshot_answers_kept=frozenset(kept),
         screenshot_answers_withdrawn=withdrawn,
@@ -1603,13 +1659,21 @@ def stored_corrections(
     corrections: Corrections,
     *,
     as_read: bool = False,
+    unwritten: Collection[str] = (),
 ) -> tuple[tuple[str, str, str], ...]:
     """The corrections this save can show it stored, read back from the record inside its
     transaction: those whose text an assignment it wrote now holds in that field. A date
     correction speaks for its own piece, as does, with ``as_read``, a date left as read on a piece
     it wrote (``dates_left_as_read``). Any other speaks for its row, so every piece of the row must
     have been written and hold it, as must, with ``as_read``, a class, title or instructions box
-    left as read (``texts_left_as_read``). Nothing else is claimed, so what a choice left off, what
+    left as read (``texts_left_as_read``). A piece the save left as the same homework
+    (``unwritten``) writes nothing, so it is not asked to hold a row's text: the row's written
+    pieces speak for a correction, and a correction on a row with none written is not claimed.
+    A note that is a card of its own in a split row (``note_on_its_own_card``) keeps its own
+    words: it is not asked to hold a row's instruction correction or text left as read, which
+    are its school cards', and words typed in the empty box of one of its own cards are held by
+    it alone.
+    Nothing else is claimed, so what a choice left off, what
     an earlier press wrote and a field with no match aren't here. A failure of the file is raised,
     as any in this transaction is, since SQLite may have ended it: the save fails and rolls back.
     Any other error here costs only the evidence, on record by its type and place."""
@@ -1628,20 +1692,40 @@ def stored_corrections(
     row_pieces: dict[str, list[str]] = {}
     for piece in state.pieces:
         row_pieces.setdefault(piece.key, []).append(piece.name)
+    own_words = {
+        piece.name: {wordless_field(card) for card in piece.cards}
+        for piece in state.pieces
+        if note_on_its_own_card(piece)
+    }
     found = []
     for key, fields in corrections.items():
         names = [key.removeprefix("date:")] if key.startswith("date:") else row_pieces.get(key, [])
+        # A piece left as the same homework writes nothing: the row's other pieces speak for
+        # the correction, and with none of them written nothing holds it.
+        names = [name for name in names if name not in unwritten]
         if not names or any(name not in targets for name in names):
             continue
         for field, text in fields.items():
             kind = field.partition(":")[0]
-            if text is not None and all(
-                text in held.get(targets[name], {}).get(kind, ()) for name in names
+            # A note that is a card of its own in a split row keeps its own words: the row's
+            # instruction corrections are its school cards'.
+            # Words typed in the empty box of one of its own cards are its alone.
+            # A note left as the same homework wrote none of them, so they are not claimed.
+            owners = [n for n in row_pieces.get(key, []) if field in own_words.get(n, ())]
+            asked = (
+                [name for name in owners if name in names]
+                if owners
+                else [name for name in names if kind != "instruction" or name not in own_words]
+            )
+            if (
+                text is not None
+                and asked
+                and all(text in held.get(targets[name], {}).get(kind, ()) for name in asked)
             ):
                 found.append((key, field, text))
     if as_read:
         found += dates_left_as_read(state, targets, corrections, held)
-        found += texts_left_as_read(state, targets, corrections, held)
+        found += texts_left_as_read(state, targets, corrections, held, unwritten)
     return tuple(found)
 
 
@@ -1672,18 +1756,24 @@ def texts_left_as_read(
     targets: Mapping[str, str],
     corrections: Corrections,
     held: Mapping[str, Mapping[str, Collection[str]]],
+    unwritten: Collection[str] = (),
 ) -> list[tuple[str, str, str]]:
     """Each class, title and instruction text a row kept as read, with no correction posted for
     its box, where this save has a destination for every piece of the row (``targets``), every
     piece has that reading, the text isn't empty and every one of those assignments holds exactly
     that text in that field (``held``): by its row key, field and the text as read. Being left as
     read claims nothing by itself, and a row with a piece that has no destination in this save
-    claims nothing."""
+    claims nothing. A piece this save left as the same homework (``unwritten``) writes no field,
+    so a box left as read on its row is nothing typed: only the row's other pieces need a
+    destination and are asked to hold the text, and where the row has no other piece its boxes
+    left as read are claimed as they stand, since nothing was typed in them and nothing was to
+    be written."""
     rows: dict[str, list[Piece]] = {}
     for piece in state.pieces:
         rows.setdefault(piece.key, []).append(piece)
     found = []
     for key, pieces in rows.items():
+        writers = [piece for piece in pieces if piece.name not in unwritten]
         boxes = [
             {
                 "course": read.course,
@@ -1693,14 +1783,20 @@ def texts_left_as_read(
             for read in (piece.as_read for piece in pieces)
             if read is not None
         ]
-        if len(boxes) != len(pieces) or any(piece.name not in targets for piece in pieces):
+        if len(boxes) != len(pieces) or any(piece.name not in targets for piece in writers):
             continue
-        for field, text in boxes[0].items():
+        # A note that is a card of its own in a split row keeps its own words: the row's
+        # Instructions boxes are its school cards', which alone read and hold their texts.
+        school = [n for n, piece in enumerate(pieces) if not note_on_its_own_card(piece)]
+        for field, text in boxes[school[0] if school else 0].items():
             if not text or field in corrections.get(key, {}):
                 continue
             kind = field.partition(":")[0]
-            if all(read.get(field) == text for read in boxes) and all(
-                text in held.get(targets[piece.name], {}).get(kind, ()) for piece in pieces
+            apart = kind == "instruction" and bool(school)
+            readers = [boxes[n] for n in school] if apart else boxes
+            holders = [p for p in writers if not (apart and note_on_its_own_card(p))]
+            if all(read.get(field) == text for read in readers) and all(
+                text in held.get(targets[piece.name], {}).get(kind, ()) for piece in holders
             ):
                 found.append((key, field, text))
     return found
@@ -1816,7 +1912,8 @@ def _unconfirmed(
     """Whether a field the reader wasn't sure of, on a row of the unit, is neither confirmed as
     read nor answered by a correction Blossom can use in the fold's box, a piece's due date
     waits for which due date Blossom uses, or a piece's date was typed as text Blossom can't
-    read."""
+    read, except on a piece whose destination is the same-homework answer, which writes no
+    date."""
     pieces = [state.by_name[name] for name in unit]
     return (
         any(
@@ -1826,7 +1923,11 @@ def _unconfirmed(
             for field in confirm_fields(piece)
         )
         or any(not piece.due_resolved for piece in pieces)
-        or any(unreadable_dates(piece, corrections) for piece in pieces)
+        or any(
+            unreadable_dates(piece, corrections)
+            for piece in pieces
+            if not same_answer(state.mapping.get(piece.name, {}))
+        )
     )
 
 
@@ -1932,7 +2033,10 @@ def _write(
     row's, the earlier-pick decision, unless one for that name already lands there, the row holds
     the words and school day of the teacher's note it was read from, the row is one saved under
     another title that the review asked about (``saved_under_another_title``), or the card's title
-    is the one this save gave the row."""
+    is the one this save gave the row. The same homework as a saved assignment writes nothing
+    and is refused here as changed."""
+    if dest[0] == "same":
+        raise _Changed
     by_name = state.by_name
     members = sorted((by_name[n] for n in names), key=lambda p: p.name)
     row = state.rows.get(dest[1]) if dest[0] != "new" else None

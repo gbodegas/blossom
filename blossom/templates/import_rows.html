@@ -58,6 +58,11 @@
   <input type="hidden" name="{{ box.name }}" value="{{ box.value }}">
   {% if box.none and box.none[1] %}<input type="hidden" name="{{ box.none[0] }}" value="none">{% endif %}
   {% if box.carried %}<input type="hidden" name="{{ box.carried[0] }}" value="{{ box.carried[1] }}">{% endif %}
+  {% for name, value in box.marks %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+{% endmacro %}
+{% macro carried_question(question) %}
+  {% for value, label, checked in question.options %}{% if checked %}<input type="hidden" name="{{ question.field }}" value="{{ value }}">{% endif %}{% endfor %}
+  {% for name, value in question.marks %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
 {% endmacro %}
 {% macro card_of(card) %}
   <p class="source">{% for where, href, shot in card.sources %}{% if not loop.first %}; {% endif %}{{ where }}{% if loop.last and card.read_as %}, {{ card.read_as }}{% endif %}{% if href %} · <a href="{{ href }}">{{ words.view }}<span class="visually-hidden"> {{ shot }} for {{ card.about }}</span></a>{% endif %}{% endfor %}</p>
@@ -68,9 +73,14 @@
     shows as text each value that differs from the one read and each value the press stored
     nothing for (a box put back to its read value included), with "Not saved yet." beside the
     latter, carries every box's value hidden, and offers Correct what was read, which opens its
-    boxes and writes nothing.
+    boxes and writes nothing. A card drawn with the same-homework answer chosen shows neither its
+    boxes nor its Type question: it carries their values hidden, with its open mark, so choosing
+    new work brings them back as they were.
   #}
-  {% if card.open %}
+  {% if card.left_as_saved %}
+  {% if card.open %}<input type="hidden" name="open:{{ card.name }}" value="open">{% endif %}
+  {% for box in card.boxes %}{{ carried_box(box) }}{% endfor %}
+  {% elif card.open %}
   <details class="steps" open>
     <summary id="{{ card.fold }}" tabindex="0">{{ words.fold }}<span class="visually-hidden"> for {{ card.about }}</span></summary>
     <input type="hidden" name="open:{{ card.name }}" value="open">
@@ -86,7 +96,7 @@
   </details>
   {% set piece = card.control %}
   <fieldset class="choice" id="{{ piece.anchor }}" tabindex="-1">
-    <legend>{{ words.where }}<span class="visually-hidden"> for {{ card.about }}</span></legend>
+    <legend>{{ piece.legend }}<span class="visually-hidden"> for {{ card.about }}</span></legend>
     {% for choice in piece.choices %}
       <label><input type="radio" name="answer:destination:{{ piece.name }}" value="{{ choice.value }}"{% if choice.checked %} checked{% endif %}{% if piece.required %} required{% endif %}> <span>{{ choice.label }}{% for fact in choice.facts %} <span class="source">{{ fact }}.</span>{% endfor %}</span></label>
     {% endfor %}{% for name, value in piece.marks %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
@@ -96,7 +106,7 @@
     {% if piece.lost %}<p class="problem">{{ piece.lost }}</p>{% endif %}
     <div class="actions"><button type="submit" class="secondary" form="{{ piece.find }}" aria-describedby="typing-lost">Find under another name&hellip;<span class="visually-hidden"> for {{ card.about }}</span></button></div>
   </fieldset>
-  {% if card.type %}{{ asked(card.type) }}{% endif %}
+  {% if card.type %}{% if card.left_as_saved %}{{ carried_question(card.type) }}{% else %}{{ asked(card.type) }}{% endif %}{% endif %}
 {% endmacro %}
 <form method="post" action="/parent/imports/{{ draft_id }}/review" class="review-form" id="review-form">
   {% for name, value in rows.hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
