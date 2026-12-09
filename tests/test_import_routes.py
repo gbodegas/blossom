@@ -1227,19 +1227,118 @@ def test_two_days_sent_to_one_assignment_say_so_beside_where_each_goes(
     changes = form.split('id="changes-1"')[1]
     assert form.index('id="changes-1"') > form.index(where[1])
     assert changes.index("Use this change") < changes.index(screenshot_page.SAID["stays_open"])
-    assert (
-        '<p class="effect">Sends the Tue 10/6 card to a new Sentence Composing (3)</p>' in changes
-    )
-    assert (
-        '<p class="effect">The Mon 10/5 card still goes to a new Sentence Composing (1)</p>'
-        in changes
-    )
+    # Each offer says only where its press sends the cards it names.
+    assert re.findall(r'<p class="effect">(.*?)</p>', changes) == [
+        "Sends the Mon 10/5 card to a new Sentence Composing (2).",
+        "Sends the Mon 10/5 card to a new Sentence Composing (3).",
+        "Sends the Tue 10/6 card to a new Sentence Composing (2).",
+        "Sends the Tue 10/6 card to a new Sentence Composing (3).",
+        "Sends the Mon 10/5 card to a new Sentence Composing (2).",
+        "Sends the Tue 10/6 card to a new Sentence Composing (3).",
+    ]
+    assert "still goes" not in form
     # With the days apart nothing of it is left on the page, and the group can be ticked.
     settled = html.unescape(review_form(apart))
     assert "can't go to the same assignment" not in settled
     assert "both go to" not in settled
     assert 'id="changes-1"' not in settled
     assert 'name="unit"' in settled
+
+
+def test_three_days_sent_to_one_assignment_are_listed_and_two_of_three_are_named_as_a_pair(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    card = homework_card(footer="Due (10/9/2026)")
+    answers = [
+        homework_answer(headings=[{"text": day, "y": 150, "uncertain": None}], cards=[card])
+        for day in ("Monday 10/5/2026", "Tuesday 10/6/2026", "Wednesday 10/7/2026")
+    ]
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(
+            browser, monkeypatch, (RED, answers[0]), (BLUE, answers[1]), (GREEN, answers[2])
+        )
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = sorted(fields_named(review_form(split), "answer:destination:"))
+        keep(browser, draft_id, *(("destination", d, '{"new":1}') for d in days))
+        three = browser.get(f"/parent/imports/{draft_id}").text
+        keep(browser, draft_id, ("destination", days[2], '{"new":2}'))
+        pair = browser.get(f"/parent/imports/{draft_id}").text
+
+    def said_beside(page: str) -> list[list[str]]:
+        form = html.unescape(review_form(page))
+        where = re.findall(r"<legend>Where it goes.*?</fieldset>", form, re.S)
+        return [re.findall(r'<p class="problem">(.*?)</p>', choices)[1:] for choices in where]
+
+    # All three days in one assignment: the days are listed, and what to do covers each.
+    assert (
+        said_beside(three)
+        == [
+            [
+                "Mon 10/5, Tue 10/6, and Wed 10/7 all go to a new Sentence Composing (1). One of "
+                "those days can stay there. Choose a separate assignment for each of the others "
+                "before saving."
+            ]
+        ]
+        * 3
+    )
+    assert "both go to" not in html.unescape(review_form(three))
+    # Wednesday sent elsewhere: Monday and Tuesday are still refused, named as the pair they
+    # are, and Wednesday's card says nothing of it.
+    assert 'name="unit"' not in review_form(pair)
+    assert said_beside(pair) == [
+        [
+            "The Mon 10/5 card and the Tue 10/6 card both go to a new Sentence Composing (1): "
+            "change where one of them goes before Save is available."
+        ],
+        [
+            "The Mon 10/5 card and the Tue 10/6 card both go to a new Sentence Composing (1): "
+            "change where one of them goes before Save is available."
+        ],
+        [],
+    ]
+    assert "all go to" not in html.unescape(review_form(pair))
+
+
+def test_an_offer_for_two_days_in_one_assignment_says_where_its_press_sends_the_card(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two days are chosen on the page and shown by Review changes, not kept, so the press
+    of an offer stores the named card's destination alone: its line says that and no more."""
+    monday, tuesday = split_answers()
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, (RED, monday), (BLUE, tuesday))
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = sorted(fields_named(review_form(split), "answer:destination:"))
+        chosen = {f"answer:destination:{d}": '{"new":1}' for d in days}
+        refused = followed(
+            browser, send(browser, draft_id, page_post(split, "review", choose=chosen))
+        )
+        unkept = stored_answers(browser, draft_id)
+        _, offer_fields = outside(refused, "offer-1-3")
+        pressed = followed(browser, press_outside(browser, refused, "offer-1-3"))
+        answers = stored_answers(browser, draft_id)
+
+    assert not [k for k, _ in unkept if k == "destination"]
+    form = html.unescape(review_form(refused))
+    assert "can't go to the same assignment" in form
+    offers = re.findall(r'<div class="choice">\s*<p class="effect">.*?</div>\s*</div>', form, re.S)
+    [offer] = [o for o in offers if 'form="offer-1-3"' in o]
+    assert re.findall(r'<p class="effect">(.*?)</p>', offer) == [
+        "Sends the Tue 10/6 card to a new Sentence Composing (2)."
+    ]
+    assert "still goes" not in form
+    # The press stores what the line says, for the card it names, and nothing for the other.
+    assert [(f, v) for f, v in offer_fields if f.startswith("answer:destination:")] == [
+        (f"answer:destination:{days[1]}", '{"new":2}')
+    ]
+    assert {s: v for (k, s), v in answers.items() if k == "destination"} == {days[1]: '{"new":2}'}
+    after = html.unescape(review_form(pressed))
+    assert "can't go to the same assignment" not in after
+    assert f'name="answer:destination:{days[1]}" value="{{"new":2}}" checked' in after
 
 
 def test_two_days_sent_to_one_assignment_name_no_day_as_left_out_of_a_save(
