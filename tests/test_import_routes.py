@@ -1208,7 +1208,19 @@ def test_two_days_sent_to_one_assignment_say_so_beside_where_each_goes(
     for choices in where:
         assert f'<p class="problem">{cause}</p>' in choices
         assert f'<p class="problem">{both}</p>' in choices
-        assert f'<a href="#changes-1">{screenshot_page.SAID["changes_below"]}</a>' in choices
+    # Each card's link to the offered changes says which card it is for, in words only a
+    # screen reader hears, and both lead to the one place the changes are drawn.
+    links = [re.findall(r'<a href="([^"]*)">(.*?)</a>', choices, re.S) for choices in where]
+    assert links == [
+        [
+            (
+                "#changes-1",
+                f'{screenshot_page.SAID["changes_below"]}<span class="visually-hidden"> for '
+                f"Sentence Composing (screenshot {shot}, card 1, assigned {day})</span>",
+            )
+        ]
+        for shot, day in ((1, "Mon 10/5"), (2, "Tue 10/6"))
+    ]
     # The offered changes sit under the two cards, above the group's questions and its end.
     assert form.count('id="changes-1"') == 1
     assert form.count(cause) == 2
