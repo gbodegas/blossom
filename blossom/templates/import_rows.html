@@ -112,7 +112,7 @@
 {% endmacro %}
 {% macro offers_of(unit) %}
   {% if unit.offers %}
-  <div{% if unit.changes %} id="{{ unit.changes }}" tabindex="-1"{% endif %}>
+  {% if unit.changes %}<div id="{{ unit.changes }}" tabindex="-1">{% endif %}
     {% for offer in unit.offers %}
       <div class="choice">
         {% for line in offer.effects %}<p class="effect">{{ line }}</p>{% endfor %}
@@ -121,7 +121,7 @@
         <div class="actions"><button type="submit" class="secondary" form="{{ offer.form }}" aria-describedby="typing-lost">{{ words.use_change }}<span class="visually-hidden"> for {{ offer.moves|join("; ") }}</span></button></div>
       </div>
     {% endfor %}
-  </div>
+  {% if unit.changes %}</div>{% endif %}
   {% endif %}
 {% endmacro %}
 <form method="post" action="/parent/imports/{{ draft_id }}/review" class="review-form" id="review-form">

@@ -117,9 +117,12 @@ SAID: Final = {
     "both_go": (
         "{cards} both go to {dest}: change where one of them goes before Save is available."
     ),
+    "all_go": (
+        "{days} all go to {dest} One of those days can stay there. Choose a separate assignment "
+        "for each of the others before saving."
+    ),
     "changes_below": "Use this change, under these cards, changes one for you.",
-    "sends": "Sends {card} to {dest}",
-    "still_goes": "{card} still goes to {dest}",
+    "sends": "Sends {card} to {dest}.",
     "leave": "Leave this group unsaved",
     "split": "These show different assigned days. Choose one:",
     "split_apart": "These are different assignments",
@@ -1421,8 +1424,8 @@ class OfferShown:
     lines: tuple[str, ...]
     form: str
     effects: tuple[str, ...] = ()
-    """For a group two days of one row keep open: where the offer sends each card it moves, and
-    where each other day of that row still goes."""
+    """For a group two days of one row keep open: where the offer sends each card it moves,
+    which is all its press stores."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2144,15 +2147,23 @@ def _conflict_lines(
     refusal: Refusal, state: ReviewState, places: Mapping[str, int], labels: Mapping[str, str]
 ) -> tuple[str, ...]:
     """What a card says beside where it goes while it and another day of its row go to one
-    assignment: the refusal, then the destination both go to and what to change."""
+    assignment: the refusal, then the destination they go to and what to change. Two days are
+    named as cards; three or more, the days of the refusal alone, are listed by day."""
     pieces = [state.by_name[n] for n in refusal.pieces]
     chosen = state.mapping.get(pieces[0].name)
     dest = _goes_to(state, pieces[0], None if chosen is None else value_json(chosen), labels)
-    cards = " and ".join(_day_card(places, piece) for piece in pieces)
-    return (
-        _refusal_text(refusal, state, places, labels),
-        SAID["both_go"].format(cards=cards[:1].upper() + cards[1:], dest=dest),
-    )
+    if len(pieces) > 2:
+        days = [
+            day_text(piece.assigned) if piece.assigned else piece_text(places, piece)
+            for piece in pieces
+        ]
+        # A saved assignment's name can end with its words' own full stop, inside the quotes.
+        ended = dest if dest.endswith(".\u201d") else f"{dest}."
+        said = SAID["all_go"].format(days=", ".join(days[:-1]) + f", and {days[-1]}", dest=ended)
+    else:
+        cards = " and ".join(_day_card(places, piece) for piece in pieces)
+        said = SAID["both_go"].format(cards=cards[:1].upper() + cards[1:], dest=dest)
+    return (_refusal_text(refusal, state, places, labels), said)
 
 
 def _day_card(places: Mapping[str, int], piece: Piece) -> str:
@@ -2207,19 +2218,17 @@ def _offer_shown(
     fields += [(answer_field("destination", n), v) for n, v in offer.changes]
     fields.append(("offer", page_check(page_key, fields)))
     form = OutsideForm(f"offer-{form_id}", "review", tuple(fields))
-    effects = []
-    if days:
-        after = dict(offer.changes)
-        for name in sorted(days, key=lambda n: (n not in after, n)):
-            piece = state.by_name[name]
-            card = _day_card(places, piece)
-            if name in after:
-                effects.append(SAID["sends"].format(card=card, dest=where(after[name], piece)))
-                continue
-            stays = state.mapping.get(name)
-            dest = where(None if stays is None else value_json(stays), piece)
-            effects.append(SAID["still_goes"].format(card=card[:1].upper() + card[1:], dest=dest))
-    return OfferShown(moves, tuple(lines), form.id, tuple(effects)), form
+    effects = (
+        tuple(
+            SAID["sends"].format(
+                card=_day_card(places, state.by_name[n]), dest=where(v, state.by_name[n])
+            )
+            for n, v in offer.changes
+        )
+        if days
+        else ()
+    )
+    return OfferShown(moves, tuple(lines), form.id, effects), form
 
 
 def signed_action(action: str, page_key: bytes, version: int) -> OutsideForm:
