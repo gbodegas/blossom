@@ -121,7 +121,7 @@ SAID: Final = {
         "{days} all go to {dest} One of those days can stay there. Choose a separate assignment "
         "for each of the others before saving."
     ),
-    "changes_below": "Use this change, under these cards, changes one for you.",
+    "changes_below": "Go to the changes Blossom offers for these days.",
     "sends": "Sends {card} to {dest}.",
     "leave": "Leave this group unsaved",
     "split": "These show different assigned days. Choose one:",
