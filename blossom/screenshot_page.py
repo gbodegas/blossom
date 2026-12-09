@@ -114,6 +114,12 @@ SAID: Final = {
     "choose_each": "Choose where each card goes.",
     "choose_again": "A choice here isn't offered any more; choose again.",
     "use_change": "Use this change",
+    "both_go": (
+        "{cards} both go to {dest}: change where one of them goes before Save is available."
+    ),
+    "changes_below": "Use this change, under these cards, changes one for you.",
+    "sends": "Sends {card} to {dest}",
+    "still_goes": "{card} still goes to {dest}",
     "leave": "Leave this group unsaved",
     "split": "These show different assigned days. Choose one:",
     "split_apart": "These are different assignments",
@@ -1259,6 +1265,12 @@ class PieceControl:
     """How its question is named while open (``OPEN_NAMES``): ``destination``, or, for a
     teacher's note that lists an earlier occurrence, ``same_homework`` with one saved assignment
     among its choices and ``which_homework`` with several."""
+    conflict: tuple[str, ...] = ()
+    """Why its group can't save while this card and another day of its row go to one
+    assignment: the refusal, then the destination both go to and what to change."""
+    changes: str = ""
+    """The id of its group's offered changes on the page, where ``conflict`` is said and the
+    group has any."""
 
     @property
     def legend(self) -> str:
@@ -1408,6 +1420,9 @@ class OfferShown:
     moves: tuple[str, ...]
     lines: tuple[str, ...]
     form: str
+    effects: tuple[str, ...] = ()
+    """For a group two days of one row keep open: where the offer sends each card it moves, and
+    where each other day of that row still goes."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1476,6 +1491,9 @@ class BlockShown:
     questions: tuple[Question, ...] = ()
     chosen: bool = True
     """Whether it is a destination, not a card still to place."""
+    conflict: bool = False
+    """Whether two days of one row go here, which keeps the group open: the group's offered
+    changes are drawn under the first such destination's cards."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1518,6 +1536,11 @@ class UnitShown:
     """Whether a card of it shows a correction its page doesn't sign as shown: no review showed
     those words, so the group is not ready and a Save carrying them is refused until Review
     changes shows them."""
+    refusals_left: tuple[str, ...] = ()
+    """The refusals no card says beside where it goes: every one but two days of one row going
+    to one assignment, drawn at the group's end where a destination is marked ``conflict``."""
+    changes: str = ""
+    """The id of its offered changes on the page."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1928,6 +1951,10 @@ def _effect_lines(
         for _, other in asked["assigned"].options:
             if other == entry.assigned or (row is not None and other == row.assigned):
                 continue
+            if _days_in_one(state, entry.pieces):
+                # Nothing of the group saves while two days of the row go here, so no day is
+                # said to be left out of a save.
+                continue
             lines.append(
                 f"{day_text(other)} isn't saved; it is removed from Blossom when this review "
                 "closes, right after saving, or by the next hourly cleanup if that step fails."
@@ -2088,6 +2115,53 @@ def _preview_text(state: ReviewState, entry: PreviewEntry, labels: Mapping[str, 
     return [*lines, *head.quiet, *head.lines]
 
 
+def _days_in_one(state: ReviewState, names: Iterable[str]) -> set[str]:
+    """The pieces among ``names`` that are days of one row going to one assignment, which
+    keeps their group open (a ``split_siblings`` refusal)."""
+    held = set(names)
+    return {
+        name
+        for unit in state.validation.units
+        for refusal in unit.refusals
+        if refusal.kind == "split_siblings"
+        for name in refusal.pieces
+        if name in held
+    }
+
+
+def _goes_to(state: ReviewState, piece: Piece, value: str | None, labels: Mapping[str, str]) -> str:
+    """Where a destination value sends a piece, as an offer's moves name it."""
+    if value is None:
+        return "no choice yet"
+    chosen = value_of(value)
+    kind = dest_kind(chosen)
+    if kind == "new":
+        return f"a new {piece.title} ({chosen['new']})"
+    return labels.get(str(chosen[kind]), str(chosen[kind]))
+
+
+def _conflict_lines(
+    refusal: Refusal, state: ReviewState, places: Mapping[str, int], labels: Mapping[str, str]
+) -> tuple[str, ...]:
+    """What a card says beside where it goes while it and another day of its row go to one
+    assignment: the refusal, then the destination both go to and what to change."""
+    pieces = [state.by_name[n] for n in refusal.pieces]
+    chosen = state.mapping.get(pieces[0].name)
+    dest = _goes_to(state, pieces[0], None if chosen is None else value_json(chosen), labels)
+    cards = " and ".join(_day_card(places, piece) for piece in pieces)
+    return (
+        _refusal_text(refusal, state, places, labels),
+        SAID["both_go"].format(cards=cards[:1].upper() + cards[1:], dest=dest),
+    )
+
+
+def _day_card(places: Mapping[str, int], piece: Piece) -> str:
+    """A day of a split row as a short line names it, by its assigned day."""
+    if piece.split and piece.assigned:
+        return f"the {day_text(piece.assigned)} card"
+    return piece_text(places, piece)
+
+
 def _refusal_text(
     refusal: Refusal, state: ReviewState, places: Mapping[str, int], labels: Mapping[str, str]
 ) -> str:
@@ -2110,15 +2184,10 @@ def _offer_shown(
     page_key: bytes,
     version: int,
     form_id: str,
+    days: Collection[str] = (),
 ) -> tuple[OfferShown, OutsideForm]:
     def where(value: str | None, piece: Piece) -> str:
-        if value is None:
-            return "no choice yet"
-        chosen = value_of(value)
-        kind = dest_kind(chosen)
-        if kind == "new":
-            return f"a new {piece.title} ({chosen['new']})"
-        return labels.get(str(chosen[kind]), str(chosen[kind]))
+        return _goes_to(state, piece, value, labels)
 
     before = dict(offer.moved_from)
     moves = tuple(
@@ -2138,7 +2207,19 @@ def _offer_shown(
     fields += [(answer_field("destination", n), v) for n, v in offer.changes]
     fields.append(("offer", page_check(page_key, fields)))
     form = OutsideForm(f"offer-{form_id}", "review", tuple(fields))
-    return OfferShown(moves, tuple(lines), form.id), form
+    effects = []
+    if days:
+        after = dict(offer.changes)
+        for name in sorted(days, key=lambda n: (n not in after, n)):
+            piece = state.by_name[name]
+            card = _day_card(places, piece)
+            if name in after:
+                effects.append(SAID["sends"].format(card=card, dest=where(after[name], piece)))
+                continue
+            stays = state.mapping.get(name)
+            dest = where(None if stays is None else value_json(stays), piece)
+            effects.append(SAID["still_goes"].format(card=card[:1].upper() + card[1:], dest=dest))
+    return OfferShown(moves, tuple(lines), form.id, tuple(effects)), form
 
 
 def signed_action(action: str, page_key: bytes, version: int) -> OutsideForm:
@@ -2409,6 +2490,10 @@ def rows_shown(
         label = SAID["wordless_box"].format(shot=places.get(place.sha256, 0), card=place.place + 1)
         wordless.setdefault(owner.key, []).append((wordless_field(place), label))
 
+    # Each day of a row that goes where another day of it goes, with what its card says beside
+    # where it goes and the id of its group's offered changes.
+    conflicts: dict[str, tuple[tuple[str, ...], str]] = {}
+
     def card_of(piece: Piece, head: CardHead | None) -> CardShown:
         about = piece_text(places, piece)
         own = first_of_row[piece.key] == piece.name
@@ -2506,6 +2591,8 @@ def rows_shown(
             SAID["lost_correction"] if piece.name in state.lost | retaken else None,
             choices_at[piece.name],
             question=_destination_question(state, piece),
+            conflict=conflicts.get(piece.name, ((), ""))[0],
+            changes=conflicts.get(piece.name, ((), ""))[1],
         )
         kind = None
         if own:
@@ -2561,6 +2648,12 @@ def rows_shown(
     unsigned: set[str] = set()
     for number, unit in enumerate(ordered, 1):
         last_open = set(unit.unit) >= {p.name for p in open_pieces}
+        days = _days_in_one(state, unit.unit)
+        changes = f"changes-{number}" if days and reworked.get(unit.unit) else ""
+        for refusal in unit.refusals:
+            if refusal.kind == "split_siblings":
+                said = _conflict_lines(refusal, state, places, labels)
+                conflicts.update(dict.fromkeys(refusal.pieces, (said, changes)))
         blocks: list[tuple[int, BlockShown]] = []
         placed: set[str] = set()
         still_any = False
@@ -2603,7 +2696,12 @@ def rows_shown(
             blocks.append(
                 (
                     min(order[m.name] for m in members),
-                    BlockShown(head, tuple(card_of(m, head) for m in members), questions),
+                    BlockShown(
+                        head,
+                        tuple(card_of(m, head) for m in members),
+                        questions,
+                        conflict=bool(days & set(entry.pieces)),
+                    ),
                 )
             )
         for name in unit.unit:
@@ -2618,7 +2716,7 @@ def rows_shown(
         shown_offers: list[OfferShown] = []
         for index, (offer, reshown) in enumerate(reworked.get(unit.unit, []), 1):
             shown, form = _offer_shown(
-                offer, reshown, state, places, labels, page_key, version, f"{number}-{index}"
+                offer, reshown, state, places, labels, page_key, version, f"{number}-{index}", days
             )
             shown_offers.append(shown)
             forms.append(form)
@@ -2702,6 +2800,12 @@ def rows_shown(
                     )
                 ),
                 unreviewed,
+                refusals_left=tuple(
+                    _refusal_text(r, state, places, labels)
+                    for r in unit.refusals
+                    if r.kind != "split_siblings"
+                ),
+                changes=changes,
             )
         )
     shown_units = _placed(names, splits, shown_units)
