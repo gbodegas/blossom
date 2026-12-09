@@ -1178,6 +1178,84 @@ def test_a_refused_group_names_its_cause_and_offers_whole_changes_that_store_not
     assert [form.count('name="answer:destination:') for form in offered][-1] == 2
 
 
+def test_two_days_sent_to_one_assignment_say_so_beside_where_each_goes(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monday, tuesday = split_answers()
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, (RED, monday), (BLUE, tuesday))
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = fields_named(review_form(split), "answer:destination:")
+        keep(browser, draft_id, *(("destination", d, '{"new":1}') for d in days))
+        refused = browser.get(f"/parent/imports/{draft_id}").text
+        keep(browser, draft_id, ("destination", sorted(days)[1], '{"new":2}'))
+        apart = browser.get(f"/parent/imports/{draft_id}").text
+
+    form = html.unescape(review_form(refused))
+    where = re.findall(r"<legend>Where it goes.*?</fieldset>", form, re.S)
+    cause = (
+        "Sentence Composing (screenshot 1, card 1, assigned Mon 10/5) and Sentence Composing "
+        "(screenshot 2, card 1, assigned Tue 10/6) are different days of one row, so they "
+        "can't go to the same assignment."
+    )
+    both = (
+        "The Mon 10/5 card and the Tue 10/6 card both go to a new Sentence Composing (1): "
+        "change where one of them goes before Save is available."
+    )
+    assert len(where) == 2
+    for choices in where:
+        assert f'<p class="problem">{cause}</p>' in choices
+        assert f'<p class="problem">{both}</p>' in choices
+        assert f'<a href="#changes-1">{screenshot_page.SAID["changes_below"]}</a>' in choices
+    # The offered changes sit under the two cards, above the group's questions and its end.
+    assert form.count('id="changes-1"') == 1
+    assert form.count(cause) == 2
+    changes = form.split('id="changes-1"')[1]
+    assert form.index('id="changes-1"') > form.index(where[1])
+    assert changes.index("Use this change") < changes.index(screenshot_page.SAID["stays_open"])
+    assert (
+        '<p class="effect">Sends the Tue 10/6 card to a new Sentence Composing (3)</p>' in changes
+    )
+    assert (
+        '<p class="effect">The Mon 10/5 card still goes to a new Sentence Composing (1)</p>'
+        in changes
+    )
+    # With the days apart nothing of it is left on the page, and the group can be ticked.
+    settled = html.unescape(review_form(apart))
+    assert "can't go to the same assignment" not in settled
+    assert "both go to" not in settled
+    assert 'id="changes-1"' not in settled
+    assert 'name="unit"' in settled
+
+
+def test_two_days_sent_to_one_assignment_name_no_day_as_left_out_of_a_save(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monday, tuesday = split_answers()
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, (RED, monday), (BLUE, tuesday))
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = fields_named(review_form(split), "answer:destination:")
+        keep(browser, draft_id, *(("destination", d, '{"new":1}') for d in days))
+        refused = browser.get(f"/parent/imports/{draft_id}").text
+        [asked] = fields_named(review_form(refused), "answer:assigned:")
+        subject = asked.removeprefix("answer:assigned:")
+        keep(browser, draft_id, ("assigned", subject, "2026-10-05"))
+        answered = browser.get(f"/parent/imports/{draft_id}").text
+        answers = stored_answers(browser, draft_id)
+
+    assert ("assigned", subject) in answers
+    form = html.unescape(review_form(answered))
+    assert "can't go to the same assignment" in form
+    assert "Assigned Monday, October 5." in form
+    assert "isn't saved" not in form
+    assert "is removed from Blossom" not in form
+
+
 # ------------------------------------------------------------------ the review's presses
 
 
