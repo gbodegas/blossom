@@ -1245,6 +1245,73 @@ def test_two_days_sent_to_one_assignment_say_so_beside_where_each_goes(
     assert 'name="unit"' in settled
 
 
+def links_to_changes(page: str) -> list[tuple[str, str]]:
+    """Each card's link to its group's offered changes, in the page's order: where it leads and
+    the card its hidden words name. The link's words are the same on every card, and the place
+    it leads to is drawn once and holds every offer of the page."""
+    form = html.unescape(review_form(page))
+    where = re.findall(r"<legend>Where it goes.*?</fieldset>", form, re.S)
+    found = [link for choices in where for link in re.findall(r"<a href=.*?</a>", choices, re.S)]
+    said = "Go to the changes Blossom offers for these days."
+    assert screenshot_page.SAID["changes_below"] == said
+    links = []
+    for link in found:
+        named = re.fullmatch(
+            rf'<a href="(#changes-\d+)">{re.escape(said)}'
+            r'<span class="visually-hidden"> for (.*?)</span></a>',
+            link,
+            re.S,
+        )
+        assert named is not None, link
+        links.append((named.group(1), named.group(2)))
+    for target in {href for href, _ in links}:
+        [drawn] = re.findall(rf'<div id="{target[1:]}" tabindex="-1">.*?</article>', form, re.S)
+        assert drawn.count("Use this change") == form.count("Use this change") > 0
+    return links
+
+
+def test_four_days_sent_pairwise_to_two_assignments_each_link_to_the_offered_changes(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    card = homework_card(footer="Due (10/9/2026)")
+    answers = [
+        homework_answer(headings=[{"text": day, "y": 150, "uncertain": None}], cards=[card])
+        for day in (
+            "Monday 10/5/2026",
+            "Tuesday 10/6/2026",
+            "Wednesday 10/7/2026",
+            "Thursday 10/8/2026",
+        )
+    ]
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(
+            browser, monkeypatch, *zip((RED, BLUE, GREEN, EIGHT[0]), answers, strict=True)
+        )
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = sorted(fields_named(review_form(split), "answer:destination:"))
+        keep(
+            browser,
+            draft_id,
+            *(("destination", d, '{"new":1}') for d in days[:2]),
+            *(("destination", d, '{"new":2}') for d in days[2:]),
+        )
+        pairs = browser.get(f"/parent/imports/{draft_id}").text
+
+    form = html.unescape(review_form(pairs))
+    assert "The Mon 10/5 card and the Tue 10/6 card both go to a new Sentence Composing (1)" in form
+    assert "The Wed 10/7 card and the Thu 10/8 card both go to a new Sentence Composing (2)" in form
+    # Every one of the four cards leads to the one place the page draws its offers, wherever
+    # that is among the cards and however many cards an offer moves.
+    assert links_to_changes(pairs) == [
+        ("#changes-1", f"Sentence Composing (screenshot {shot}, card 1, assigned {day})")
+        for shot, day in ((1, "Mon 10/5"), (2, "Tue 10/6"), (3, "Wed 10/7"), (4, "Thu 10/8"))
+    ]
+    assert "under these cards" not in form
+    assert "changes one for you" not in form
+
+
 def test_three_days_sent_to_one_assignment_are_listed_and_two_of_three_are_named_as_a_pair(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1284,6 +1351,10 @@ def test_three_days_sent_to_one_assignment_are_listed_and_two_of_three_are_named
         * 3
     )
     assert "both go to" not in html.unescape(review_form(three))
+    assert links_to_changes(three) == [
+        ("#changes-1", f"Sentence Composing (screenshot {shot}, card 1, assigned {day})")
+        for shot, day in ((1, "Mon 10/5"), (2, "Tue 10/6"), (3, "Wed 10/7"))
+    ]
     # Wednesday sent elsewhere: Monday and Tuesday are still refused, named as the pair they
     # are, and Wednesday's card says nothing of it.
     assert 'name="unit"' not in review_form(pair)
