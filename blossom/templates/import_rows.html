@@ -105,7 +105,7 @@
     {% if piece.stale %}<p class="problem">{{ words.choose_again }}</p>{% endif %}
     {% if piece.lost %}<p class="problem">{{ piece.lost }}</p>{% endif %}
     {% for line in piece.conflict %}<p class="problem">{{ line }}</p>{% endfor %}
-    {% if piece.conflict and piece.changes %}<p class="note"><a href="#{{ piece.changes }}">{{ words.changes_below }}</a></p>{% endif %}
+    {% if piece.conflict and piece.changes %}<p class="note"><a href="#{{ piece.changes }}">{{ words.changes_below }}<span class="visually-hidden"> for {{ card.about }}</span></a></p>{% endif %}
     <div class="actions"><button type="submit" class="secondary" form="{{ piece.find }}" aria-describedby="typing-lost">Find under another name&hellip;<span class="visually-hidden"> for {{ card.about }}</span></button></div>
   </fieldset>
   {% if card.type %}{% if card.left_as_saved %}{{ carried_question(card.type) }}{% else %}{{ asked(card.type) }}{% endif %}{% endif %}
