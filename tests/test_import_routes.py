@@ -1764,6 +1764,94 @@ def test_days_shown_on_one_saved_assignment_found_on_one_and_listed_on_the_other
     assert KEPT_EARLIER not in form
 
 
+@pytest.mark.parametrize("press", ["keep", "later"])
+def test_two_days_shown_on_a_saved_assignment_are_named_without_another_row_s_day_shown_there(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    words = "Write five sentences about the weekend."
+
+    def day(heading: str, *cards: dict[str, Any]) -> dict[str, Any]:
+        return homework_answer(
+            headings=[{"text": heading, "y": 150, "uncertain": None}], cards=list(cards)
+        )
+
+    saved_card = homework_card(
+        title="Grammar Practice", instruction=words, footer="Due (10/9/2026)"
+    )
+    composing = homework_card(instruction=words, footer="Due (10/9/2026)")
+    vocabulary = homework_card(title="Vocabulary", footer="Due (10/9/2026)")
+    log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
+    with here(open_settings(tmp_path)) as browser:
+        earlier, page = read_review(
+            browser, monkeypatch, (GREEN, day("Monday 9/28/2026", saved_card))
+        )
+        page = import_review_cases.her_name_answered(browser, earlier, page)
+        assert (
+            send(browser, earlier, page_post(page, "save", tick=units_on(page))).status_code == 200
+        )
+        [grammar] = [
+            row.assignment_id
+            for row in state_of(browser).project_state.all_assignments()
+            if row.title == "Grammar Practice"
+        ]
+        draft_id, page = read_review(
+            browser,
+            monkeypatch,
+            (RED, day("Monday 10/5/2026", composing)),
+            (BLUE, day("Tuesday 10/6/2026", composing)),
+            (EIGHT[0], day("Wednesday 10/7/2026", vocabulary)),
+            (EIGHT[1], day("Thursday 10/8/2026", vocabulary, log)),
+        )
+        for row in fields_named(review_form(page), "answer:split:"):
+            keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = sorted(
+            d for d in fields_named(review_form(split), "answer:destination:") if "|" in d
+        )
+        [mon] = [d for d in days if d.endswith("2026-10-05")]
+        [tue] = [d for d in days if d.endswith("2026-10-06")]
+        [wed] = [d for d in days if d.endswith("2026-10-07")]
+        [thu] = [d for d in days if d.endswith("2026-10-08")]
+        # Sentence Composing's days list the saved assignment, having its words; Vocabulary's
+        # Wednesday reaches it as Find under another name stores it. Kept: Monday and
+        # Wednesday there, Tuesday and Thursday each on a new assignment.
+        found = json.dumps({"found": grammar}, separators=(",", ":"))
+        listed = json.dumps({"existing": grammar}, separators=(",", ":"))
+        keep(
+            browser,
+            draft_id,
+            ("destination", mon, listed),
+            ("destination", tue, '{"new":2}'),
+            ("destination", wed, found),
+            ("destination", thu, '{"new":1}'),
+        )
+        kept = browser.get(f"/parent/imports/{draft_id}").text
+        assert "both go to" not in html.unescape(review_form(kept))
+        returned = refused_for_another_card(
+            browser, draft_id, kept, press, {f"answer:destination:{tue}": listed}
+        )
+
+    # Monday, Tuesday and Wednesday all show the saved assignment.
+    shown = [(html.unescape(n), html.unescape(v)) for n, v in checked_values(review_form(returned))]
+    assert (f"answer:destination:{mon}", listed) in shown
+    assert (f"answer:destination:{tue}", listed) in shown
+    assert (f"answer:destination:{wed}", found) in shown
+    # Monday and Tuesday are days of one row, and are named as the two that go there.
+    # Wednesday is a day of another row: it is in no sentence and its card says nothing.
+    both = (
+        "The Mon 10/5 card and the Tue 10/6 card both go to Grammar Practice, due Fri 10/9, "
+        f"assigned Mon 9/28, \u201c{words}\u201d: change where one of them goes before this group "
+        "can be saved."
+    )
+    said = said_where_it_goes(returned)
+    form = html.unescape(review_form(returned))
+    assert "Wed 10/7 all go to" not in form
+    assert "all go to" not in form
+    assert [both in lines for lines in said[:3]] == [True, True, False]
+    assert not [line for line in said[2] if "go to" in line or "different days" in line]
+    assert form.count(both) == 2
+
+
 def test_two_days_corrected_to_one_date_are_told_apart_by_where_each_was_read(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
