@@ -1446,6 +1446,8 @@ class CardHead:
     """What saving does with the dates and instructions it was asked about, and where else
     the card's words are saved."""
     still_open: str | None = None
+    left_out: tuple[str, ...] = ()
+    """Those of ``lines`` that say a date isn't saved and is removed from Blossom."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1918,9 +1920,11 @@ def _effect_lines(
     labels: Mapping[str, str],
     until: str,
     last_open: bool,
+    left_out: list[str] | None = None,
 ) -> list[str]:
     """What saving does with the dates a destination asked about, which instructions apply,
-    and where else the cards' words are saved."""
+    and where else the cards' words are saved. Each line that says a date isn't saved and is
+    removed from Blossom is also added to ``left_out``, where one is given."""
     row = state.rows.get(entry.stands_for) if entry.stands_for else None
     members = [state.by_name[n] for n in entry.pieces]
     lines = []
@@ -1971,6 +1975,8 @@ def _effect_lines(
                 else f"{day_text(other)} isn't saved with the homework; it stays in this review "
                 f"until {until}, and is removed from Blossom by the next hourly cleanup after that."
             )
+            if left_out is not None:
+                left_out.append(lines[-1])
     if entry.instruction_choice is not None:
         lines.append(
             "Instructions that apply: "
@@ -2020,14 +2026,16 @@ def _card_head(
     if not entry.nothing_new and not entry.adds:
         quiet.insert(0, SAID["no_new_words"])
     quiet += note_lines(members)
+    left_out: list[str] = []
     return CardHead(
         course,
         title,
         due,
         words,
         tuple(quiet),
-        tuple(_effect_lines(state, entry, labels, until, last_open)),
+        tuple(_effect_lines(state, entry, labels, until, last_open, left_out)),
         still_open,
+        tuple(left_out),
     )
 
 
@@ -3297,7 +3305,8 @@ def _as_shown(
     choices the page shows. After a refused press the page shows a choice the record doesn't
     hold ("Not saved yet."), and the refusals and offers are the record's. In a group where a
     day of a split row shows such a choice, each day says which days the choices shown send to
-    one assignment, or nothing where they send none; no day links to the offered changes,
+    one assignment, or nothing where they send none, and where they send some, no destination
+    of the group says a date isn't saved and is removed; no day links to the offered changes,
     which are the record's and are drawn at the group's end with its refusals. A group that
     shows such a choice on any card and has offers says above them that they are the
     record's. Every other group is returned as it is."""
@@ -3342,9 +3351,20 @@ def _as_shown(
             )
             return dataclasses.replace(card, control=control)
 
+        def head_as_shown(head: CardHead, held: bool = bool(said)) -> CardHead:
+            # Nothing of the group saves while the choices shown send two days of a row to
+            # one assignment, so no destination of it says a date is left out of a save.
+            if not held or not head.left_out:
+                return head
+            kept = tuple(line for line in head.lines if line not in head.left_out)
+            return dataclasses.replace(head, lines=kept, left_out=())
+
         blocks = tuple(
             dataclasses.replace(
-                block, cards=tuple(card_as_shown(card) for card in block.cards), conflict=False
+                block,
+                head=head_as_shown(block.head),
+                cards=tuple(card_as_shown(card) for card in block.cards),
+                conflict=False,
             )
             for block in unit.blocks
         )
