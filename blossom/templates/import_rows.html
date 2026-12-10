@@ -194,6 +194,7 @@
             {% if block.conflict and not drawn.changes %}{% set drawn.changes = true %}{{ offers_of(unit) }}{% endif %}
             {% for question in block.questions %}{{ asked(question) }}{% endfor %}
           {% endfor %}
+          {% if unit.kept_earlier %}<p class="note">{{ words.kept_earlier }}</p>{% endif %}
           {% for refusal in (unit.refusals_left if drawn.changes else unit.refusals) %}<p class="problem">{{ refusal }}</p>{% endfor %}
           {% if not drawn.changes %}{{ offers_of(unit) }}{% endif %}
           {% for wait in unit.waits %}<p class="note">{{ wait }}</p>{% endfor %}
