@@ -113,6 +113,8 @@
 {% macro offers_of(unit) %}
   {% if unit.offers %}
   {% if unit.changes %}<div id="{{ unit.changes }}" tabindex="-1">{% endif %}
+    {#- Where a card links to the offers, the line that they are the record's is the first thing at the link's end, before the first offer; with no link it stays above the group's refusals. #}
+    {% if unit.changes and unit.kept_earlier %}<p class="note">{{ words.kept_earlier }}</p>{% endif %}
     {% for offer in unit.offers %}
       <div class="choice">
         {% for line in offer.effects %}<p class="effect">{{ line }}</p>{% endfor %}
@@ -194,7 +196,7 @@
             {% if block.conflict and not drawn.changes %}{% set drawn.changes = true %}{{ offers_of(unit) }}{% endif %}
             {% for question in block.questions %}{{ asked(question) }}{% endfor %}
           {% endfor %}
-          {% if unit.kept_earlier %}<p class="note">{{ words.kept_earlier }}</p>{% endif %}
+          {% if unit.kept_earlier and not unit.changes %}<p class="note">{{ words.kept_earlier }}</p>{% endif %}
           {% for refusal in (unit.refusals_left if drawn.changes else unit.refusals) %}<p class="problem">{{ refusal }}</p>{% endfor %}
           {% if not drawn.changes %}{{ offers_of(unit) }}{% endif %}
           {% for wait in unit.waits %}<p class="note">{{ wait }}</p>{% endfor %}
