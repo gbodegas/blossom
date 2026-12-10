@@ -1935,17 +1935,14 @@ def test_a_day_sent_elsewhere_in_a_group_two_days_keep_open_names_no_date_as_lef
     assert "Wed 10/7 isn't saved" in html.unescape(review_form(free))
 
 
-@pytest.mark.parametrize("press", ["keep", "later"])
-def test_days_moved_together_by_a_press_the_busy_store_refused_name_no_date_as_left_out(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
-) -> None:
-    """Monday and Tuesday are kept apart, Wednesday on the saved assignment and the Reading
-    Log card, a group of its own, on the saved Reading Log, each keeping the saved Thursday.
-    A press moves Tuesday onto Monday's assignment and the busy store refuses its write
-    (503): nothing is stored. The page shows both days on one assignment, so nothing of their
-    group saves as shown and no destination of it says a date is left out of a save, while
-    the Reading Log's group still says so. A fresh load shows the kept choices and
-    Wednesday's line again."""
+def busy_refused_with_tuesday_moved(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str, tuesday: str
+) -> tuple[str, str, str]:
+    """Monday and Tuesday are kept apart, on a new (1) and a new (2), Wednesday on the saved
+    assignment and the Reading Log card, a group of its own, on the saved Reading Log, each
+    keeping the saved Thursday. A press sends Tuesday to ``tuesday`` and the busy store
+    refuses its write (503), so nothing is stored: the kept page, the page the press
+    returns, and a fresh load after it."""
     card = homework_card(footer="Due (10/9/2026)")
     log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
     thursday = homework_answer(
@@ -1993,27 +1990,68 @@ def test_days_moved_together_by_a_press_the_busy_store_refused_name_no_date_as_l
         answer = send(
             browser,
             draft_id,
-            page_post(kept, press, choose={f"answer:destination:{days[1]}": '{"new":1}'}),
+            page_post(kept, press, choose={f"answer:destination:{days[1]}": tuesday}),
         )
         put_back()
         after = stored_answers(browser, draft_id)
         again = browser.get(f"/parent/imports/{draft_id}").text
-
-    left_out = re.compile(r"(\w{3} \d+/\d+) isn't saved[^<]*removed from Blossom")
-    assert left_out.findall(html.unescape(review_form(kept))) == ["Wed 10/7", "Mon 10/5"]
     assert answer.status_code == 503
     assert says(answer.text, imports.PRESS_SAID[f"{press}_failed"])
     assert after == before
-    said = said_where_it_goes(answer.text)
+    return kept, answer.text, again
+
+
+LEFT_OUT: Final = re.compile(r"(\w{3} \d+/\d+) isn't saved[^<]*removed from Blossom")
+"""The day each line names that says a date isn't saved and is removed from Blossom."""
+
+
+@pytest.mark.parametrize("press", ["keep", "later"])
+def test_days_moved_together_by_a_press_the_busy_store_refused_name_no_date_as_left_out(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """A press moves Tuesday onto Monday's assignment and the busy store refuses its write
+    (``busy_refused_with_tuesday_moved``). The page shows both days on one assignment, so
+    nothing of their group saves as shown and no destination of it says a date is left out
+    of a save, while the Reading Log's group still says so. A fresh load shows the kept
+    choices and Wednesday's line again."""
+    kept, returned, again = busy_refused_with_tuesday_moved(
+        tmp_path, monkeypatch, press, '{"new":1}'
+    )
+
+    assert LEFT_OUT.findall(html.unescape(review_form(kept))) == ["Wed 10/7", "Mon 10/5"]
+    said = said_where_it_goes(returned)
     assert BOTH_GO in said[0]
     assert BOTH_GO in said[1]
     # Wednesday's destination keeps what it says of the date chosen, and only the Reading
     # Log's group, which the shown choices leave as it was, names a date as left out.
-    form = html.unescape(review_form(answer.text))
+    form = html.unescape(review_form(returned))
     assert form.count("Assigned Thu 10/1 stays, as you chose.") == 2
-    assert left_out.findall(form) == ["Mon 10/5"]
-    assert left_out.findall(html.unescape(review_form(again))) == ["Wed 10/7", "Mon 10/5"]
+    assert LEFT_OUT.findall(form) == ["Mon 10/5"]
+    assert LEFT_OUT.findall(html.unescape(review_form(again))) == ["Wed 10/7", "Mon 10/5"]
     assert not any(BOTH_GO in lines for lines in said_where_it_goes(again))
+
+
+@pytest.mark.parametrize("press", ["keep", "later"])
+def test_a_day_moved_apart_by_a_press_the_busy_store_refused_leaves_wednesday_s_date_left_out(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """A press moves Tuesday to a new assignment no other day goes to and the busy store
+    refuses its write (``busy_refused_with_tuesday_moved``). Tuesday shows a choice the
+    record doesn't hold, and the choices shown send no two days to one assignment, so the
+    group can still save: Wednesday's destination still says its date is left out of the
+    save, on the card it is drawn with."""
+    _, returned, _ = busy_refused_with_tuesday_moved(tmp_path, monkeypatch, press, '{"new":3}')
+
+    form = html.unescape(review_form(returned))
+    said = said_where_it_goes(returned)
+    assert not any("both go to" in line for lines in said for line in lines)
+    assert "Not saved yet." in said[1]
+    assert LEFT_OUT.findall(form) == ["Wed 10/7", "Mon 10/5"]
+    # The line is on the destination Wednesday's card is drawn in, not only on the page.
+    wednesday = form.index("From screenshot 3, card 1")
+    [line] = re.findall(r"Wed 10/7 isn't saved[^<]*removed from Blossom", form)
+    stays = form.rindex("Assigned Thu 10/1 stays, as you chose.", 0, wednesday)
+    assert stays < form.index(line) < wednesday
 
 
 # ------------------------------------------------------------------ the review's presses
