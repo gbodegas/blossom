@@ -2054,6 +2054,83 @@ def test_a_day_moved_apart_by_a_press_the_busy_store_refused_leaves_wednesday_s_
     assert stays < form.index(line) < wednesday
 
 
+@pytest.mark.parametrize("press", ["keep", "later"])
+@pytest.mark.parametrize("refusal", ["busy", "ordinary"])
+def test_a_day_s_link_after_a_refused_press_reaches_the_line_about_kept_choices_before_an_offer(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str, refusal: str
+) -> None:
+    """Monday and Tuesday are kept on one new assignment and a third screenshot's card of the
+    same row, read under no day, on another. A press moves only that card onto the days'
+    assignment and is refused, by the busy store (503) or for the Reading Log card's emptied
+    Class box (422): nothing is stored. The record still refuses the two days and makes its
+    five offers, and each day still links to them. What the link reaches begins with the one
+    line saying the offers are the kept choices', before the first offer, and holds every
+    "Use this change" button."""
+    card = homework_card(footer="Due (10/9/2026)")
+    log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
+
+    def read_under(*headings: str) -> dict[str, Any]:
+        return homework_answer(
+            headings=[{"text": text, "y": 150, "uncertain": None} for text in headings],
+            cards=[card, log] if headings == ("Monday 10/5/2026",) else [card],
+        )
+
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(
+            browser,
+            monkeypatch,
+            (RED, read_under("Monday 10/5/2026")),
+            (BLUE, read_under("Tuesday 10/6/2026")),
+            (GREEN, read_under()),
+        )
+        page = import_review_cases.her_name_answered(browser, draft_id, page)
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        monday, tuesday, undated = sorted(
+            name for name in fields_named(review_form(split), "answer:destination:") if "|" in name
+        )
+        assert undated.endswith("|due")
+        keep(
+            browser,
+            draft_id,
+            ("destination", monday, '{"new":1}'),
+            ("destination", tuesday, '{"new":1}'),
+            ("destination", undated, '{"new":3}'),
+        )
+        kept = browser.get(f"/parent/imports/{draft_id}").text
+        before = stored_answers(browser, draft_id)
+        choose = {f"answer:destination:{undated}": '{"new":1}'}
+        if refusal == "busy":
+            drafts = state_of(browser).import_drafts
+            put_back = restored(drafts, FAILED_WRITES[press], busy_store(StoreBusy))
+            answer = send(browser, draft_id, page_post(kept, press, choose=choose))
+            put_back()
+            assert answer.status_code == 503
+            assert says(answer.text, imports.PRESS_SAID[f"{press}_failed"])
+            returned = answer.text
+        else:
+            returned = refused_for_another_card(browser, draft_id, kept, press, choose)
+        after = stored_answers(browser, draft_id)
+
+    assert after == before
+    assert KEPT_EARLIER not in html.unescape(review_form(kept))
+    form = review_form(returned)
+    said = said_where_it_goes(returned)
+    assert BOTH_GO in said[0]
+    assert BOTH_GO in said[1]
+    assert "Not saved yet." in said[2]
+    links = links_to_changes(returned)
+    assert [href for href, _ in links] == ["#changes-1", "#changes-1"]
+    assert "Mon 10/5" in links[0][1]
+    assert "Tue 10/6" in links[1][1]
+    reached = inside(form, "changes-1")
+    assert reached.lstrip().startswith(f'<p class="note">{KEPT_EARLIER}</p>')
+    assert reached.index(KEPT_EARLIER) < reached.index("Use this change")
+    assert html.unescape(form).count(KEPT_EARLIER) == 1
+    assert reached.count("Use this change") == form.count("Use this change") == 5
+
+
 # ------------------------------------------------------------------ the review's presses
 
 
