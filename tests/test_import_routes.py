@@ -1684,6 +1684,86 @@ def test_a_third_day_moved_in_by_a_refused_press_is_listed_with_the_two_kept_the
     assert form.index(KEPT_EARLIER) < form.index("Use this change")
 
 
+@pytest.mark.parametrize("press", ["keep", "later"])
+@pytest.mark.parametrize("tuesday_first", [False, True])
+def test_days_shown_on_one_saved_assignment_found_on_one_and_listed_on_the_other_both_say_so(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str, tuesday_first: bool
+) -> None:
+    words = "Write five sentences about the weekend."
+
+    def day(heading: str, *cards: dict[str, Any]) -> dict[str, Any]:
+        return homework_answer(
+            headings=[{"text": heading, "y": 150, "uncertain": None}], cards=list(cards)
+        )
+
+    saved_card = homework_card(
+        title="Grammar Practice", instruction=words, footer="Due (10/9/2026)"
+    )
+    monday = homework_card(footer="Due (10/9/2026)")
+    tuesday = homework_card(footer="Due (10/9/2026)", instruction=words)
+    log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
+    shots = [
+        (RED, day("Monday 10/5/2026", monday, log)),
+        (BLUE, day("Tuesday 10/6/2026", tuesday)),
+    ]
+    with here(open_settings(tmp_path)) as browser:
+        earlier, page = read_review(
+            browser, monkeypatch, (GREEN, day("Monday 9/28/2026", saved_card))
+        )
+        page = import_review_cases.her_name_answered(browser, earlier, page)
+        assert (
+            send(browser, earlier, page_post(page, "save", tick=units_on(page))).status_code == 200
+        )
+        [grammar] = [
+            row.assignment_id
+            for row in state_of(browser).project_state.all_assignments()
+            if row.title == "Grammar Practice"
+        ]
+        draft_id, page = read_review(
+            browser, monkeypatch, *(shots[::-1] if tuesday_first else shots)
+        )
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        found_days = fields_named(review_form(split), "answer:destination:")
+        mon, tue = sorted(d for d in found_days if "|" in d)
+        # Monday's card reaches the saved assignment as Find under another name stores it;
+        # Tuesday's card lists it, having its words, and is kept on a new assignment.
+        found = json.dumps({"found": grammar}, separators=(",", ":"))
+        listed = json.dumps({"existing": grammar}, separators=(",", ":"))
+        keep(browser, draft_id, ("destination", mon, found), ("destination", tue, '{"new":2}'))
+        apart = browser.get(f"/parent/imports/{draft_id}").text
+        assert "both go to" not in html.unescape(review_form(apart))
+        returned = refused_for_another_card(
+            browser, draft_id, apart, press, {f"answer:destination:{tue}": listed}
+        )
+
+    # Both radios the page offered are checked, and they name one saved assignment.
+    shown = [(html.unescape(n), html.unescape(v)) for n, v in checked_values(review_form(returned))]
+    assert (f"answer:destination:{mon}", found) in shown
+    assert (f"answer:destination:{tue}", listed) in shown
+    first, second = ("Tue 10/6", "Mon 10/5") if tuesday_first else ("Mon 10/5", "Tue 10/6")
+    different = (
+        f"Sentence Composing (screenshot 1, card 1, assigned {first}) and Sentence Composing "
+        f"(screenshot 2, card 1, assigned {second}) are different days of one row, so they "
+        "can't go to the same assignment."
+    )
+    both = (
+        f"The {first} card and the {second} card both go to Grammar Practice, due Fri 10/9, "
+        f"assigned Mon 9/28, \u201c{words}\u201d: change where one of them goes before this group "
+        "can be saved."
+    )
+    said = said_where_it_goes(returned)
+    unsaved = [screenshot_page.SAID["not_saved_yet"]]
+    assert said[0] == ([*unsaved, different, both] if tuesday_first else [different, both])
+    assert said[1] == ([different, both] if tuesday_first else [*unsaved, different, both])
+    # The record holds the days apart: no offer, no link, nothing of the record's to explain.
+    form = html.unescape(review_form(returned))
+    assert "Go to the changes" not in form
+    assert "Use this change" not in form
+    assert KEPT_EARLIER not in form
+
+
 def test_two_days_corrected_to_one_date_are_told_apart_by_where_each_was_read(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
