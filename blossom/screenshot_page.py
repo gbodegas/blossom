@@ -3315,18 +3315,23 @@ def _as_shown(
         if not any(card.control.unsaved for card in days):
             remade.append(dataclasses.replace(unit, kept_earlier=kept_earlier))
             continue
-        together: dict[tuple[str, str], list[str]] = {}
+        # One assignment is one destination however its choice names it (listed, or found
+        # under another name), as a save takes it (``dest_key``); the same homework as a
+        # saved assignment writes nothing and is never two days in one.
+        together: dict[tuple[str, tuple[str, ...]], list[tuple[str, str]]] = {}
         for card in days:
             checked = [choice.value for choice in card.control.choices if choice.checked]
-            if len(checked) == 1:
-                together.setdefault((state.by_name[card.name].key, checked[0]), []).append(
-                    card.name
-                )
+            if len(checked) != 1:
+                continue
+            piece = state.by_name[card.name]
+            dest = dest_key(piece, value_of(checked[0]))
+            if dest[0] != "same":
+                together.setdefault((piece.key, dest), []).append((card.name, checked[0]))
         said = {
-            name: _days_in_one_said(names, value, state, places, labels)
-            for (_, value), names in together.items()
-            if len(names) > 1
-            for name in names
+            name: _days_in_one_said([n for n, _ in there], there[0][1], state, places, labels)
+            for there in together.values()
+            if len(there) > 1
+            for name, _ in there
         }
 
         def card_as_shown(card: CardShown, said: Mapping[str, tuple[str, ...]] = said) -> CardShown:
