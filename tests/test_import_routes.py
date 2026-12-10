@@ -1935,6 +1935,87 @@ def test_a_day_sent_elsewhere_in_a_group_two_days_keep_open_names_no_date_as_lef
     assert "Wed 10/7 isn't saved" in html.unescape(review_form(free))
 
 
+@pytest.mark.parametrize("press", ["keep", "later"])
+def test_days_moved_together_by_a_press_the_busy_store_refused_name_no_date_as_left_out(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """Monday and Tuesday are kept apart, Wednesday on the saved assignment and the Reading
+    Log card, a group of its own, on the saved Reading Log, each keeping the saved Thursday.
+    A press moves Tuesday onto Monday's assignment and the busy store refuses its write
+    (503): nothing is stored. The page shows both days on one assignment, so nothing of their
+    group saves as shown and no destination of it says a date is left out of a save, while
+    the Reading Log's group still says so. A fresh load shows the kept choices and
+    Wednesday's line again."""
+    card = homework_card(footer="Due (10/9/2026)")
+    log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
+    thursday = homework_answer(
+        headings=[{"text": "Thursday 10/1/2026", "y": 150, "uncertain": None}], cards=[card, log]
+    )
+    with here(open_settings(tmp_path)) as browser:
+        earlier, page = read_review(browser, monkeypatch, (GREEN, thursday))
+        page = import_review_cases.her_name_answered(browser, earlier, page)
+        saved = send(browser, earlier, page_post(page, "save", tick=units_on(page)))
+        assert saved.status_code == 200
+        draft_id, split, days = days_and_a_ready_group(browser, monkeypatch, "Wednesday 10/7/2026")
+        offered: dict[str, dict[str, str]] = {}
+        for name, value, label in re.findall(
+            r'name="answer:destination:([^"]+)" value="([^"]*)"[^>]*> <span>([^<]*)',
+            review_form(split),
+        ):
+            offered.setdefault(html.unescape(name), {})[html.unescape(label)] = html.unescape(value)
+        [reading_log] = [name for name in offered if name not in days]
+        [composing] = [
+            value
+            for label, value in offered[days[2]].items()
+            if "existing" in value and "Sentence Composing" in label
+        ]
+        [logged] = [
+            value
+            for label, value in offered[reading_log].items()
+            if "existing" in value and "Reading Log" in label
+        ]
+        keep(
+            browser,
+            draft_id,
+            ("destination", days[0], '{"new":1}'),
+            ("destination", days[1], '{"new":2}'),
+            ("destination", days[2], composing),
+            ("destination", reading_log, logged),
+        )
+        asked = browser.get(f"/parent/imports/{draft_id}").text
+        for subject in fields_named(review_form(asked), "answer:assigned:"):
+            if '"id"' in subject:
+                keep(browser, draft_id, ("assigned", subject, "2026-10-01"))
+        kept = browser.get(f"/parent/imports/{draft_id}").text
+        before = stored_answers(browser, draft_id)
+        drafts = state_of(browser).import_drafts
+        put_back = restored(drafts, FAILED_WRITES[press], busy_store(StoreBusy))
+        answer = send(
+            browser,
+            draft_id,
+            page_post(kept, press, choose={f"answer:destination:{days[1]}": '{"new":1}'}),
+        )
+        put_back()
+        after = stored_answers(browser, draft_id)
+        again = browser.get(f"/parent/imports/{draft_id}").text
+
+    left_out = re.compile(r"(\w{3} \d+/\d+) isn't saved[^<]*removed from Blossom")
+    assert left_out.findall(html.unescape(review_form(kept))) == ["Wed 10/7", "Mon 10/5"]
+    assert answer.status_code == 503
+    assert says(answer.text, imports.PRESS_SAID[f"{press}_failed"])
+    assert after == before
+    said = said_where_it_goes(answer.text)
+    assert BOTH_GO in said[0]
+    assert BOTH_GO in said[1]
+    # Wednesday's destination keeps what it says of the date chosen, and only the Reading
+    # Log's group, which the shown choices leave as it was, names a date as left out.
+    form = html.unescape(review_form(answer.text))
+    assert form.count("Assigned Thu 10/1 stays, as you chose.") == 2
+    assert left_out.findall(form) == ["Mon 10/5"]
+    assert left_out.findall(html.unescape(review_form(again))) == ["Wed 10/7", "Mon 10/5"]
+    assert not any(BOTH_GO in lines for lines in said_where_it_goes(again))
+
+
 # ------------------------------------------------------------------ the review's presses
 
 
