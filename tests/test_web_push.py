@@ -201,6 +201,23 @@ def test_a_secret_that_is_not_sixteen_octets_is_refused(length: int) -> None:
     assert "ZZZ" not in str(refusal.value)
 
 
+def test_a_subscriptions_key_and_secret_are_read_from_their_text_or_refused() -> None:
+    key, secret = RFC8291_UA_PUBLIC, padless(b"s" * 16)
+    assert web_push.device_keys(key, secret) == (unpadded(RFC8291_UA_PUBLIC), b"s" * 16)
+    for bad_key, bad_secret, said in (
+        (key + "=", secret, "base64url"),
+        (key, secret + "=", "base64url"),
+        (key, "not text!", "base64url"),
+        (padless(OFF_THE_CURVE), secret, "device's key"),
+        (padless(unpadded(key)[:64]), secret, "device's key"),
+        (key, padless(b"s" * 15), "device's secret"),
+    ):
+        with pytest.raises(ValueError, match=said) as refusal:
+            web_push.device_keys(bad_key, bad_secret)
+        assert bad_key not in str(refusal.value)
+        assert bad_secret not in str(refusal.value)
+
+
 def test_a_salt_or_a_sender_key_of_the_wrong_kind_is_refused() -> None:
     ua_public = unpadded(RFC8291_UA_PUBLIC)
     with pytest.raises(ValueError, match="salt"):
