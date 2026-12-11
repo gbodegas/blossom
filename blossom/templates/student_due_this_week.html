@@ -55,7 +55,7 @@
   {% if problem %}
     {% set said = problem|replace(plan_label_mark, plan_label) %}
     <p class="problem week-problem"{% if not problem_target %} role="alert"{% if pressed and not problem_opening %} tabindex="-1" autofocus{% endif %}{% endif %}>{% if problem_opening %}{% set opening, rest = problem_opening %}<span class="opening" tabindex="-1" autofocus>{{ opening|replace(plan_label_mark, plan_label) }}</span>{% if rest %} {{ rest|replace(plan_label_mark, plan_label) }}{% endif %}{% else %}{{ said }}{% endif %}{% if problem_target %} <a href="#{{ title_anchor(problem_target) }}">Go to the assignment.</a>{% endif %}{% if plan_failure %}{% if plan_failure.run %} <a href="{{ plan_failure.run.href }}">{{ plan_failure.run.label }}</a>{% endif %}{% for work, href in plan_failure.checks %} <a href="{{ href }}">Check the dates for {{ work }}.</a>{% endfor %} <a href="{{ see_homework_href }}">See homework.</a>{% endif %}</p>
-  {% endif %}
+  {% endif %}{% if check_in is defined and check_in %}{% with part = "top" %}{% include "student_check_in.html" %}{% endwith %}{% endif %}
 
   {% if view.week.current %}
   <section class="panel today" id="today" tabindex="-1">
@@ -353,7 +353,7 @@
       </p>
       {% endif %}
     {% endif %}
-  </section>
+  {% if check_in is defined and check_in %}{% with part = "reminders" %}{% include "student_check_in.html" %}{% endwith %}{% endif %}</section>
   {% else %}
     {#
       Today's planning window is named once near the top of every week shown:

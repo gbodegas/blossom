@@ -251,6 +251,24 @@ def _octets(text: str) -> bytes | None:
     return data if _unpadded(data) == text else None
 
 
+def device_keys(p256dh: str, auth: str) -> tuple[bytes, bytes]:
+    """A device's key and secret, from the base64url text a browser's subscription gives.
+
+    Raises ``ValueError``, in words that hold neither value, unless each is
+    base64url text without padding, the key a 65-octet uncompressed P-256
+    point on the curve, and the secret 16 octets.
+    """
+    point, secret = _octets(p256dh), _octets(auth)
+    if point is None or secret is None:
+        msg = "The device's key or secret is not base64url text without padding."
+        raise ValueError(msg)
+    _device_key(point)
+    if len(secret) != SECRET_OCTETS:
+        msg = "The device's secret is not 16 octets."
+        raise ValueError(msg)
+    return point, secret
+
+
 def vapid_keypair() -> ec.EllipticCurvePrivateKey:
     """A fresh P-256 signing key: the identity this server shows a push service."""
     return ec.generate_private_key(ec.SECP256R1())

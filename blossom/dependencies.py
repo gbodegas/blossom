@@ -41,7 +41,7 @@ from blossom.routes.forms import quiet_the_parser
 from blossom.sample_notes import plant_notes
 from blossom.screenshot_review import carry, piece_names
 from blossom.screenshots import homework_rows
-from blossom.settings import Settings, enforce_local_only_tracing
+from blossom.settings import CHECK_IN_APPLE, Settings, enforce_local_only_tracing
 from blossom.sources import FixtureSource, read_whole
 from blossom.stores.check_in import CheckInStore
 from blossom.stores.checkpoints import open_checkpointer
@@ -56,8 +56,26 @@ from blossom.stores.support_rules import SupportRulesStore
 from blossom.stores.traces import TraceStore
 from blossom.stores.workload_signals import WorkloadSignalsStore
 from blossom.uploads import quiet_the_image_library
+from blossom.web_push import (
+    ApplePushTransport,
+    PushTransport,
+    StandInTransport,
+    key_text,
+    vapid_keypair,
+)
 
 logger = logging.getLogger(__name__)
+
+PUSH_CLIENT_LOGGER: Final = "httpx"
+"""The logger the HTTP client writes each request's whole address to, at INFO."""
+
+
+def quiet_the_push_client() -> None:
+    """Hold the HTTP client's logger above INFO, where it writes the address of every request
+    it makes. A push endpoint is the device's own secret address, so on a check-in trial copy
+    those lines stay out of the log."""
+    logging.getLogger(PUSH_CLIENT_LOGGER).setLevel(logging.WARNING)
+
 
 SWEEP_INTERVAL_SECONDS: Final = 60 * 60
 """How often a running process sweeps what has aged out. Retention is stated in
@@ -137,6 +155,12 @@ class ApplicationState:
     """What the homework check-in trial keeps, in tables of its own in the file at
     ``BLOSSOM_DATABASE_PATH``. Opened only while ``BLOSSOM_CHECK_IN_TRIAL`` is on; ``None``
     otherwise, and then no table of it is made."""
+    push_transport: PushTransport | None = None
+    """What a check-in reminder is handed to: a stand-in that sends nothing, or Apple's push
+    service when ``BLOSSOM_CHECK_IN_PUSH`` says so. Made only while the trial is on."""
+    push_key: str | None = None
+    """The key reminders are signed with, as the check-in store keeps it. Read only while the
+    trial is on, and never shown or logged."""
 
     def close(self) -> None:
         """Release resources held for the lifetime of the application.
@@ -211,6 +235,8 @@ def build_application_state(
         | CheckInStore
     ] = [project_state]
     check_in: CheckInStore | None = None
+    push_key: str | None = None
+    push_transport: PushTransport | None = None
     # A later step can refuse its path or fail to open its file. Whatever was
     # opened before it is closed on the way out, so a startup that fails and is
     # retried leaves no connection behind.
@@ -263,6 +289,14 @@ def build_application_state(
             check_in = CheckInStore.open(settings.database_path, real)
             opened.append(check_in)
             check_in.sweep(clock.today())
+            # The signing key is made at the first start and kept in the store; the one
+            # transport that can reach a push service is made only when the trial names it.
+            push_key = check_in.signing_key(lambda: key_text(vapid_keypair()))
+            push_transport = (
+                ApplePushTransport()
+                if settings.check_in_push == CHECK_IN_APPLE
+                else StandInTransport()
+            )
     except Exception:
         for store in reversed(opened[1:]):
             store.close()
@@ -286,6 +320,8 @@ def build_application_state(
         real_clock=real,
         monotonic=monotonic,
         check_in=check_in,
+        push_transport=push_transport,
+        push_key=push_key,
     )
 
 
@@ -346,6 +382,10 @@ def create_lifespan(
         # The SDK's debug lines hold a whole request, a screenshot or a plan's prompt included,
         # whatever ANTHROPIC_LOG set at its import; they stay out too.
         quiet_the_model_client()
+        if settings.check_in_trial:
+            # On a check-in trial copy the HTTP client's own request lines, which name the
+            # whole address of a push endpoint, stay out too.
+            quiet_the_push_client()
         # One process serves a household. The claim covers both files that
         # make up its state, is taken before either is opened, so a second
         # process is refused with a sentence rather than left to share state

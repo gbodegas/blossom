@@ -95,6 +95,7 @@ from blossom.agent.steps import NOTHING_TO_SCHEDULE as NOTHING_TO_SCHEDULE_OUTCO
 from blossom.anthropic_client import model_configured
 from blossom.assignment_status import AssignmentStatus, statuses_for
 from blossom.captures import derived_assignment_id, what_remains
+from blossom.check_in import STILL_OPEN
 from blossom.clock import local_now
 from blossom.dependencies import ApplicationState, get_application_state
 from blossom.evening import (
@@ -2822,8 +2823,11 @@ def student_page(
     plan_answer: PlanAnswer | None = None,
     signal_answer: SignalAnswer | None = None,
     turn_in: TurnIn | None = None,
+    check_in: "CheckInDrawn | None" = None,
 ) -> HTMLResponse:
     """Render her page. ``problem`` is what an action could not do, said once at the top.
+    ``check_in``, handed in only on a check-in trial copy, works out what the page shows of
+    today's check-in from the page's one reading of the record.
 
        ``refreshed`` says when the page was last asked for; ``card`` is what one
        card shows beyond its record. Both change how the page is presented and
@@ -3164,6 +3168,7 @@ def student_page(
             "update_note_max_length": UPDATE_NOTE_MAX_LENGTH,
             "card": card,
             "marks": state.settings.page_marks,
+            "check_in": None if check_in is None else check_in(everything, today),
             "earlier_note": earlier_note,
             "earlier_listed": {item.assignment_id for item in view.earlier},
             "earlier_by_id": {item.assignment_id: item for item in view.earlier},
@@ -3370,6 +3375,7 @@ def due_this_week(
             run_asked=run,
             signal_removed=removed,
             turn_in=turn_in,
+            check_in=check_in_drawn(request, state),
         )
     except (sqlite3.Error, StoreBusy, WriterBusy) as error:
         again = asked_address(WEEK_PAGE, carrying(request.scope["query_string"], kept))
@@ -3619,6 +3625,7 @@ def week_page(
     run_asked: str | None = None,
     signal_removed: bool = False,
     turn_in: TurnIn | None = None,
+    check_in: "CheckInDrawn | None" = None,
 ) -> HTMLResponse:
     """Her week as an address asks for it, with the cards a visit keeps in place, what a
     choice in Earlier homework to check did, what today's panel says about a planning run,
@@ -3641,6 +3648,7 @@ def week_page(
             run_asked=run_asked,
             signal_removed=signal_removed,
             turn_in=turn_in,
+            check_in=check_in,
         )
     try:
         chosen = date.fromisoformat(week.strip())
@@ -4365,11 +4373,43 @@ class Origin:
     back: ReturnTo
     valid: bool
     """Whether the form said where it came from in words these pages make."""
+    check_in: bool = False
+    """Whether the form was a row of today's check-in, which only a check-in trial copy
+    draws, and only for her."""
+
+
+CHECK_IN_PAGE: Final = "check_in_page"
+"""Where the application keeps, on a check-in trial copy alone, what draws today's check-in
+on her week: called with the request, the state, the page's reading of the record and the
+day. Absent anywhere else, and then her week shows no check-in and reads nothing for one."""
+CHECK_IN_VIEW: Final = "check_in"
+"""What a row of today's check-in says its update form came from."""
+CHECK_IN_ANCHOR: Final = "check-in"
+"""The id of today's check-in, unfolded, where a save from one of its rows lands."""
+CheckInDrawn = Callable[[Everything, date], Mapping[str, object]]
+"""What works out the check-in's part of her week from the page's reading and the day."""
+
+
+def check_in_drawn(request: Request, state: ApplicationState) -> CheckInDrawn | None:
+    """What draws today's check-in on her week for this request, or ``None``: on a check-in
+    trial copy, for anyone but a parent."""
+    draws = getattr(request.app.state, CHECK_IN_PAGE, None)
+    if draws is None or viewer_of(request) == "parent":
+        return None
+    return partial(draws, request, state)
+
+
+def still_open(everything: Everything, today: date) -> Mapping[str, object]:
+    """The check-in's part of a page that says an update from one of its rows was not saved:
+    the one line that says the check-in is still open."""
+    return {"still_open": STILL_OPEN}
 
 
 def origin_of(request: Request, fields: Mapping[str, str]) -> Origin:
     """Read where a report form came from. A form that says nothing is a card on her week, as
-    it always was. One from an assignment's details says so and carries its way back.
+    it always was. One from an assignment's details says so and carries its way back. One
+    from a row of today's check-in says so too, and is read as that only on a check-in trial
+    copy and never for a parent; anywhere else its words are words these pages do not make.
 
     A card's week is blank, for her current week, or a day her week page can
     show. Anything else, words that are no day or a day past either edge of
@@ -4383,6 +4423,14 @@ def origin_of(request: Request, fields: Mapping[str, str]) -> Origin:
     stray = any(fields.get(name, "").strip() for name in ("return_to", "plan_id"))
     given = fields.get("week", "").strip()
     week = week_named(given)
+    if shown == CHECK_IN_VIEW and check_in_drawn(request, get_application_state(request)):
+        return Origin(
+            detail=False,
+            week=None,
+            back=safe_default(viewer),
+            valid=not stray and not given,
+            check_in=True,
+        )
     return Origin(
         detail=False,
         week=week,
@@ -4423,6 +4471,7 @@ def result_page(
         pressed=True,
         in_place=in_place,
         status_code=status_code,
+        check_in=still_open if origin.check_in else None,
     )
 
 
@@ -4438,6 +4487,15 @@ def after(origin: Origin, said: str, assignment_id: str, undo_event: str | None 
             said=said,
             undo_event=undo_event,
             **origin.back.fields(),
+        )
+    if origin.check_in:
+        # From a row of today's check-in: her week with the check-in unfolded, landing on it.
+        return address(
+            PAGE,
+            fragment=CHECK_IN_ANCHOR,
+            check_in="open",
+            **{said: assignment_id},
+            undo_event=undo_event,
         )
     return back_to_the_card(origin.week, said, assignment_id, undo_event)
 

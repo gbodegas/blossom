@@ -1,0 +1,93 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Copyright (C) 2026 Gerardo Bodegas Martinez -#}
+{#
+  The daily homework check-in on her week, drawn only on a check-in trial copy
+  and only for her. Her week includes this file twice, each time behind a guard
+  that writes nothing when the page was handed no check-in: once under the
+  page's problem line, for the check-in itself, and once at the end of Today,
+  for the reminders controls. The status answer draws the third part alone,
+  the check-in as it stands, which the page's script puts in place of the one
+  the page came with.
+
+  Every sentence here is handed in, so each is written once, in Python. The
+  rows' forms are her update's own, sent to the route every card's update goes
+  through, and say they came from the check-in. The review form carries the
+  day the page was drawn for and the rows it showed.
+#}
+{%- if part == "block" -%}
+  {%- if block.unfolded -%}
+    <section class="panel" id="{{ block.anchor }}" tabindex="-1">
+      <h2>Today's check-in</h2>
+      {% for line in block.said %}
+        <p class="note" role="status">{{ line }}</p>
+      {% endfor %}
+      {% if block.rows %}
+        {% if block.since %}<p class="note">{{ block.line }}</p>{% endif %}
+        <p>{{ block.update_first }}</p>
+        <ul>
+          {% for row in block.rows %}
+            <li>
+              <p><strong>{{ row.words }}</strong></p>
+              <p>{{ row.due }}</p>
+              <p>{{ row.update }}</p>
+              {% if not row.unreadable %}
+                <div class="actions">
+                  <form method="post" action="{{ row.report_action }}" class="quick">
+                    <input type="hidden" name="note" value="{{ row.note }}">
+                    <input type="hidden" name="expected_report_id" value="{{ row.head_id }}">
+                    <input type="hidden" name="week" value="">
+                    <input type="hidden" name="report_view" value="{{ block.view }}">
+                    <button type="submit" name="status" value="done" class="primary" aria-label="Done: {{ row.title }}, {{ row.course }}">Done</button>
+                    {% if not row.reported %}
+                      <button type="submit" name="status" value="not_yet" class="secondary" aria-label="Not yet: {{ row.title }}, {{ row.course }}">Not yet</button>
+                    {% endif %}
+                  </form>
+                  {% if row.reported %}
+                    <a href="{{ row.change_href }}" aria-label="Change: your update on {{ row.title }}, {{ row.course }}">Change</a>
+                  {% endif %}
+                </div>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+        <p class="note">{{ block.keeps }}</p>
+        <form method="post" action="{{ block.review_action }}" class="action">
+          <input type="hidden" name="day" value="{{ block.day }}">
+          <input type="hidden" name="shown" value="{{ block.shown }}">
+          <button type="submit" class="primary">I reviewed the rest</button>
+        </form>
+      {% else %}
+        <p class="note">{{ block.done or block.line }}</p>
+      {% endif %}
+    </section>
+  {%- else -%}
+    <p class="note" id="check-in-line">{{ block.line }}{% if block.rows %} <a href="{{ block.open_href }}">Open</a>{% endif %}</p>
+  {%- endif -%}
+{%- elif part == "top" -%}
+  {% if check_in.still_open %}<p class="problem" id="check-in-still-open">{{ check_in.still_open }}</p>{% endif %}
+  {% if check_in.reminders is defined and view.week.current %}
+    <div id="todays-check-in" data-status="{{ check_in.status }}">{% if check_in.block %}{% with part = "block", block = check_in.block %}{% include "student_check_in.html" %}{% endwith %}{% endif %}</div>
+    <script defer src="{{ check_in.script }}"></script>
+  {% endif %}
+{%- elif part == "reminders" and check_in.reminders is defined -%}
+  {% with r = check_in.reminders %}
+  <div id="{{ r.anchor }}" tabindex="-1" data-public-key="{{ r.public_key }}" data-remind="{{ r.remind }}" data-test="{{ r.test }}" data-stop="{{ r.stop }}" data-stopped="{{ r.stopped }}" data-week="{{ r.week }}" data-on="{{ r.on }}" data-other="{{ r.other }}" data-denied="{{ r.denied }}" data-home-screen="{{ r.home_screen }}" data-failed="{{ r.failed }}">
+    <h3>Reminders</h3>
+    {% if r.enrolled %}
+      <p class="note" id="reminders-said" role="status">{{ r.on }}</p>
+      <div class="actions">
+        <button type="button" class="secondary" id="remind-me" hidden>Remind me on this device instead</button>
+        <button type="button" class="secondary" id="send-test">Send me a test</button>
+        <form method="post" action="{{ r.stop }}" class="action" id="stop-reminders">
+          <button type="submit" class="secondary">Stop reminders</button>
+        </form>
+      </div>
+    {% else %}
+      <div class="actions">
+        <button type="button" class="secondary" id="remind-me">Remind me to check in</button>
+      </div>
+      <p class="note" id="reminders-said" role="status">{{ r.said }}</p>
+    {% endif %}
+  </div>
+  {% endwith %}
+{%- endif -%}
