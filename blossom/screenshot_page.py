@@ -114,6 +114,18 @@ SAID: Final = {
     "choose_each": "Choose where each card goes.",
     "choose_again": "A choice here isn't offered any more; choose again.",
     "use_change": "Use this change",
+    "both_go": (
+        "{cards} both go to {dest}: change where one of them goes before this group can be saved."
+    ),
+    "all_go": (
+        "{days} all go to {dest} One of those days can stay there. Choose a separate assignment "
+        "for each of the others before this group can be saved."
+    ),
+    "kept_earlier": (
+        "These suggestions are based on the choices Blossom kept earlier for this group."
+    ),
+    "changes_below": "Go to the changes Blossom offers for these days.",
+    "sends": "Sends {card} to {dest}.",
     "leave": "Leave this group unsaved",
     "split": "These show different assigned days. Choose one:",
     "split_apart": "These are different assignments",
@@ -1259,6 +1271,12 @@ class PieceControl:
     """How its question is named while open (``OPEN_NAMES``): ``destination``, or, for a
     teacher's note that lists an earlier occurrence, ``same_homework`` with one saved assignment
     among its choices and ``which_homework`` with several."""
+    conflict: tuple[str, ...] = ()
+    """Why its group can't save while this card and another day of its row go to one
+    assignment: the refusal, then the destination both go to and what to change."""
+    changes: str = ""
+    """The id of its group's offered changes on the page, where ``conflict`` is said and the
+    group has any."""
 
     @property
     def legend(self) -> str:
@@ -1408,6 +1426,9 @@ class OfferShown:
     moves: tuple[str, ...]
     lines: tuple[str, ...]
     form: str
+    effects: tuple[str, ...] = ()
+    """For a group two days of one row keep open: where the offer sends each card it moves,
+    which is all its press stores."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1425,6 +1446,8 @@ class CardHead:
     """What saving does with the dates and instructions it was asked about, and where else
     the card's words are saved."""
     still_open: str | None = None
+    left_out: tuple[str, ...] = ()
+    """Those of ``lines`` that say a date isn't saved and is removed from Blossom."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1476,6 +1499,9 @@ class BlockShown:
     questions: tuple[Question, ...] = ()
     chosen: bool = True
     """Whether it is a destination, not a card still to place."""
+    conflict: bool = False
+    """Whether two days of one row go here, which keeps the group open: the group's offered
+    changes are drawn under the first such destination's cards."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1518,6 +1544,14 @@ class UnitShown:
     """Whether a card of it shows a correction its page doesn't sign as shown: no review showed
     those words, so the group is not ready and a Save carrying them is refused until Review
     changes shows them."""
+    refusals_left: tuple[str, ...] = ()
+    """The refusals no card says beside where it goes: every one but two days of one row going
+    to one assignment, drawn at the group's end where a destination is marked ``conflict``."""
+    kept_earlier: bool = False
+    """Whether its refusals and offers, at its end, are the record's while a card of it shows a
+    destination a refused press sent and the record doesn't hold: the page says so above them."""
+    changes: str = ""
+    """The id of its offered changes on the page."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1886,9 +1920,11 @@ def _effect_lines(
     labels: Mapping[str, str],
     until: str,
     last_open: bool,
+    left_out: list[str] | None = None,
 ) -> list[str]:
     """What saving does with the dates a destination asked about, which instructions apply,
-    and where else the cards' words are saved."""
+    and where else the cards' words are saved. Each line that says a date isn't saved and is
+    removed from Blossom is also added to ``left_out``, where one is given."""
     row = state.rows.get(entry.stands_for) if entry.stands_for else None
     members = [state.by_name[n] for n in entry.pieces]
     lines = []
@@ -1928,6 +1964,10 @@ def _effect_lines(
         for _, other in asked["assigned"].options:
             if other == entry.assigned or (row is not None and other == row.assigned):
                 continue
+            if _held_by_days_in_one(state, entry.pieces):
+                # Nothing of the group saves while two days of a row in it go to one
+                # assignment, so no day is said to be left out of a save.
+                continue
             lines.append(
                 f"{day_text(other)} isn't saved; it is removed from Blossom when this review "
                 "closes, right after saving, or by the next hourly cleanup if that step fails."
@@ -1935,6 +1975,8 @@ def _effect_lines(
                 else f"{day_text(other)} isn't saved with the homework; it stays in this review "
                 f"until {until}, and is removed from Blossom by the next hourly cleanup after that."
             )
+            if left_out is not None:
+                left_out.append(lines[-1])
     if entry.instruction_choice is not None:
         lines.append(
             "Instructions that apply: "
@@ -1984,14 +2026,16 @@ def _card_head(
     if not entry.nothing_new and not entry.adds:
         quiet.insert(0, SAID["no_new_words"])
     quiet += note_lines(members)
+    left_out: list[str] = []
     return CardHead(
         course,
         title,
         due,
         words,
         tuple(quiet),
-        tuple(_effect_lines(state, entry, labels, until, last_open)),
+        tuple(_effect_lines(state, entry, labels, until, last_open, left_out)),
         still_open,
+        tuple(left_out),
     )
 
 
@@ -2088,6 +2132,107 @@ def _preview_text(state: ReviewState, entry: PreviewEntry, labels: Mapping[str, 
     return [*lines, *head.quiet, *head.lines]
 
 
+def _days_in_one(state: ReviewState, names: Iterable[str]) -> set[str]:
+    """The pieces among ``names`` that are days of one row going to one assignment, which
+    keeps their group open (a ``split_siblings`` refusal)."""
+    held = set(names)
+    return {
+        name
+        for unit in state.validation.units
+        for refusal in unit.refusals
+        if refusal.kind == "split_siblings"
+        for name in refusal.pieces
+        if name in held
+    }
+
+
+def _held_by_days_in_one(state: ReviewState, names: Iterable[str]) -> bool:
+    """Whether the group these pieces are in stays open because two days of one row in it go
+    to one assignment, whichever of its destinations these go to."""
+    held = set(names)
+    return any(
+        refusal.kind == "split_siblings"
+        for unit in state.validation.units
+        if held & set(unit.unit)
+        for refusal in unit.refusals
+    )
+
+
+def _goes_to(state: ReviewState, piece: Piece, value: str | None, labels: Mapping[str, str]) -> str:
+    """Where a destination value sends a piece, as an offer's moves name it."""
+    if value is None:
+        return "no choice yet"
+    chosen = value_of(value)
+    kind = dest_kind(chosen)
+    if kind == "new":
+        return f"a new {piece.title} ({chosen['new']})"
+    return labels.get(str(chosen[kind]), str(chosen[kind]))
+
+
+def _conflict_lines(
+    refusal: Refusal, state: ReviewState, places: Mapping[str, int], labels: Mapping[str, str]
+) -> tuple[str, ...]:
+    chosen = state.mapping.get(refusal.pieces[0])
+    return _days_in_one_said(
+        refusal.pieces, None if chosen is None else value_json(chosen), state, places, labels
+    )
+
+
+def _days_in_one_said(
+    names: Sequence[str],
+    value: str | None,
+    state: ReviewState,
+    places: Mapping[str, int],
+    labels: Mapping[str, str],
+) -> tuple[str, ...]:
+    """What a card says beside where it goes while it and another day of its row go to one
+    assignment: the refusal, then the destination they go to and what to change. Two days are
+    named as cards; three or more, the days of the refusal alone, are listed by day."""
+    pieces = [state.by_name[n] for n in names]
+    dest = _goes_to(state, pieces[0], value, labels)
+    if len(pieces) > 2:
+        days = [
+            (
+                day_text(piece.assigned) + _told_apart(state, places, piece)
+                if piece.assigned
+                else piece_text(places, piece)
+            )
+            for piece in pieces
+        ]
+        # A saved assignment's name can end with its words' own full stop, inside the quotes.
+        ended = dest if dest.endswith(".\u201d") else f"{dest}."
+        said = SAID["all_go"].format(days=", ".join(days[:-1]) + f", and {days[-1]}", dest=ended)
+    else:
+        cards = " and ".join(_day_card(state, places, piece) for piece in pieces)
+        said = SAID["both_go"].format(cards=cards[:1].upper() + cards[1:], dest=dest)
+    named = " and ".join(piece_text(places, piece) for piece in pieces)
+    return (
+        f"{named} are different days of one row, so they can't go to the same assignment.",
+        said,
+    )
+
+
+def _told_apart(state: ReviewState, places: Mapping[str, int], piece: Piece) -> str:
+    """Where a day of a split row was read, in brackets, when another day of its row on the
+    page has the same assigned day (one corrected to the other's): the day alone names two."""
+    same = [
+        other
+        for other in state.by_name.values()
+        if other.key == piece.key and other.split and other.assigned == piece.assigned
+    ]
+    if len(same) < 2:
+        return ""
+    return " (" + ("; ".join(card_text(places, c) for c in piece.cards) or "a card") + ")"
+
+
+def _day_card(state: ReviewState, places: Mapping[str, int], piece: Piece) -> str:
+    """A day of a split row as a short line names it, by its assigned day, and by where it was
+    read too when another day of its row has the same day."""
+    if piece.split and piece.assigned:
+        return f"the {day_text(piece.assigned)} card{_told_apart(state, places, piece)}"
+    return piece_text(places, piece)
+
+
 def _refusal_text(
     refusal: Refusal, state: ReviewState, places: Mapping[str, int], labels: Mapping[str, str]
 ) -> str:
@@ -2110,15 +2255,10 @@ def _offer_shown(
     page_key: bytes,
     version: int,
     form_id: str,
+    days: Collection[str] = (),
 ) -> tuple[OfferShown, OutsideForm]:
     def where(value: str | None, piece: Piece) -> str:
-        if value is None:
-            return "no choice yet"
-        chosen = value_of(value)
-        kind = dest_kind(chosen)
-        if kind == "new":
-            return f"a new {piece.title} ({chosen['new']})"
-        return labels.get(str(chosen[kind]), str(chosen[kind]))
+        return _goes_to(state, piece, value, labels)
 
     before = dict(offer.moved_from)
     moves = tuple(
@@ -2138,7 +2278,18 @@ def _offer_shown(
     fields += [(answer_field("destination", n), v) for n, v in offer.changes]
     fields.append(("offer", page_check(page_key, fields)))
     form = OutsideForm(f"offer-{form_id}", "review", tuple(fields))
-    return OfferShown(moves, tuple(lines), form.id), form
+    effects = (
+        tuple(
+            SAID["sends"].format(
+                card=_day_card(state, places, state.by_name[n]),
+                dest=where(v, state.by_name[n]),
+            )
+            for n, v in offer.changes
+        )
+        if days
+        else ()
+    )
+    return OfferShown(moves, tuple(lines), form.id, effects), form
 
 
 def signed_action(action: str, page_key: bytes, version: int) -> OutsideForm:
@@ -2409,6 +2560,10 @@ def rows_shown(
         label = SAID["wordless_box"].format(shot=places.get(place.sha256, 0), card=place.place + 1)
         wordless.setdefault(owner.key, []).append((wordless_field(place), label))
 
+    # Each day of a row that goes where another day of it goes, with what its card says beside
+    # where it goes and the id of its group's offered changes.
+    conflicts: dict[str, tuple[tuple[str, ...], str]] = {}
+
     def card_of(piece: Piece, head: CardHead | None) -> CardShown:
         about = piece_text(places, piece)
         own = first_of_row[piece.key] == piece.name
@@ -2506,6 +2661,8 @@ def rows_shown(
             SAID["lost_correction"] if piece.name in state.lost | retaken else None,
             choices_at[piece.name],
             question=_destination_question(state, piece),
+            conflict=conflicts.get(piece.name, ((), ""))[0],
+            changes=conflicts.get(piece.name, ((), ""))[1],
         )
         kind = None
         if own:
@@ -2561,6 +2718,12 @@ def rows_shown(
     unsigned: set[str] = set()
     for number, unit in enumerate(ordered, 1):
         last_open = set(unit.unit) >= {p.name for p in open_pieces}
+        days = _days_in_one(state, unit.unit)
+        changes = f"changes-{number}" if days and reworked.get(unit.unit) else ""
+        for refusal in unit.refusals:
+            if refusal.kind == "split_siblings":
+                said = _conflict_lines(refusal, state, places, labels)
+                conflicts.update(dict.fromkeys(refusal.pieces, (said, changes)))
         blocks: list[tuple[int, BlockShown]] = []
         placed: set[str] = set()
         still_any = False
@@ -2603,7 +2766,12 @@ def rows_shown(
             blocks.append(
                 (
                     min(order[m.name] for m in members),
-                    BlockShown(head, tuple(card_of(m, head) for m in members), questions),
+                    BlockShown(
+                        head,
+                        tuple(card_of(m, head) for m in members),
+                        questions,
+                        conflict=bool(days & set(entry.pieces)),
+                    ),
                 )
             )
         for name in unit.unit:
@@ -2618,7 +2786,7 @@ def rows_shown(
         shown_offers: list[OfferShown] = []
         for index, (offer, reshown) in enumerate(reworked.get(unit.unit, []), 1):
             shown, form = _offer_shown(
-                offer, reshown, state, places, labels, page_key, version, f"{number}-{index}"
+                offer, reshown, state, places, labels, page_key, version, f"{number}-{index}", days
             )
             shown_offers.append(shown)
             forms.append(form)
@@ -2702,6 +2870,12 @@ def rows_shown(
                     )
                 ),
                 unreviewed,
+                refusals_left=tuple(
+                    _refusal_text(r, state, places, labels)
+                    for r in unit.refusals
+                    if r.kind != "split_siblings"
+                ),
+                changes=changes,
             )
         )
     shown_units = _placed(names, splits, shown_units)
@@ -2714,6 +2888,7 @@ def rows_shown(
     names, splits, shown_units, not_carried, beyond_its_save = _carried(
         names, splits, shown_units, choices or {}, conflicted or {}, marks
     )
+    shown_units = _as_shown(shown_units, state, places, labels)
     asked_fields: list[tuple[str, Sequence[str]]] = [
         *((q.field, [o[0] for o in q.options]) for q in names),
         *((q.field, [o[0] for o in q.options]) for q in splits),
@@ -3118,6 +3293,85 @@ def _marked_by(
         )
         for unit in units
     ]
+
+
+def _as_shown(
+    units: Sequence[UnitShown],
+    state: ReviewState,
+    places: Mapping[str, int],
+    labels: Mapping[str, str],
+) -> list[UnitShown]:
+    """The groups with what each day of a split row says beside where it goes made true of the
+    choices the page shows. After a refused press the page shows a choice the record doesn't
+    hold ("Not saved yet."), and the refusals and offers are the record's. In a group where a
+    day of a split row shows such a choice, each day says which days the choices shown send to
+    one assignment, or nothing where they send none, and where they send some, no destination
+    of the group says a date isn't saved and is removed; no day links to the offered changes,
+    which are the record's and are drawn at the group's end with its refusals. A group that
+    shows such a choice on any card and has offers says above them that they are the
+    record's. Every other group is returned as it is."""
+    remade = []
+    for unit in units:
+        days = [
+            card
+            for block in unit.blocks
+            for card in block.cards
+            if card.name in state.by_name and state.by_name[card.name].split
+        ]
+        kept_earlier = bool(unit.offers) and any(
+            card.control.unsaved for block in unit.blocks for card in block.cards
+        )
+        if not any(card.control.unsaved for card in days):
+            remade.append(dataclasses.replace(unit, kept_earlier=kept_earlier))
+            continue
+        # One assignment is one destination however its choice names it (listed, or found
+        # under another name), as a save takes it (``dest_key``); the same homework as a
+        # saved assignment writes nothing and is never two days in one.
+        together: dict[tuple[str, tuple[str, ...]], list[tuple[str, str]]] = {}
+        for card in days:
+            checked = [choice.value for choice in card.control.choices if choice.checked]
+            if len(checked) != 1:
+                continue
+            piece = state.by_name[card.name]
+            dest = dest_key(piece, value_of(checked[0]))
+            if dest[0] != "same":
+                together.setdefault((piece.key, dest), []).append((card.name, checked[0]))
+        said = {
+            name: _days_in_one_said([n for n, _ in there], there[0][1], state, places, labels)
+            for there in together.values()
+            if len(there) > 1
+            for name, _ in there
+        }
+
+        def card_as_shown(card: CardShown, said: Mapping[str, tuple[str, ...]] = said) -> CardShown:
+            if not card.control.conflict and card.name not in said:
+                return card
+            control = dataclasses.replace(
+                card.control, conflict=said.get(card.name, ()), changes=""
+            )
+            return dataclasses.replace(card, control=control)
+
+        def head_as_shown(head: CardHead, held: bool = bool(said)) -> CardHead:
+            # Nothing of the group saves while the choices shown send two days of a row to
+            # one assignment, so no destination of it says a date is left out of a save.
+            if not held or not head.left_out:
+                return head
+            kept = tuple(line for line in head.lines if line not in head.left_out)
+            return dataclasses.replace(head, lines=kept, left_out=())
+
+        blocks = tuple(
+            dataclasses.replace(
+                block,
+                head=head_as_shown(block.head),
+                cards=tuple(card_as_shown(card) for card in block.cards),
+                conflict=False,
+            )
+            for block in unit.blocks
+        )
+        remade.append(
+            dataclasses.replace(unit, blocks=blocks, changes="", kept_earlier=kept_earlier)
+        )
+    return remade
 
 
 def _carried(

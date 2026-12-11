@@ -104,9 +104,27 @@
     {% if piece.preselected %}<p class="note">{{ words.preselected }}</p>{% endif %}
     {% if piece.stale %}<p class="problem">{{ words.choose_again }}</p>{% endif %}
     {% if piece.lost %}<p class="problem">{{ piece.lost }}</p>{% endif %}
+    {% for line in piece.conflict %}<p class="problem">{{ line }}</p>{% endfor %}
+    {% if piece.conflict and piece.changes %}<p class="note"><a href="#{{ piece.changes }}">{{ words.changes_below }}<span class="visually-hidden"> for {{ card.about }}</span></a></p>{% endif %}
     <div class="actions"><button type="submit" class="secondary" form="{{ piece.find }}" aria-describedby="typing-lost">Find under another name&hellip;<span class="visually-hidden"> for {{ card.about }}</span></button></div>
   </fieldset>
   {% if card.type %}{% if card.left_as_saved %}{{ carried_question(card.type) }}{% else %}{{ asked(card.type) }}{% endif %}{% endif %}
+{% endmacro %}
+{% macro offers_of(unit) %}
+  {% if unit.offers %}
+  {% if unit.changes %}<div id="{{ unit.changes }}" tabindex="-1">{% endif %}
+    {#- Where a card links to the offers, the line that they are the record's is the first thing at the link's end, before the first offer; with no link it stays above the group's refusals. #}
+    {% if unit.changes and unit.kept_earlier %}<p class="note">{{ words.kept_earlier }}</p>{% endif %}
+    {% for offer in unit.offers %}
+      <div class="choice">
+        {% for line in offer.effects %}<p class="effect">{{ line }}</p>{% endfor %}
+        {% for move in offer.moves %}<p class="{% if offer.effects %}source{% else %}effect{% endif %}">{{ move }}</p>{% endfor %}
+        {% for line in offer.lines %}<p class="source">{{ line }}</p>{% endfor %}
+        <div class="actions"><button type="submit" class="secondary" form="{{ offer.form }}" aria-describedby="typing-lost">{{ words.use_change }}<span class="visually-hidden"> for {{ offer.moves|join("; ") }}</span></button></div>
+      </div>
+    {% endfor %}
+  {% if unit.changes %}</div>{% endif %}
+  {% endif %}
 {% endmacro %}
 <form method="post" action="/parent/imports/{{ draft_id }}/review" class="review-form" id="review-form">
   {% for name, value in rows.hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
@@ -165,19 +183,22 @@
       {% if helper %}<p class="helper">{{ helper }}</p>{% endif %}
       {% for unit in units %}
         <article class="assignment" id="{{ unit.anchor }}" tabindex="-1">
+          {#
+            Two days of one row going to one assignment keep the group open. Each of those cards
+            says so beside where it goes, and the group's offered changes are drawn under the
+            cards of the first destination that holds them, above that destination's questions.
+            Any other refusal, and the offers of a group with none placed, stay at the group's end.
+          #}
+          {% set drawn = namespace(changes=false) %}
           {% for block in unit.blocks %}
             {{ head_of(block.head) }}
             {% for card in block.cards %}{{ card_of(card) }}{% endfor %}
+            {% if block.conflict and not drawn.changes %}{% set drawn.changes = true %}{{ offers_of(unit) }}{% endif %}
             {% for question in block.questions %}{{ asked(question) }}{% endfor %}
           {% endfor %}
-          {% for refusal in unit.refusals %}<p class="problem">{{ refusal }}</p>{% endfor %}
-          {% for offer in unit.offers %}
-            <div class="choice">
-              {% for move in offer.moves %}<p class="effect">{{ move }}</p>{% endfor %}
-              {% for line in offer.lines %}<p class="source">{{ line }}</p>{% endfor %}
-              <div class="actions"><button type="submit" class="secondary" form="{{ offer.form }}" aria-describedby="typing-lost">{{ words.use_change }}<span class="visually-hidden"> for {{ offer.moves|join("; ") }}</span></button></div>
-            </div>
-          {% endfor %}
+          {% if unit.kept_earlier and not unit.changes %}<p class="note">{{ words.kept_earlier }}</p>{% endif %}
+          {% for refusal in (unit.refusals_left if drawn.changes else unit.refusals) %}<p class="problem">{{ refusal }}</p>{% endfor %}
+          {% if not drawn.changes %}{{ offers_of(unit) }}{% endif %}
           {% for wait in unit.waits %}<p class="note">{{ wait }}</p>{% endfor %}
           {% if unit.tick %}
             <div class="choice">

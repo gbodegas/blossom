@@ -1178,6 +1178,959 @@ def test_a_refused_group_names_its_cause_and_offers_whole_changes_that_store_not
     assert [form.count('name="answer:destination:') for form in offered][-1] == 2
 
 
+def test_two_days_sent_to_one_assignment_say_so_beside_where_each_goes(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monday, tuesday = split_answers()
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, (RED, monday), (BLUE, tuesday))
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = fields_named(review_form(split), "answer:destination:")
+        keep(browser, draft_id, *(("destination", d, '{"new":1}') for d in days))
+        refused = browser.get(f"/parent/imports/{draft_id}").text
+        keep(browser, draft_id, ("destination", sorted(days)[1], '{"new":2}'))
+        apart = browser.get(f"/parent/imports/{draft_id}").text
+
+    form = html.unescape(review_form(refused))
+    where = re.findall(r"<legend>Where it goes.*?</fieldset>", form, re.S)
+    cause = (
+        "Sentence Composing (screenshot 1, card 1, assigned Mon 10/5) and Sentence Composing "
+        "(screenshot 2, card 1, assigned Tue 10/6) are different days of one row, so they "
+        "can't go to the same assignment."
+    )
+    both = (
+        "The Mon 10/5 card and the Tue 10/6 card both go to a new Sentence Composing (1): "
+        "change where one of them goes before this group can be saved."
+    )
+    assert len(where) == 2
+    for choices in where:
+        assert f'<p class="problem">{cause}</p>' in choices
+        assert f'<p class="problem">{both}</p>' in choices
+    # Each card's link to the offered changes says which card it is for, in words only a
+    # screen reader hears, and both lead to the one place the changes are drawn.
+    links = [re.findall(r'<a href="([^"]*)">(.*?)</a>', choices, re.S) for choices in where]
+    assert links == [
+        [
+            (
+                "#changes-1",
+                f'{screenshot_page.SAID["changes_below"]}<span class="visually-hidden"> for '
+                f"Sentence Composing (screenshot {shot}, card 1, assigned {day})</span>",
+            )
+        ]
+        for shot, day in ((1, "Mon 10/5"), (2, "Tue 10/6"))
+    ]
+    # The offered changes sit under the two cards, above the group's questions and its end.
+    assert form.count('id="changes-1"') == 1
+    assert form.count(cause) == 2
+    changes = form.split('id="changes-1"')[1]
+    assert form.index('id="changes-1"') > form.index(where[1])
+    assert changes.index("Use this change") < changes.index(screenshot_page.SAID["stays_open"])
+    # Each offer says only where its press sends the cards it names.
+    assert re.findall(r'<p class="effect">(.*?)</p>', changes) == [
+        "Sends the Mon 10/5 card to a new Sentence Composing (2).",
+        "Sends the Mon 10/5 card to a new Sentence Composing (3).",
+        "Sends the Tue 10/6 card to a new Sentence Composing (2).",
+        "Sends the Tue 10/6 card to a new Sentence Composing (3).",
+        "Sends the Mon 10/5 card to a new Sentence Composing (2).",
+        "Sends the Tue 10/6 card to a new Sentence Composing (3).",
+    ]
+    assert "still goes" not in form
+    # With the days apart nothing of it is left on the page, and the group can be ticked.
+    settled = html.unescape(review_form(apart))
+    assert "can't go to the same assignment" not in settled
+    assert "both go to" not in settled
+    assert 'id="changes-1"' not in settled
+    assert 'name="unit"' in settled
+
+
+class InsideOne(HTMLParser):
+    """What one element holds, by its id: everything between its own start and end tags."""
+
+    def __init__(self, wanted: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.wanted = wanted
+        self.depth = 0
+        self.found = 0
+        self.held: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.depth:
+            self.held.append(self.get_starttag_text() or "")
+            self.depth += tag not in ("input", "br", "hr", "img")
+        elif dict(attrs).get("id") == self.wanted:
+            self.found += 1
+            self.depth = 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.depth:
+            self.depth -= 1
+            if self.depth:
+                self.held.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if self.depth:
+            self.held.append(data)
+
+
+def inside(markup: str, element_id: str) -> str:
+    """What the one element with this id holds, its own tags left out."""
+    parser = InsideOne(element_id)
+    parser.feed(markup)
+    assert parser.found == 1, (element_id, parser.found)
+    return "".join(parser.held)
+
+
+def links_to_changes(page: str) -> list[tuple[str, str]]:
+    """Each card's link to its group's offered changes, in the page's order: where it leads and
+    the card its hidden words name. The link's words are the same on every card. Each link is
+    followed to its target within its own group, and the target itself holds every "Use this
+    change" button of that group: a target left empty with the buttons after it fails."""
+    form = review_form(page)
+    said = "Go to the changes Blossom offers for these days."
+    assert screenshot_page.SAID["changes_below"] == said
+    links = []
+    for article in re.findall(r'<article class="assignment".*?</article>', form, re.S):
+        where = re.findall(r"<legend>Where it goes.*?</fieldset>", article, re.S)
+        found = [
+            link for choices in where for link in re.findall(r"<a href=.*?</a>", choices, re.S)
+        ]
+        own = []
+        for link in found:
+            named = re.fullmatch(
+                rf'<a href="(#changes-\d+)">{re.escape(said)}'
+                r'<span class="visually-hidden"> for (.*?)</span></a>',
+                link,
+                re.S,
+            )
+            assert named is not None, link
+            own.append((named.group(1), html.unescape(named.group(2))))
+        for target in {href for href, _ in own}:
+            held = inside(article, target[1:])
+            assert held.count("Use this change") == article.count("Use this change") > 0, target
+        links += own
+    return links
+
+
+def test_a_link_to_the_offered_changes_fails_the_check_when_its_target_holds_no_offer(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monday, tuesday = split_answers()
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, (RED, monday), (BLUE, tuesday))
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = fields_named(review_form(split), "answer:destination:")
+        keep(browser, draft_id, *(("destination", d, '{"new":1}') for d in days))
+        refused = browser.get(f"/parent/imports/{draft_id}").text
+
+    assert [href for href, _ in links_to_changes(refused)] == ["#changes-1", "#changes-1"]
+    # The same page with the target closed at once and the offers left just after it: each
+    # link would lead to an empty place, and the check says so.
+    opening = '<div id="changes-1" tabindex="-1">'
+    assert refused.count(opening) == 1
+    emptied = refused.replace(opening, f"{opening}</div><div>")
+    with pytest.raises(AssertionError, match="#changes-1"):
+        links_to_changes(emptied)
+
+
+def test_four_days_sent_pairwise_to_two_assignments_each_link_to_the_offered_changes(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    card = homework_card(footer="Due (10/9/2026)")
+    answers = [
+        homework_answer(headings=[{"text": day, "y": 150, "uncertain": None}], cards=[card])
+        for day in (
+            "Monday 10/5/2026",
+            "Tuesday 10/6/2026",
+            "Wednesday 10/7/2026",
+            "Thursday 10/8/2026",
+        )
+    ]
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(
+            browser, monkeypatch, *zip((RED, BLUE, GREEN, EIGHT[0]), answers, strict=True)
+        )
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = sorted(fields_named(review_form(split), "answer:destination:"))
+        keep(
+            browser,
+            draft_id,
+            *(("destination", d, '{"new":1}') for d in days[:2]),
+            *(("destination", d, '{"new":2}') for d in days[2:]),
+        )
+        pairs = browser.get(f"/parent/imports/{draft_id}").text
+
+    form = html.unescape(review_form(pairs))
+    assert "The Mon 10/5 card and the Tue 10/6 card both go to a new Sentence Composing (1)" in form
+    assert "The Wed 10/7 card and the Thu 10/8 card both go to a new Sentence Composing (2)" in form
+    # Every one of the four cards leads to the one place the page draws its offers, wherever
+    # that is among the cards and however many cards an offer moves.
+    assert links_to_changes(pairs) == [
+        ("#changes-1", f"Sentence Composing (screenshot {shot}, card 1, assigned {day})")
+        for shot, day in ((1, "Mon 10/5"), (2, "Tue 10/6"), (3, "Wed 10/7"), (4, "Thu 10/8"))
+    ]
+    assert "under these cards" not in form
+    assert "changes one for you" not in form
+
+
+def test_three_days_sent_to_one_assignment_are_listed_and_two_of_three_are_named_as_a_pair(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    card = homework_card(footer="Due (10/9/2026)")
+    answers = [
+        homework_answer(headings=[{"text": day, "y": 150, "uncertain": None}], cards=[card])
+        for day in ("Monday 10/5/2026", "Tuesday 10/6/2026", "Wednesday 10/7/2026")
+    ]
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(
+            browser, monkeypatch, (RED, answers[0]), (BLUE, answers[1]), (GREEN, answers[2])
+        )
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = sorted(fields_named(review_form(split), "answer:destination:"))
+        keep(browser, draft_id, *(("destination", d, '{"new":1}') for d in days))
+        three = browser.get(f"/parent/imports/{draft_id}").text
+        keep(browser, draft_id, ("destination", days[2], '{"new":2}'))
+        pair = browser.get(f"/parent/imports/{draft_id}").text
+
+    def said_beside(page: str) -> list[list[str]]:
+        form = html.unescape(review_form(page))
+        where = re.findall(r"<legend>Where it goes.*?</fieldset>", form, re.S)
+        return [re.findall(r'<p class="problem">(.*?)</p>', choices)[1:] for choices in where]
+
+    # All three days in one assignment: the days are listed, and what to do covers each.
+    assert (
+        said_beside(three)
+        == [
+            [
+                "Mon 10/5, Tue 10/6, and Wed 10/7 all go to a new Sentence Composing (1). One of "
+                "those days can stay there. Choose a separate assignment for each of the others "
+                "before this group can be saved."
+            ]
+        ]
+        * 3
+    )
+    assert "both go to" not in html.unescape(review_form(three))
+    assert links_to_changes(three) == [
+        ("#changes-1", f"Sentence Composing (screenshot {shot}, card 1, assigned {day})")
+        for shot, day in ((1, "Mon 10/5"), (2, "Tue 10/6"), (3, "Wed 10/7"))
+    ]
+    # Wednesday sent elsewhere: Monday and Tuesday are still refused, named as the pair they
+    # are, and Wednesday's card says nothing of it.
+    assert 'name="unit"' not in review_form(pair)
+    assert said_beside(pair) == [
+        [
+            "The Mon 10/5 card and the Tue 10/6 card both go to a new Sentence Composing (1): "
+            "change where one of them goes before this group can be saved."
+        ],
+        [
+            "The Mon 10/5 card and the Tue 10/6 card both go to a new Sentence Composing (1): "
+            "change where one of them goes before this group can be saved."
+        ],
+        [],
+    ]
+    assert "all go to" not in html.unescape(review_form(pair))
+
+
+def test_an_offer_for_two_days_in_one_assignment_says_where_its_press_sends_the_card(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two days are chosen on the page and shown by Review changes, not kept, so the press
+    of an offer stores the named card's destination alone: its line says that and no more."""
+    monday, tuesday = split_answers()
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, (RED, monday), (BLUE, tuesday))
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = sorted(fields_named(review_form(split), "answer:destination:"))
+        chosen = {f"answer:destination:{d}": '{"new":1}' for d in days}
+        refused = followed(
+            browser, send(browser, draft_id, page_post(split, "review", choose=chosen))
+        )
+        unkept = stored_answers(browser, draft_id)
+        _, offer_fields = outside(refused, "offer-1-3")
+        pressed = followed(browser, press_outside(browser, refused, "offer-1-3"))
+        answers = stored_answers(browser, draft_id)
+
+    assert not [k for k, _ in unkept if k == "destination"]
+    form = html.unescape(review_form(refused))
+    assert "can't go to the same assignment" in form
+    offers = re.findall(r'<div class="choice">\s*<p class="effect">.*?</div>\s*</div>', form, re.S)
+    [offer] = [o for o in offers if 'form="offer-1-3"' in o]
+    assert re.findall(r'<p class="effect">(.*?)</p>', offer) == [
+        "Sends the Tue 10/6 card to a new Sentence Composing (2)."
+    ]
+    assert "still goes" not in form
+    # The press stores what the line says, for the card it names, and nothing for the other.
+    assert [(f, v) for f, v in offer_fields if f.startswith("answer:destination:")] == [
+        (f"answer:destination:{days[1]}", '{"new":2}')
+    ]
+    assert {s: v for (k, s), v in answers.items() if k == "destination"} == {days[1]: '{"new":2}'}
+    after = html.unescape(review_form(pressed))
+    assert "can't go to the same assignment" not in after
+    assert f'name="answer:destination:{days[1]}" value="{{"new":2}}" checked' in after
+
+
+def test_two_days_sent_to_one_assignment_name_no_day_as_left_out_of_a_save(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monday, tuesday = split_answers()
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, (RED, monday), (BLUE, tuesday))
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = fields_named(review_form(split), "answer:destination:")
+        keep(browser, draft_id, *(("destination", d, '{"new":1}') for d in days))
+        refused = browser.get(f"/parent/imports/{draft_id}").text
+        [asked] = fields_named(review_form(refused), "answer:assigned:")
+        subject = asked.removeprefix("answer:assigned:")
+        keep(browser, draft_id, ("assigned", subject, "2026-10-05"))
+        answered = browser.get(f"/parent/imports/{draft_id}").text
+        answers = stored_answers(browser, draft_id)
+
+    assert ("assigned", subject) in answers
+    form = html.unescape(review_form(answered))
+    assert "can't go to the same assignment" in form
+    assert "Assigned Monday, October 5." in form
+    assert "isn't saved" not in form
+    assert "is removed from Blossom" not in form
+
+
+def days_and_a_ready_group(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, *more_days: str
+) -> tuple[str, str, list[str]]:
+    """A review of one row read under Monday and Tuesday (and any more days), answered "These
+    are different assignments", with a Reading Log card of its own on Monday's screenshot: its
+    id, the page, and the days' pieces in day order."""
+    card = homework_card(footer="Due (10/9/2026)")
+    log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
+
+    def day(heading: str, *cards: dict[str, Any]) -> dict[str, Any]:
+        return homework_answer(
+            headings=[{"text": heading, "y": 150, "uncertain": None}], cards=list(cards)
+        )
+
+    shots = [
+        (RED, day("Monday 10/5/2026", card, log)),
+        (BLUE, day("Tuesday 10/6/2026", card)),
+        *((image, day(heading, card)) for image, heading in zip(EIGHT, more_days, strict=False)),
+    ]
+    draft_id, page = read_review(browser, monkeypatch, *shots)
+    if fields_named(review_form(page), "answer:name:"):
+        page = import_review_cases.her_name_answered(browser, draft_id, page)
+    [row] = fields_named(review_form(page), "answer:split:")
+    keep(browser, draft_id, ("split", row, json.dumps("split")))
+    split = browser.get(f"/parent/imports/{draft_id}").text
+    found = fields_named(review_form(split), "answer:destination:")
+    return draft_id, split, sorted(d for d in found if "|" in d)
+
+
+def refused_for_another_card(
+    browser: TestClient, draft_id: str, page: str, press: str, choose: Mapping[str, str]
+) -> str:
+    """The page a press returns when it is refused for the Reading Log card's emptied Class
+    box (422), with these destinations chosen in the same press: nothing is stored."""
+    before = stored_answers(browser, draft_id)
+    opened = import_review_cases.every_card_open(browser, draft_id, page)
+    classes = [s for s in fields_named(review_form(opened), "correct:") if '"course"' in s]
+    answer = send(
+        browser,
+        draft_id,
+        page_post(opened, press, choose=choose, typed={f"correct:{classes[-1]}": ""}),
+    )
+    assert answer.status_code == 422
+    assert stored_answers(browser, draft_id) == before
+    return answer.text
+
+
+def said_where_it_goes(page: str) -> list[list[str]]:
+    """What each card says beside where it goes, in the page's order."""
+    form = html.unescape(review_form(page))
+    where = re.findall(r"<legend>Where it goes.*?</fieldset>", form, re.S)
+    return [
+        re.findall(r'<p class="(?:problem|note)">(.*?)</p>', choices, re.S) for choices in where
+    ]
+
+
+BOTH_GO: Final = (
+    "The Mon 10/5 card and the Tue 10/6 card both go to a new Sentence Composing (1): "
+    "change where one of them goes before this group can be saved."
+)
+DIFFERENT_DAYS: Final = (
+    "Sentence Composing (screenshot 1, card 1, assigned Mon 10/5) and Sentence Composing "
+    "(screenshot 2, card 1, assigned Tue 10/6) are different days of one row, so they "
+    "can't go to the same assignment."
+)
+KEPT_EARLIER: Final = (
+    "These suggestions are based on the choices Blossom kept earlier for this group."
+)
+
+
+def test_two_days_sent_to_one_assignment_leave_another_ready_group_its_save(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, _, days = days_and_a_ready_group(browser, monkeypatch)
+        keep(browser, draft_id, *(("destination", d, '{"new":1}') for d in days))
+        page = browser.get(f"/parent/imports/{draft_id}").text
+
+    # The days' group is the one that can't be saved; the other group keeps its tick and Save.
+    said = said_where_it_goes(page)
+    assert [BOTH_GO in lines for lines in said] == [True, True, False]
+    form = html.unescape(review_form(page))
+    assert "before Save is available" not in form
+    assert len(re.findall(r'name="unit"', form)) == 1
+    assert "Save selected homework" in form
+    assert KEPT_EARLIER not in form
+
+
+@pytest.mark.parametrize("press", ["keep", "later"])
+def test_days_moved_apart_by_a_refused_press_say_nothing_of_the_kept_choices_beside_them(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, _, days = days_and_a_ready_group(browser, monkeypatch)
+        keep(browser, draft_id, *(("destination", d, '{"new":1}') for d in days))
+        page = browser.get(f"/parent/imports/{draft_id}").text
+        returned = refused_for_another_card(
+            browser, draft_id, page, press, {f"answer:destination:{days[1]}": '{"new":2}'}
+        )
+
+    # The page shows Tuesday going to (2), not saved yet, so neither card says both go to (1)
+    # and neither links to the offers, which are the record's.
+    form = html.unescape(review_form(returned))
+    shown = [(html.unescape(n), html.unescape(v)) for n, v in checked_values(review_form(returned))]
+    assert (f"answer:destination:{days[0]}", '{"new":1}') in shown
+    assert (f"answer:destination:{days[1]}", '{"new":2}') in shown
+    said = said_where_it_goes(returned)
+    assert said[0] == []
+    assert said[1] == [screenshot_page.SAID["not_saved_yet"]]
+    assert "both go to" not in form
+    assert "Go to the changes" not in form
+    assert 'id="changes-1"' not in form
+    # The group's end says whose suggestions follow, then the record's refusal and its offers.
+    assert form.count(KEPT_EARLIER) == 1
+    assert form.count(DIFFERENT_DAYS) == 1
+    end = form[form.index(KEPT_EARLIER) :]
+    assert end.index(KEPT_EARLIER) < end.index(DIFFERENT_DAYS) < end.index("Use this change")
+    assert form.count("Use this change") == 5
+    assert "Use this change" not in form[: form.index(KEPT_EARLIER)]
+
+
+@pytest.mark.parametrize("press", ["keep", "later"])
+def test_days_moved_together_by_a_refused_press_say_which_assignment_the_shown_choices_share(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, _, days = days_and_a_ready_group(browser, monkeypatch)
+        keep(
+            browser,
+            draft_id,
+            ("destination", days[0], '{"new":1}'),
+            ("destination", days[1], '{"new":2}'),
+        )
+        page = browser.get(f"/parent/imports/{draft_id}").text
+        assert "both go to" not in html.unescape(review_form(page))
+        returned = refused_for_another_card(
+            browser, draft_id, page, press, {f"answer:destination:{days[1]}": '{"new":1}'}
+        )
+
+    # Both radios show (1): each card says so. The record holds them apart, so it has no offer
+    # to link to and nothing of the record's to explain.
+    form = html.unescape(review_form(returned))
+    said = said_where_it_goes(returned)
+    assert said[0] == [DIFFERENT_DAYS, BOTH_GO]
+    assert said[1] == [screenshot_page.SAID["not_saved_yet"], DIFFERENT_DAYS, BOTH_GO]
+    assert "Go to the changes" not in form
+    assert "Use this change" not in form
+    assert KEPT_EARLIER not in form
+
+
+def test_a_third_day_moved_in_by_a_refused_press_is_listed_with_the_two_kept_there(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, _, days = days_and_a_ready_group(browser, monkeypatch, "Wednesday 10/7/2026")
+        keep(
+            browser,
+            draft_id,
+            ("destination", days[0], '{"new":1}'),
+            ("destination", days[1], '{"new":1}'),
+            ("destination", days[2], '{"new":2}'),
+        )
+        page = browser.get(f"/parent/imports/{draft_id}").text
+        returned = refused_for_another_card(
+            browser, draft_id, page, "keep", {f"answer:destination:{days[2]}": '{"new":1}'}
+        )
+
+    all_go = (
+        "Mon 10/5, Tue 10/6, and Wed 10/7 all go to a new Sentence Composing (1). One of "
+        "those days can stay there. Choose a separate assignment for each of the others "
+        "before this group can be saved."
+    )
+    form = html.unescape(review_form(returned))
+    assert [all_go in lines for lines in said_where_it_goes(returned)] == [True, True, True, False]
+    assert "both go to" not in form
+    assert "Go to the changes" not in form
+    assert form.count(KEPT_EARLIER) == 1
+    assert form.index(KEPT_EARLIER) < form.index("Use this change")
+
+
+@pytest.mark.parametrize("press", ["keep", "later"])
+@pytest.mark.parametrize("tuesday_first", [False, True])
+def test_days_shown_on_one_saved_assignment_found_on_one_and_listed_on_the_other_both_say_so(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str, tuesday_first: bool
+) -> None:
+    words = "Write five sentences about the weekend."
+
+    def day(heading: str, *cards: dict[str, Any]) -> dict[str, Any]:
+        return homework_answer(
+            headings=[{"text": heading, "y": 150, "uncertain": None}], cards=list(cards)
+        )
+
+    saved_card = homework_card(
+        title="Grammar Practice", instruction=words, footer="Due (10/9/2026)"
+    )
+    monday = homework_card(footer="Due (10/9/2026)")
+    tuesday = homework_card(footer="Due (10/9/2026)", instruction=words)
+    log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
+    shots = [
+        (RED, day("Monday 10/5/2026", monday, log)),
+        (BLUE, day("Tuesday 10/6/2026", tuesday)),
+    ]
+    with here(open_settings(tmp_path)) as browser:
+        earlier, page = read_review(
+            browser, monkeypatch, (GREEN, day("Monday 9/28/2026", saved_card))
+        )
+        page = import_review_cases.her_name_answered(browser, earlier, page)
+        assert (
+            send(browser, earlier, page_post(page, "save", tick=units_on(page))).status_code == 200
+        )
+        [grammar] = [
+            row.assignment_id
+            for row in state_of(browser).project_state.all_assignments()
+            if row.title == "Grammar Practice"
+        ]
+        draft_id, page = read_review(
+            browser, monkeypatch, *(shots[::-1] if tuesday_first else shots)
+        )
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        found_days = fields_named(review_form(split), "answer:destination:")
+        mon, tue = sorted(d for d in found_days if "|" in d)
+        # Monday's card reaches the saved assignment as Find under another name stores it;
+        # Tuesday's card lists it, having its words, and is kept on a new assignment.
+        found = json.dumps({"found": grammar}, separators=(",", ":"))
+        listed = json.dumps({"existing": grammar}, separators=(",", ":"))
+        keep(browser, draft_id, ("destination", mon, found), ("destination", tue, '{"new":2}'))
+        apart = browser.get(f"/parent/imports/{draft_id}").text
+        assert "both go to" not in html.unescape(review_form(apart))
+        returned = refused_for_another_card(
+            browser, draft_id, apart, press, {f"answer:destination:{tue}": listed}
+        )
+
+    # Both radios the page offered are checked, and they name one saved assignment.
+    shown = [(html.unescape(n), html.unescape(v)) for n, v in checked_values(review_form(returned))]
+    assert (f"answer:destination:{mon}", found) in shown
+    assert (f"answer:destination:{tue}", listed) in shown
+    first, second = ("Tue 10/6", "Mon 10/5") if tuesday_first else ("Mon 10/5", "Tue 10/6")
+    different = (
+        f"Sentence Composing (screenshot 1, card 1, assigned {first}) and Sentence Composing "
+        f"(screenshot 2, card 1, assigned {second}) are different days of one row, so they "
+        "can't go to the same assignment."
+    )
+    both = (
+        f"The {first} card and the {second} card both go to Grammar Practice, due Fri 10/9, "
+        f"assigned Mon 9/28, \u201c{words}\u201d: change where one of them goes before this group "
+        "can be saved."
+    )
+    said = said_where_it_goes(returned)
+    unsaved = [screenshot_page.SAID["not_saved_yet"]]
+    assert said[0] == ([*unsaved, different, both] if tuesday_first else [different, both])
+    assert said[1] == ([different, both] if tuesday_first else [*unsaved, different, both])
+    # The record holds the days apart: no offer, no link, nothing of the record's to explain.
+    form = html.unescape(review_form(returned))
+    assert "Go to the changes" not in form
+    assert "Use this change" not in form
+    assert KEPT_EARLIER not in form
+
+
+@pytest.mark.parametrize("press", ["keep", "later"])
+def test_two_days_shown_on_a_saved_assignment_are_named_without_another_row_s_day_shown_there(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    words = "Write five sentences about the weekend."
+
+    def day(heading: str, *cards: dict[str, Any]) -> dict[str, Any]:
+        return homework_answer(
+            headings=[{"text": heading, "y": 150, "uncertain": None}], cards=list(cards)
+        )
+
+    saved_card = homework_card(
+        title="Grammar Practice", instruction=words, footer="Due (10/9/2026)"
+    )
+    composing = homework_card(instruction=words, footer="Due (10/9/2026)")
+    vocabulary = homework_card(title="Vocabulary", footer="Due (10/9/2026)")
+    log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
+    with here(open_settings(tmp_path)) as browser:
+        earlier, page = read_review(
+            browser, monkeypatch, (GREEN, day("Monday 9/28/2026", saved_card))
+        )
+        page = import_review_cases.her_name_answered(browser, earlier, page)
+        assert (
+            send(browser, earlier, page_post(page, "save", tick=units_on(page))).status_code == 200
+        )
+        [grammar] = [
+            row.assignment_id
+            for row in state_of(browser).project_state.all_assignments()
+            if row.title == "Grammar Practice"
+        ]
+        draft_id, page = read_review(
+            browser,
+            monkeypatch,
+            (RED, day("Monday 10/5/2026", composing)),
+            (BLUE, day("Tuesday 10/6/2026", composing)),
+            (EIGHT[0], day("Wednesday 10/7/2026", vocabulary)),
+            (EIGHT[1], day("Thursday 10/8/2026", vocabulary, log)),
+        )
+        for row in fields_named(review_form(page), "answer:split:"):
+            keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        days = sorted(
+            d for d in fields_named(review_form(split), "answer:destination:") if "|" in d
+        )
+        [mon] = [d for d in days if d.endswith("2026-10-05")]
+        [tue] = [d for d in days if d.endswith("2026-10-06")]
+        [wed] = [d for d in days if d.endswith("2026-10-07")]
+        [thu] = [d for d in days if d.endswith("2026-10-08")]
+        # Sentence Composing's days list the saved assignment, having its words; Vocabulary's
+        # Wednesday reaches it as Find under another name stores it. Kept: Monday and
+        # Wednesday there, Tuesday and Thursday each on a new assignment.
+        found = json.dumps({"found": grammar}, separators=(",", ":"))
+        listed = json.dumps({"existing": grammar}, separators=(",", ":"))
+        keep(
+            browser,
+            draft_id,
+            ("destination", mon, listed),
+            ("destination", tue, '{"new":2}'),
+            ("destination", wed, found),
+            ("destination", thu, '{"new":1}'),
+        )
+        kept = browser.get(f"/parent/imports/{draft_id}").text
+        assert "both go to" not in html.unescape(review_form(kept))
+        returned = refused_for_another_card(
+            browser, draft_id, kept, press, {f"answer:destination:{tue}": listed}
+        )
+
+    # Monday, Tuesday and Wednesday all show the saved assignment.
+    shown = [(html.unescape(n), html.unescape(v)) for n, v in checked_values(review_form(returned))]
+    assert (f"answer:destination:{mon}", listed) in shown
+    assert (f"answer:destination:{tue}", listed) in shown
+    assert (f"answer:destination:{wed}", found) in shown
+    # Monday and Tuesday are days of one row, and are named as the two that go there.
+    # Wednesday is a day of another row: it is in no sentence and its card says nothing.
+    both = (
+        "The Mon 10/5 card and the Tue 10/6 card both go to Grammar Practice, due Fri 10/9, "
+        f"assigned Mon 9/28, \u201c{words}\u201d: change where one of them goes before this group "
+        "can be saved."
+    )
+    said = said_where_it_goes(returned)
+    form = html.unescape(review_form(returned))
+    assert "Wed 10/7 all go to" not in form
+    assert "all go to" not in form
+    assert [both in lines for lines in said[:3]] == [True, True, False]
+    assert not [line for line in said[2] if "go to" in line or "different days" in line]
+    assert form.count(both) == 2
+
+
+def test_two_days_corrected_to_one_date_are_told_apart_by_where_each_was_read(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, split, days = days_and_a_ready_group(browser, monkeypatch)
+        opened = import_review_cases.every_card_open(browser, draft_id, split)
+        [tuesday] = [
+            s
+            for s in fields_named(review_form(opened), "correct:")
+            if json.loads(s) == [f"date:{days[1]}", "assigned"]
+        ]
+        post = page_post(
+            opened,
+            "keep",
+            choose={f"answer:destination:{d}": '{"new":1}' for d in days},
+            typed={f"correct:{tuesday}": "2026-10-05"},
+        )
+        page = followed(browser, send(browser, draft_id, post))
+
+    form = html.unescape(review_form(page))
+    both = (
+        "The Mon 10/5 card (screenshot 1, card 1) and the Mon 10/5 card (screenshot 2, card 1) "
+        "both go to a new Sentence Composing (1): change where one of them goes before this "
+        "group can be saved."
+    )
+    assert [both in lines for lines in said_where_it_goes(page)] == [True, True, False]
+    assert "The Mon 10/5 card and the Mon 10/5 card" not in form
+    assert re.findall(r'<p class="effect">(.*?)</p>', inside(review_form(page), "changes-1")) == [
+        "Sends the Mon 10/5 card (screenshot 1, card 1) to a new Sentence Composing (2).",
+        "Sends the Mon 10/5 card (screenshot 1, card 1) to a new Sentence Composing (3).",
+        "Sends the Mon 10/5 card (screenshot 2, card 1) to a new Sentence Composing (2).",
+        "Sends the Mon 10/5 card (screenshot 2, card 1) to a new Sentence Composing (3).",
+        "Sends the Mon 10/5 card (screenshot 1, card 1) to a new Sentence Composing (2).",
+        "Sends the Mon 10/5 card (screenshot 2, card 1) to a new Sentence Composing (3).",
+    ]
+    assert [href for href, _ in links_to_changes(page)] == ["#changes-1", "#changes-1"]
+
+
+def test_a_day_sent_elsewhere_in_a_group_two_days_keep_open_names_no_date_as_left_out(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    card = homework_card(footer="Due (10/9/2026)")
+    thursday = homework_answer(
+        headings=[{"text": "Thursday 10/1/2026", "y": 150, "uncertain": None}], cards=[card]
+    )
+    with here(open_settings(tmp_path)) as browser:
+        earlier, page = read_review(browser, monkeypatch, (GREEN, thursday))
+        page = import_review_cases.her_name_answered(browser, earlier, page)
+        saved = send(browser, earlier, page_post(page, "save", tick=units_on(page)))
+        assert saved.status_code == 200
+        draft_id, split, days = days_and_a_ready_group(browser, monkeypatch, "Wednesday 10/7/2026")
+        [existing] = {
+            html.unescape(value)
+            for value in re.findall(
+                r'name="answer:destination:[^"]+" value="([^"]*)"', review_form(split)
+            )
+            if "existing" in value
+        }
+        keep(
+            browser,
+            draft_id,
+            ("destination", days[0], '{"new":1}'),
+            ("destination", days[1], '{"new":1}'),
+            ("destination", days[2], existing),
+        )
+        asked = browser.get(f"/parent/imports/{draft_id}").text
+        [wednesday] = [
+            a for a in fields_named(review_form(asked), "answer:assigned:") if '"id"' in a
+        ]
+        keep(browser, draft_id, ("assigned", wednesday, "2026-10-01"))
+        blocked = browser.get(f"/parent/imports/{draft_id}").text
+        # With Tuesday sent apart the group can save, and the line is back.
+        keep(browser, draft_id, ("destination", days[1], '{"new":2}'))
+        free = browser.get(f"/parent/imports/{draft_id}").text
+
+    form = html.unescape(review_form(blocked))
+    assert BOTH_GO in form
+    assert "Assigned Thu 10/1 stays, as you chose." in form
+    assert "isn't saved" not in form
+    assert "is removed from Blossom" not in form
+    assert "Wed 10/7 isn't saved" in html.unescape(review_form(free))
+
+
+def busy_refused_with_tuesday_moved(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str, tuesday: str
+) -> tuple[str, str, str]:
+    """Monday and Tuesday are kept apart, on a new (1) and a new (2), Wednesday on the saved
+    assignment and the Reading Log card, a group of its own, on the saved Reading Log, each
+    keeping the saved Thursday. A press sends Tuesday to ``tuesday`` and the busy store
+    refuses its write (503), so nothing is stored: the kept page, the page the press
+    returns, and a fresh load after it."""
+    card = homework_card(footer="Due (10/9/2026)")
+    log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
+    thursday = homework_answer(
+        headings=[{"text": "Thursday 10/1/2026", "y": 150, "uncertain": None}], cards=[card, log]
+    )
+    with here(open_settings(tmp_path)) as browser:
+        earlier, page = read_review(browser, monkeypatch, (GREEN, thursday))
+        page = import_review_cases.her_name_answered(browser, earlier, page)
+        saved = send(browser, earlier, page_post(page, "save", tick=units_on(page)))
+        assert saved.status_code == 200
+        draft_id, split, days = days_and_a_ready_group(browser, monkeypatch, "Wednesday 10/7/2026")
+        offered: dict[str, dict[str, str]] = {}
+        for name, value, label in re.findall(
+            r'name="answer:destination:([^"]+)" value="([^"]*)"[^>]*> <span>([^<]*)',
+            review_form(split),
+        ):
+            offered.setdefault(html.unescape(name), {})[html.unescape(label)] = html.unescape(value)
+        [reading_log] = [name for name in offered if name not in days]
+        [composing] = [
+            value
+            for label, value in offered[days[2]].items()
+            if "existing" in value and "Sentence Composing" in label
+        ]
+        [logged] = [
+            value
+            for label, value in offered[reading_log].items()
+            if "existing" in value and "Reading Log" in label
+        ]
+        keep(
+            browser,
+            draft_id,
+            ("destination", days[0], '{"new":1}'),
+            ("destination", days[1], '{"new":2}'),
+            ("destination", days[2], composing),
+            ("destination", reading_log, logged),
+        )
+        asked = browser.get(f"/parent/imports/{draft_id}").text
+        for subject in fields_named(review_form(asked), "answer:assigned:"):
+            if '"id"' in subject:
+                keep(browser, draft_id, ("assigned", subject, "2026-10-01"))
+        kept = browser.get(f"/parent/imports/{draft_id}").text
+        before = stored_answers(browser, draft_id)
+        drafts = state_of(browser).import_drafts
+        put_back = restored(drafts, FAILED_WRITES[press], busy_store(StoreBusy))
+        answer = send(
+            browser,
+            draft_id,
+            page_post(kept, press, choose={f"answer:destination:{days[1]}": tuesday}),
+        )
+        put_back()
+        after = stored_answers(browser, draft_id)
+        again = browser.get(f"/parent/imports/{draft_id}").text
+    assert answer.status_code == 503
+    assert says(answer.text, imports.PRESS_SAID[f"{press}_failed"])
+    assert after == before
+    return kept, answer.text, again
+
+
+LEFT_OUT: Final = re.compile(r"(\w{3} \d+/\d+) isn't saved[^<]*removed from Blossom")
+"""The day each line names that says a date isn't saved and is removed from Blossom."""
+
+
+@pytest.mark.parametrize("press", ["keep", "later"])
+def test_days_moved_together_by_a_press_the_busy_store_refused_name_no_date_as_left_out(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """A press moves Tuesday onto Monday's assignment and the busy store refuses its write
+    (``busy_refused_with_tuesday_moved``). The page shows both days on one assignment, so
+    nothing of their group saves as shown and no destination of it says a date is left out
+    of a save, while the Reading Log's group still says so. A fresh load shows the kept
+    choices and Wednesday's line again."""
+    kept, returned, again = busy_refused_with_tuesday_moved(
+        tmp_path, monkeypatch, press, '{"new":1}'
+    )
+
+    assert LEFT_OUT.findall(html.unescape(review_form(kept))) == ["Wed 10/7", "Mon 10/5"]
+    said = said_where_it_goes(returned)
+    assert BOTH_GO in said[0]
+    assert BOTH_GO in said[1]
+    # Wednesday's destination keeps what it says of the date chosen, and only the Reading
+    # Log's group, which the shown choices leave as it was, names a date as left out.
+    form = html.unescape(review_form(returned))
+    assert form.count("Assigned Thu 10/1 stays, as you chose.") == 2
+    assert LEFT_OUT.findall(form) == ["Mon 10/5"]
+    assert LEFT_OUT.findall(html.unescape(review_form(again))) == ["Wed 10/7", "Mon 10/5"]
+    assert not any(BOTH_GO in lines for lines in said_where_it_goes(again))
+
+
+@pytest.mark.parametrize("press", ["keep", "later"])
+def test_a_day_moved_apart_by_a_press_the_busy_store_refused_leaves_wednesday_s_date_left_out(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """A press moves Tuesday to a new assignment no other day goes to and the busy store
+    refuses its write (``busy_refused_with_tuesday_moved``). Tuesday shows a choice the
+    record doesn't hold, and the choices shown send no two days to one assignment, so the
+    group can still save: Wednesday's destination still says its date is left out of the
+    save, on the card it is drawn with."""
+    _, returned, _ = busy_refused_with_tuesday_moved(tmp_path, monkeypatch, press, '{"new":3}')
+
+    form = html.unescape(review_form(returned))
+    said = said_where_it_goes(returned)
+    assert not any("both go to" in line for lines in said for line in lines)
+    assert "Not saved yet." in said[1]
+    assert LEFT_OUT.findall(form) == ["Wed 10/7", "Mon 10/5"]
+    # The line is on the destination Wednesday's card is drawn in, not only on the page.
+    wednesday = form.index("From screenshot 3, card 1")
+    [line] = re.findall(r"Wed 10/7 isn't saved[^<]*removed from Blossom", form)
+    stays = form.rindex("Assigned Thu 10/1 stays, as you chose.", 0, wednesday)
+    assert stays < form.index(line) < wednesday
+
+
+@pytest.mark.parametrize("press", ["keep", "later"])
+@pytest.mark.parametrize("refusal", ["busy", "ordinary"])
+def test_a_day_s_link_after_a_refused_press_reaches_the_line_about_kept_choices_before_an_offer(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str, refusal: str
+) -> None:
+    """Monday and Tuesday are kept on one new assignment and a third screenshot's card of the
+    same row, read under no day, on another. A press moves only that card onto the days'
+    assignment and is refused, by the busy store (503) or for the Reading Log card's emptied
+    Class box (422): nothing is stored. The record still refuses the two days and makes its
+    five offers, and each day still links to them. What the link reaches begins with the one
+    line saying the offers are the kept choices', before the first offer, and holds every
+    "Use this change" button."""
+    card = homework_card(footer="Due (10/9/2026)")
+    log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
+
+    def read_under(*headings: str) -> dict[str, Any]:
+        return homework_answer(
+            headings=[{"text": text, "y": 150, "uncertain": None} for text in headings],
+            cards=[card, log] if headings == ("Monday 10/5/2026",) else [card],
+        )
+
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(
+            browser,
+            monkeypatch,
+            (RED, read_under("Monday 10/5/2026")),
+            (BLUE, read_under("Tuesday 10/6/2026")),
+            (GREEN, read_under()),
+        )
+        page = import_review_cases.her_name_answered(browser, draft_id, page)
+        [row] = fields_named(review_form(page), "answer:split:")
+        keep(browser, draft_id, ("split", row, json.dumps("split")))
+        split = browser.get(f"/parent/imports/{draft_id}").text
+        monday, tuesday, undated = sorted(
+            name for name in fields_named(review_form(split), "answer:destination:") if "|" in name
+        )
+        assert undated.endswith("|due")
+        keep(
+            browser,
+            draft_id,
+            ("destination", monday, '{"new":1}'),
+            ("destination", tuesday, '{"new":1}'),
+            ("destination", undated, '{"new":3}'),
+        )
+        kept = browser.get(f"/parent/imports/{draft_id}").text
+        before = stored_answers(browser, draft_id)
+        choose = {f"answer:destination:{undated}": '{"new":1}'}
+        if refusal == "busy":
+            drafts = state_of(browser).import_drafts
+            put_back = restored(drafts, FAILED_WRITES[press], busy_store(StoreBusy))
+            answer = send(browser, draft_id, page_post(kept, press, choose=choose))
+            put_back()
+            assert answer.status_code == 503
+            assert says(answer.text, imports.PRESS_SAID[f"{press}_failed"])
+            returned = answer.text
+        else:
+            returned = refused_for_another_card(browser, draft_id, kept, press, choose)
+        after = stored_answers(browser, draft_id)
+
+    assert after == before
+    assert KEPT_EARLIER not in html.unescape(review_form(kept))
+    form = review_form(returned)
+    said = said_where_it_goes(returned)
+    assert BOTH_GO in said[0]
+    assert BOTH_GO in said[1]
+    assert "Not saved yet." in said[2]
+    links = links_to_changes(returned)
+    assert [href for href, _ in links] == ["#changes-1", "#changes-1"]
+    assert "Mon 10/5" in links[0][1]
+    assert "Tue 10/6" in links[1][1]
+    reached = inside(form, "changes-1")
+    assert reached.lstrip().startswith(f'<p class="note">{KEPT_EARLIER}</p>')
+    assert reached.index(KEPT_EARLIER) < reached.index("Use this change")
+    assert html.unescape(form).count(KEPT_EARLIER) == 1
+    assert reached.count("Use this change") == form.count("Use this change") == 5
+
+
 # ------------------------------------------------------------------ the review's presses
 
 
