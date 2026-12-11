@@ -63,6 +63,22 @@ PARENT_PASSPHRASE_VARIABLE = "BLOSSOM_PARENT_PASSPHRASE"  # noqa: S105
 PASSPHRASE_MINIMUM = 12
 """The fewest characters a passphrase may have: every device on the home network can try one."""
 ANTHROPIC_API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
+CHECK_IN_TRIAL_VARIABLE = "BLOSSOM_CHECK_IN_TRIAL"
+CHECK_IN_PUSH_VARIABLE = "BLOSSOM_CHECK_IN_PUSH"
+CHECK_IN_CONTACT_VARIABLE = "BLOSSOM_CHECK_IN_CONTACT"
+CHECK_IN_STAND_IN = "stand-in"
+"""The push setting that sends nothing: what would have been sent is recorded instead."""
+CHECK_IN_APPLE = "apple"
+"""The push setting that sends a reminder to Apple's push service."""
+CHECK_IN_PUSH_VALUES = (CHECK_IN_STAND_IN, CHECK_IN_APPLE)
+CHECK_IN_CONTACT_STARTS = ("mailto:", "https:")
+"""How a contact for the push service begins: an address to write to, or a page."""
+HOUSEHOLD_COOKIE = "blossom_household"
+"""The name of the cookie a household's sign-in is remembered in."""
+TRIAL_COOKIE = "__Host-blossom_trial"
+"""The name of the sign-in cookie on a check-in trial copy. The prefix makes a browser keep
+it only when it is marked secure, has the path ``/`` and names no domain, so it is sent to
+the trial copy's own host over TLS and nowhere else."""
 
 YES_VALUES = frozenset({"1", "true", "yes", "on"})
 NO_VALUES = frozenset({"0", "false", "no", "off"})
@@ -215,11 +231,34 @@ class Settings:
     """From ``BLOSSOM_PARENT_PASSPHRASE``. Set both or neither: one alone would
     leave one of the two people unable to sign in, so the app refuses to start.
     Each must have at least ``PASSPHRASE_MINIMUM`` characters, refused by name."""
+    check_in_trial: bool = False
+    """From ``BLOSSOM_CHECK_IN_TRIAL``. True turns the homework check-in trial on. It runs
+    only as a sample with both passphrases set, and is refused beside ``test_copy``. Off,
+    nothing of the trial is mounted, stored or served."""
+    check_in_push: str = CHECK_IN_STAND_IN
+    """From ``BLOSSOM_CHECK_IN_PUSH``, read only while the trial is on: ``stand-in``, which
+    sends nothing, or ``apple``, which needs ``check_in_contact``. Anything else is refused
+    by name."""
+    check_in_contact: str | None = None
+    """From ``BLOSSOM_CHECK_IN_CONTACT``, read only while the trial is on: the ``mailto:`` or
+    ``https:`` contact a push service is given with each reminder."""
 
     @property
     def household_sign_in(self) -> bool:
         """Whether the pages ask who is there. True when both passphrases are set."""
         return self.student_passphrase is not None and self.parent_passphrase is not None
+
+    @property
+    def sign_in_cookie(self) -> str:
+        """The name of the one cookie a sign-in is read from: the trial's own while the
+        check-in trial is on, the household's otherwise."""
+        return TRIAL_COOKIE if self.check_in_trial else HOUSEHOLD_COOKIE
+
+    @property
+    def sign_in_cookie_secure(self) -> bool:
+        """Whether the sign-in cookie is marked secure: only while the check-in trial is on,
+        which is reached over TLS. A household's home network carries plain HTTP."""
+        return self.check_in_trial
 
     @property
     def instance_label(self) -> str | None:
@@ -274,6 +313,8 @@ class Settings:
                     "a few plain words is the shape"
                 )
                 raise ValueError(msg)
+        if self.check_in_trial:
+            self._refuse_a_trial_out_of_place()
         if self.today is not None and not (
             date.min + CALENDAR_MARGIN <= self.today <= date.max - CALENDAR_MARGIN
         ):
@@ -290,6 +331,45 @@ class Settings:
                 f"{TOO_MUCH_MINUTES_VARIABLE} must be a positive number of minutes less than "
                 f"{EVENING_MINUTES_VARIABLE}, got {self.too_much_minutes} against "
                 f"{self.evening_minutes}"
+            )
+            raise ValueError(msg)
+
+    def _refuse_a_trial_out_of_place(self) -> None:
+        """Refuse the check-in trial anywhere but a sample with a sign-in, and a push setting
+        it cannot use, each by the variable's name."""
+        if self.test_copy:
+            msg = (
+                f"{CHECK_IN_TRIAL_VARIABLE} cannot be on beside {TEST_COPY_VARIABLE}: the "
+                "check-in trial runs on a synthetic week, never on a copy of the family's "
+                "own state"
+            )
+            raise ValueError(msg)
+        if not self.sample:
+            msg = (
+                f"{CHECK_IN_TRIAL_VARIABLE} needs {SAMPLE_VARIABLE} on: the check-in trial "
+                "runs only on a synthetic week"
+            )
+            raise ValueError(msg)
+        if not self.household_sign_in:
+            msg = (
+                f"{CHECK_IN_TRIAL_VARIABLE} needs {STUDENT_PASSPHRASE_VARIABLE} and "
+                f"{PARENT_PASSPHRASE_VARIABLE} set: the check-in is hers alone, so the trial "
+                "has to know who is there"
+            )
+            raise ValueError(msg)
+        if self.check_in_push not in CHECK_IN_PUSH_VALUES:
+            msg = (
+                f"{CHECK_IN_PUSH_VARIABLE} must be {CHECK_IN_STAND_IN} or {CHECK_IN_APPLE}, "
+                f"got {self.check_in_push!r}"
+            )
+            raise ValueError(msg)
+        if self.check_in_push == CHECK_IN_APPLE and not (
+            self.check_in_contact is not None
+            and self.check_in_contact.startswith(CHECK_IN_CONTACT_STARTS)
+        ):
+            msg = (
+                f"{CHECK_IN_PUSH_VARIABLE} is {CHECK_IN_APPLE}, so {CHECK_IN_CONTACT_VARIABLE} "
+                "must be set to a contact that starts mailto: or https:"
             )
             raise ValueError(msg)
 
@@ -384,6 +464,11 @@ class Settings:
             # by its own name.
             return typed if typed.is_absolute() else REPOSITORY_ROOT / typed
 
+        # The push setting and its contact are the trial's alone: read while it is on, and
+        # left unread, whatever they hold, while it is off.
+        check_in_trial = flag(CHECK_IN_TRIAL_VARIABLE)
+        push = secret(CHECK_IN_PUSH_VARIABLE) if check_in_trial else None
+
         return cls(
             fixture_path=optional_path(FIXTURE_PATH_VARIABLE),
             database_path=state(DATABASE_PATH_VARIABLE, "blossom.sqlite3"),
@@ -399,6 +484,9 @@ class Settings:
             screenshot_import=flag(SCREENSHOT_IMPORT_VARIABLE),
             student_passphrase=secret(STUDENT_PASSPHRASE_VARIABLE),
             parent_passphrase=secret(PARENT_PASSPHRASE_VARIABLE),
+            check_in_trial=check_in_trial,
+            check_in_push=CHECK_IN_STAND_IN if push is None else push.lower(),
+            check_in_contact=secret(CHECK_IN_CONTACT_VARIABLE) if check_in_trial else None,
         )
 
 

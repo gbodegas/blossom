@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Form, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from blossom.dependencies import ApplicationState, get_application_state
-from blossom.household import COOKIE, SESSION_SECONDS, device_of, home_of, issue, role_for
+from blossom.household import SESSION_SECONDS, device_of, home_of, issue, role_for
 from blossom.principals import Principal
 from blossom.routes.forms import FormRoute
 from blossom.templating import page_templates
@@ -132,7 +132,13 @@ def take_passphrase(
     destination = next_place(next) or home_of(role)
     response = RedirectResponse(destination, status_code=status.HTTP_303_SEE_OTHER)
     response.set_cookie(
-        COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="lax", path="/"
+        state.settings.sign_in_cookie,
+        token,
+        max_age=SESSION_SECONDS,
+        httponly=True,
+        samesite="lax",
+        path="/",
+        secure=state.settings.sign_in_cookie_secure,
     )
     return response
 
@@ -148,8 +154,10 @@ router.add_api_route(
 
 
 @router.post("/sign-out", include_in_schema=False)
-def sign_out() -> Response:
+def sign_out(state: State) -> Response:
     """Forget who was here, on this device only."""
     response = RedirectResponse("/sign-in", status_code=status.HTTP_303_SEE_OTHER)
-    response.delete_cookie(COOKIE, path="/")
+    response.delete_cookie(
+        state.settings.sign_in_cookie, path="/", secure=state.settings.sign_in_cookie_secure
+    )
     return response

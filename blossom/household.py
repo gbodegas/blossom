@@ -48,11 +48,17 @@ from starlette.types import ASGIApp
 
 from blossom.principals import Principal
 from blossom.routes.navigation import asked_address
-from blossom.settings import Settings
+from blossom.settings import HOUSEHOLD_COOKIE, Settings
+from blossom.settings import TRIAL_COOKIE as TRIAL_COOKIE
 from blossom.stores.paths import SECRET_NAME, refuse_unsafe_path
 from blossom.templating import page_templates
 
-COOKIE: Final = "blossom_household"
+COOKIE: Final = HOUSEHOLD_COOKIE
+"""The household's sign-in cookie. A check-in trial copy reads ``TRIAL_COOKIE`` in its
+place; ``Settings.sign_in_cookie`` names the one in use."""
+SIGN_INS_END_ATTRIBUTE: Final = "check_in_sign_ins_end_before"
+"""Where the application keeps, while the check-in trial is on, the reader of the time
+before which her sign-ins have ended."""
 SESSION_SECONDS: Final = 30 * 24 * 60 * 60
 """A sign-in lasts a month, then asks again."""
 SECRET_LENGTH: Final = 64
@@ -179,7 +185,11 @@ def issue(role: Principal, key: bytes, now: datetime) -> str:
 
 
 def read_token(
-    token: str | None, keys: Mapping[Principal, bytes], now: datetime
+    token: str | None,
+    keys: Mapping[Principal, bytes],
+    now: datetime,
+    *,
+    ended_before: Mapping[Principal, int] | None = None,
 ) -> Principal | None:
     """Who a token names, or ``None`` for one missing, altered, aged out, dated ahead, or odd.
 
@@ -187,6 +197,10 @@ def read_token(
     token signed with one person's key never names the other. A token dated
     further ahead than a slightly fast clock explains is refused too, so a
     clock set far ahead and put right cannot stretch the month.
+
+    ``ended_before`` gives, for a person, the earliest issue time still accepted, in whole
+    seconds since the epoch: a token of that person issued before it names no one. A person
+    it leaves out, and every token when it is not given, is read by the rules above alone.
     """
     # A cookie can carry any characters; the hash and the comparison take
     # ASCII only, so anything else is refused here rather than raised there.
@@ -210,6 +224,10 @@ def read_token(
     age = int(now.timestamp()) - int(issued)
     if age > SESSION_SECONDS or age < -SKEW_SECONDS:
         return None
+    if ended_before is not None:
+        earliest = ended_before.get(Principal(role))
+        if earliest is not None and int(issued) < earliest:
+            return None
     return Principal(role)
 
 
@@ -571,13 +589,30 @@ class HouseholdGate(BaseHTTPMiddleware):
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    def ended_before(self, request: Request) -> Mapping[Principal, int] | None:
+        """The time before which her sign-ins have ended, on a check-in trial copy that has
+        ended some; ``None`` otherwise. With the trial off nothing is looked up, and only
+        her sign-ins can be ended."""
+        if not self.settings.check_in_trial:
+            return None
+        read: Callable[[], int | None] | None = getattr(
+            request.app.state, SIGN_INS_END_ATTRIBUTE, None
+        )
+        earliest = None if read is None else read()
+        return None if earliest is None else {Principal.STUDENT: earliest}
+
     async def answer(
         self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         """The answer before it is marked: the page or call asked for, or the gate's own."""
         path = request.url.path
         keys: Mapping[Principal, bytes] = request.app.state.household_keys
-        role = read_token(request.cookies.get(COOKIE), keys, datetime.now(UTC))
+        role = read_token(
+            request.cookies.get(self.settings.sign_in_cookie),
+            keys,
+            datetime.now(UTC),
+            ended_before=self.ended_before(request),
+        )
         request.state.household = role
         if path.startswith(OPEN_PREFIXES):
             return await call_next(request)
