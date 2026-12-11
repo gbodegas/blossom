@@ -1,0 +1,113 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Copyright (C) 2026 Gerardo Bodegas Martinez -#}
+{% extends "base.html" %}
+{% set page = "parent" %}
+{% block title %}Blossom - Check-in trial{% endblock %}
+{#
+  The check-in trial page, drawn only on a check-in trial copy and only for a
+  parent: what the daily homework check-in keeps and decides as things stand,
+  and the buttons a tester needs. Every fact is handed in already worded. A
+  device is named by its push service's host and the start of its id; its
+  address, key and secret are never handed to this page. Each button is a
+  plain form that comes back here, and the sentence at the top says what the
+  press did.
+#}
+{% block content %}
+  <h1>Check-in trial</h1>
+  {% for line in said %}
+    <p class="note" role="status">{{ line }}</p>
+  {% endfor %}
+  <section class="panel">
+    <h2>Enrolled device</h2>
+    {% if device %}
+      <ul>
+        <li>{% if device.host %}Push service host: {{ device.host }}{% else %}{{ no_host }}{% endif %}</li>
+        <li>Device id starts with {{ device.id }}</li>
+        <li>Enrolled {{ device.enrolled }}</li>
+      </ul>
+    {% else %}
+      <p>{{ no_device }}</p>
+    {% endif %}
+  </section>
+  <section class="panel">
+    <h2>Open now</h2>
+    <p>Today is {{ today }}, {% if school_day %}a school day{% else %}not a school day{% endif %}.</p>
+    {% if rows %}
+      <ul>
+        {% for row in rows %}
+          <li><strong>{{ row.title }}</strong> {{ row.state }}</li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>Nothing is on today's list.</p>
+    {% endif %}
+    <p>{% if completed %}Completed today, {{ completed }}.{% else %}Not completed today.{% endif %}</p>
+    <p>{% if reminded %}Reminded today, {{ reminded }}.{% else %}Not reminded today.{% endif %}</p>
+    <p>Badge by the rule: {{ badge }}.</p>
+  </section>
+  <section class="panel">
+    <h2>Today's acknowledgments</h2>
+    {% if acknowledged %}
+      <ul>
+        {% for line in acknowledged %}
+          <li>{{ line }}</li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>None today.</p>
+    {% endif %}
+  </section>
+  <section class="panel">
+    <h2>Reminder</h2>
+    <form method="post" action="{{ send }}" class="action">
+      <button type="submit">Send today's reminder now</button>
+    </form>
+    {% if sends %}
+      <p>Last send: {{ sends[0] }}</p>
+      {% if sends|length > 1 %}
+        <p class="note">The sends before it, newest first:</p>
+        <ul>
+          {% for line in sends[1:] %}
+            <li>{{ line }}</li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    {% else %}
+      <p>Nothing has been sent.</p>
+    {% endif %}
+  </section>
+  <section class="panel">
+    <h2>Status refreshes</h2>
+    {% if refreshes %}
+      <ul>
+        {% for line in refreshes %}
+          <li>{{ line }}</li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>No device has asked for the check-in's status.</p>
+    {% endif %}
+    <p class="note">Kept in memory: a restart clears this list and the drop switch.</p>
+  </section>
+  <section class="panel">
+    <h2>Tester actions</h2>
+    <div class="actions">
+      <form method="post" action="{{ end_sign_ins }}" class="action">
+        <button type="submit" class="secondary">End her sign-ins</button>
+      </form>
+      <form method="post" action="{{ clear_today }}" class="action">
+        <button type="submit" class="secondary">Clear today's acknowledgments and completion</button>
+      </form>
+      <form method="post" action="{{ drop_next }}" class="action">
+        <button type="submit" class="secondary">Drop the next response once</button>
+      </form>
+      <form method="post" action="{{ add_assignment }}" class="action">
+        <button type="submit" class="secondary">Add one made-up assignment</button>
+      </form>
+    </div>
+    <p class="note">Sign-ins name no device, so this ends all of hers on this copy.</p>
+    <p class="note">Clearing removes the day's whole row. This also clears today's reminder mark.</p>
+    <p class="note">A dropped response is her next review press alone: it is saved, then answered with an error on purpose.</p>
+    <p class="note">An added assignment is for the class Trial and due today.</p>
+  </section>
+{% endblock %}

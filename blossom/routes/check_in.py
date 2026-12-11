@@ -259,9 +259,12 @@ def read_record(state: ApplicationState) -> Everything:
         return read_everything(state.project_state, state.project_state)
 
 
-def evaluate(state: ApplicationState, everything: Everything, today: date) -> Evaluation:
+def evaluate(
+    state: ApplicationState, everything: Everything, today: date, *, record: bool = True
+) -> Evaluation:
     """Today's check-in from one reading of the record, with completion recorded when this
-    evaluation is the one that finds the day complete.
+    evaluation is the one that finds the day complete. With ``record`` false nothing is
+    written: the trial page looks at the day without being the one that completes it.
 
     Her week calls this from a worker thread, where the decision lock cannot be taken. The
     completion write is safe without it: the store keeps the first completion of a day and
@@ -272,7 +275,7 @@ def evaluate(state: ApplicationState, everything: Everything, today: date) -> Ev
     device = store.device()
     check_in = todays_check_in(everything, today, store.acknowledged(today))
     day = store.day(today)
-    if completes(
+    if record and completes(
         check_in, enrolled=device is not None, already_completed=day.completed_at is not None
     ):
         store.mark_completed(today, state.real_clock.now(), check_in.listed)

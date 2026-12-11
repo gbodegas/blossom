@@ -32,6 +32,7 @@ from blossom.household import HouseholdGate
 from blossom.routes import (
     captures,
     check_in,
+    check_in_trial_page,
     grades,
     hand_in,
     household,
@@ -296,6 +297,7 @@ def create_app(
     # a check-in with.
     if resolved.check_in_trial:
         app.include_router(check_in.router)
+        app.include_router(check_in_trial_page.router)
         setattr(app.state, student.CHECK_IN_PAGE, check_in.her_week)
     app.include_router(verifier.router)
     app.add_exception_handler(FormUnreadable, unreadable_form(resolved.page_marks))
