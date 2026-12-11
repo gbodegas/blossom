@@ -41,6 +41,7 @@ ALLOWED_IMPORTS: dict[str, str] = {
         "the async layer under Starlette; shields a decision lock's wait for a worker's call "
         "from a repeated cancel; it can open sockets, so it is confined, see NETWORK_CAPABLE"
     ),
+    "argparse": "standard library; reads the check-in trial launcher's command line",
     "asyncio": "standard library; the lock around decisions and her signals; the sweep schedule",
     "base64": (
         "standard library; encodes a prepared screenshot for the one request that sends it to "
@@ -147,6 +148,11 @@ ALLOWED_IMPORTS: dict[str, str] = {
         "student line"
     ),
     "uuid": "standard library",
+    "uvicorn": (
+        "the server the application runs under; imported only by the check-in trial "
+        "launcher, which starts it over TLS; it opens a listening socket, so it is "
+        "confined, see NETWORK_CAPABLE"
+    ),
     "zlib": "standard library; packs the list a review page signs, and reads it back in memory",
     "zoneinfo": "standard library; resolves the household zone, backed by tzdata",
 }
@@ -161,6 +167,7 @@ NETWORK_CAPABLE: dict[str, frozenset[str]] = {
     "httpx": frozenset({"anthropic_client.py", "web_push.py"}),
     "langchain_anthropic": frozenset({"anthropic_client.py"}),
     "langsmith": frozenset({"settings.py"}),
+    "uvicorn": frozenset({"check_in_trial.py"}),
 }
 
 # Storage drivers and the checkpoint saver, mapped to the one module that may
