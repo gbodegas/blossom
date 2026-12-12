@@ -398,7 +398,7 @@ def test_a_send_press_applies_the_rule_and_says_what_came_of_it(parent: TestClie
     assert "delivered" not in page.lower()
     page = pressed(parent, PRESSES[0])
     assert len(stand_in(parent).sent) == 1
-    assert said(page) == ["Today already had its reminder, so nothing more was sent."]
+    assert said(page) == ["Blossom already tried to send today's reminder."]
     # Up to date: every row Done since yesterday, and nothing kept about today.
     kept(parent).clear_day(TODAY)
     state = state_of(parent)

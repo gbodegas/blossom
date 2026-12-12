@@ -387,17 +387,20 @@ def test_the_reminder_is_these_exact_bytes_with_a_badge_and_without() -> None:
 
     assert with_badge == (
         b'{"web_push":8030,"notification":{"title":"Blossom","body":"Time for your check-in.",'
-        b'"navigate":"https://blossom.example.test/student/due-this-week?check_in=open#check-in",'
-        b'"app_badge":"1"}}'
+        b'"navigate":"https://blossom.example.test/student/due-this-week?check_in=open#check-in"},'
+        b'"app_badge":"1"}'
     )
     assert without == (
         b'{"web_push":8030,"notification":{"title":"Blossom","body":"Time for your check-in.",'
         b'"navigate":"https://blossom.example.test/student/due-this-week?check_in=open#check-in"}}'
     )
     read: dict[str, Any] = json.loads(with_badge)
-    assert list(read) == ["web_push", "notification"]
-    assert list(read["notification"]) == ["title", "body", "navigate", "app_badge"]
-    assert list(json.loads(without)["notification"]) == ["title", "body", "navigate"]
+    assert list(read) == ["web_push", "notification", "app_badge"]
+    assert list(read["notification"]) == ["title", "body", "navigate"]
+    assert read["app_badge"] == "1"
+    plain: dict[str, Any] = json.loads(without)
+    assert list(plain) == ["web_push", "notification"]
+    assert plain["notification"] == read["notification"]
     assert web_push.TITLE == "Blossom"
     assert web_push.BODY == "Time for your check-in."
 

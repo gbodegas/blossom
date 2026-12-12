@@ -240,8 +240,8 @@ def test_the_reminder_is_the_declarative_message_with_a_badge_sent_once(
     assert opened(request.body) == (
         b'{"web_push":8030,"notification":{"title":"Blossom","body":"Time for your check-in.",'
         b'"navigate":"https://blossom.example.test:8001'
-        b'/student/due-this-week?check_in=open#check-in",'
-        b'"app_badge":"1"}}'
+        b'/student/due-this-week?check_in=open#check-in"},'
+        b'"app_badge":"1"}'
     )
     headers = headers_of(request)
     assert (headers["TTL"], headers["Topic"], headers["Urgency"]) == ("18000", "check-in", "normal")
@@ -276,11 +276,13 @@ def test_a_test_message_has_no_badge_and_goes_once_a_minute(hers: TestClient) ->
         "said": "Simulated: nothing was sent to Apple, and no test will arrive."
     }
     (request,) = stand_in(hers).sent
-    message = json.loads(opened(request.body))
-    assert message["notification"] == {
-        "title": "Blossom",
-        "body": "Time for your check-in.",
-        "navigate": f"{OPENS_AT}/student/due-this-week?check_in=open#check-in",
+    assert json.loads(opened(request.body)) == {
+        "web_push": 8030,
+        "notification": {
+            "title": "Blossom",
+            "body": "Time for your check-in.",
+            "navigate": f"{OPENS_AT}/student/due-this-week?check_in=open#check-in",
+        },
     }
     headers = headers_of(request)
     assert (headers["TTL"], headers["Topic"]) == ("60", "check-in-test")
