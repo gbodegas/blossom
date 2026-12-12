@@ -33,6 +33,7 @@ from blossom.settings import (
 from blossom.stores.check_in import CheckInStore, device_id_of
 from blossom.stores.project_state import Assignment
 from blossom.web_push import (
+    APPLE,
     ApplePushTransport,
     PushAnswer,
     PushRequest,
@@ -51,6 +52,9 @@ from tests.support import (
 )
 
 SECURE_ORIGIN = "https://testserver"
+OPENS_AT = "https://blossom.example.test:8001"
+"""The address the trial copy is set to open its reminders at: not the one these tests
+reach it by, so a test that finds it in a message knows where it came from."""
 TODAY = date(2026, 8, 19)
 """A Wednesday: a school day, and the day the fixtures are pinned to."""
 FOUR_O_CLOCK = datetime(2026, 8, 19, 20, 0, tzinfo=UTC)
@@ -120,6 +124,7 @@ def hers() -> Iterator[TestClient]:
             STUDENT_PASSPHRASE_VARIABLE: HERS,
             PARENT_PASSPHRASE_VARIABLE: THEIRS,
             "BLOSSOM_TODAY": TODAY.isoformat(),
+            "BLOSSOM_CHECK_IN_ADDRESS": OPENS_AT,
         }
     )
     app = create_app(settings, real_clock=fixture_clock(FOUR_O_CLOCK))
@@ -152,11 +157,11 @@ def with_transport(client: TestClient, transport: PushTransport) -> None:
     setattr(client.app.state, STATE_ATTRIBUTE, state)  # type: ignore[attr-defined]
 
 
-def reminder(client: TestClient, origin: str = SECURE_ORIGIN) -> routes.Sent:
+def reminder(client: TestClient) -> routes.Sent:
     """Press for today's reminder, as the trial page does, on the application's own loop."""
     assert client.portal is not None
     sent: routes.Sent = client.portal.call(
-        partial(routes.send_reminder, state_of(client), test=False, origin=origin)
+        partial(routes.send_reminder, state_of(client), test=False)
     )
     return sent
 
@@ -229,12 +234,13 @@ def test_the_reminder_is_the_declarative_message_with_a_badge_sent_once(
     enrolled(hers)
     sent = reminder(hers)
     assert (sent.decision, sent.outcome) == (rules.SEND, "accepted")
-    assert "delivered" not in sent.said
+    assert sent.said == "Simulated: nothing was sent to Apple, and no reminder will arrive."
     (request,) = stand_in(hers).sent
     assert request.endpoint == ENDPOINT
     assert opened(request.body) == (
         b'{"web_push":8030,"notification":{"title":"Blossom","body":"Time for your check-in.",'
-        b'"navigate":"https://testserver/student/due-this-week?check_in=open#check-in",'
+        b'"navigate":"https://blossom.example.test:8001'
+        b'/student/due-this-week?check_in=open#check-in",'
         b'"app_badge":"1"}}'
     )
     headers = headers_of(request)
@@ -245,9 +251,15 @@ def test_the_reminder_is_the_declarative_message_with_a_badge_sent_once(
     assert (claims["aud"], claims["sub"]) == ("https://web.push.apple.com", routes.STAND_IN_CONTACT)
     assert kept(hers).day(TODAY).reminded_at == FOUR_O_CLOCK
     (row,) = kept(hers).sends()
-    assert (row.kind, row.answer, row.reason) == ("reminder", "accepted", None)
+    assert (row.kind, row.via, row.answer, row.reason) == (
+        "reminder",
+        "simulated",
+        "accepted",
+        None,
+    )
     assert (row.expires_at - row.sent_at).total_seconds() == 18000
-    assert hers.get("/student/check-in/status").json()["badge"] == 1
+    named = {routes.DEVICE_HEADER: device_id_of(ENDPOINT)}
+    assert hers.get("/student/check-in/status", headers=named).json()["badge"] == 1
     second = reminder(hers)
     assert (second.decision, second.outcome) == (rules.ALREADY_REMINDED, None)
     assert len(stand_in(hers).sent) == 1
@@ -260,20 +272,24 @@ def test_a_test_message_has_no_badge_and_goes_once_a_minute(hers: TestClient) ->
     enrolled(hers)
     first = hers.post(TEST)
     assert first.status_code == 200
-    assert first.json() == {"said": "Test sent. It should arrive within a minute."}
+    assert first.json() == {
+        "said": "Simulated: nothing was sent to Apple, and no test will arrive."
+    }
     (request,) = stand_in(hers).sent
     message = json.loads(opened(request.body))
     assert message["notification"] == {
         "title": "Blossom",
         "body": "Time for your check-in.",
-        "navigate": "https://testserver/student/due-this-week?check_in=open#check-in",
+        "navigate": f"{OPENS_AT}/student/due-this-week?check_in=open#check-in",
     }
     headers = headers_of(request)
     assert (headers["TTL"], headers["Topic"]) == ("60", "check-in-test")
     assert kept(hers).day(TODAY).reminded_at is None
     soon = hers.post(TEST)
     assert soon.status_code == 429
-    assert soon.json() == {"said": "A test was sent less than a minute ago. Try again in a minute."}
+    assert soon.json() == {
+        "said": "The last test was less than a minute ago. Try again in a minute."
+    }
     assert len(stand_in(hers).sent) == 1
     assert [row.kind for row in kept(hers).sends()] == ["test"]
 
@@ -285,7 +301,9 @@ def test_a_test_the_service_refuses_or_never_answers_is_never_called_sent(
     with_transport(hers, StandInTransport([PushAnswer("unknown", None, gone=False)]))
     unknown = hers.post(TEST)
     assert unknown.status_code == 200
-    assert unknown.json() == {"said": "Blossom could not tell whether the test went through."}
+    assert unknown.json() == {
+        "said": "Simulated: the test got no answer. Nothing was sent to Apple."
+    }
 
 
 def test_an_unknown_answer_keeps_the_day_reminded_and_nothing_is_sent_twice(
@@ -329,6 +347,8 @@ def test_a_refusal_clears_the_reminder_mark_and_a_gone_device_is_removed(
 class Breaks:
     """A transport that fails partway, after the message may have left."""
 
+    via = APPLE
+
     def __init__(self) -> None:
         self.asked = 0
 
@@ -352,15 +372,89 @@ def test_a_send_that_breaks_midway_leaves_an_unknown_row_and_is_not_repeated(
     assert transport.asked == 1
 
 
-def test_a_reminder_needs_an_https_address_to_open_and_a_school_day(hers: TestClient) -> None:
+def test_a_message_opens_the_set_address_whoever_presses_and_wherever_from(
+    hers: TestClient,
+) -> None:
+    """A parent presses from an address of this machine and she from another: what either
+    message opens is the one address the trial copy was started with."""
     enrolled(hers)
-    for origin in ("http://testserver", "https://[::1]:8001", "https://testserver/path"):
-        plain = reminder(hers, origin)
-        assert (plain.decision, plain.outcome) == (routes.NOT_HTTPS, None)
-        assert plain.said == "A reminder needs an https address to open, so nothing was sent."
-    assert stand_in(hers).sent == []
-    assert kept(hers).sends() == []
-    assert kept(hers).day(TODAY).reminded_at is None
+    for origin, passphrase, press in (
+        ("https://127.0.0.1:8001", THEIRS, "/parent/check-in-trial/send"),
+        ("https://localhost:8001", HERS, TEST),
+    ):
+        device = TestClient(
+            hers.app, base_url=origin, follow_redirects=False, headers={"Origin": origin}
+        )
+        signed_in(device, passphrase)
+        assert device.post(press).status_code in (200, 303)
+    opened_at = [
+        json.loads(opened(request.body))["notification"]["navigate"]
+        for request in stand_in(hers).sent
+    ]
+    assert opened_at == [f"{OPENS_AT}/student/due-this-week?check_in=open#check-in"] * 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "test", "apples", "simulated"),
+    [
+        (
+            PushAnswer("accepted", None, gone=False),
+            True,
+            "Apple accepted the test. It should arrive within a minute.",
+            "Simulated: nothing was sent to Apple, and no test will arrive.",
+        ),
+        (
+            PushAnswer("accepted", None, gone=False),
+            False,
+            "Apple accepted the reminder.",
+            "Simulated: nothing was sent to Apple, and no reminder will arrive.",
+        ),
+        (
+            PushAnswer("refused", "403 BadJwtToken", gone=False),
+            True,
+            "Apple refused the test: 403 BadJwtToken.",
+            "Simulated refusal of the test: 403 BadJwtToken. Nothing was sent to Apple.",
+        ),
+        (
+            PushAnswer("refused", None, gone=False),
+            False,
+            "Apple refused the reminder: no reason given.",
+            "Simulated refusal of the reminder: no reason given. Nothing was sent to Apple.",
+        ),
+        (
+            PushAnswer("unknown", None, gone=False),
+            True,
+            "Blossom could not tell whether Apple accepted the test.",
+            "Simulated: the test got no answer. Nothing was sent to Apple.",
+        ),
+        (
+            PushAnswer("unknown", None, gone=False),
+            False,
+            "Blossom could not tell whether Apple accepted the reminder.",
+            "Simulated: the reminder got no answer. Nothing was sent to Apple.",
+        ),
+    ],
+)
+def test_every_answer_names_apple_or_says_it_was_simulated(
+    hers: TestClient, answer: PushAnswer, test: bool, apples: str, simulated: str
+) -> None:
+    """The same answer from the two transports is told apart in words, and each send is kept
+    with the transport it went by."""
+
+    class Apples(StandInTransport):
+        via = APPLE
+
+    enrolled(hers)
+    for transport, said in ((Apples([answer]), apples), (StandInTransport([answer]), simulated)):
+        with_transport(hers, transport)
+        kept(hers).clear_day(TODAY)
+        kept(hers).enroll(ENDPOINT, P256DH, padless(AUTH), FOUR_O_CLOCK)
+        assert hers.portal is not None
+        sent: routes.Sent = hers.portal.call(
+            partial(routes.send_reminder, state_of(hers), test=test)
+        )
+        assert sent.said == said
+        assert kept(hers).sends()[0].via == transport.via
 
 
 def test_no_log_line_of_a_whole_run_holds_an_address_a_key_a_token_or_homework(

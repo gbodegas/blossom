@@ -8,7 +8,8 @@ import json
 import pathlib
 import re
 import sqlite3
-from collections.abc import Iterator
+import threading
+from collections.abc import Iterable, Iterator
 from datetime import UTC, date, datetime
 from functools import partial
 from html import unescape
@@ -19,7 +20,9 @@ from jinja2 import Environment
 
 from blossom import check_in as rules
 from blossom.app import create_app
+from blossom.dependencies import ApplicationState
 from blossom.routes import check_in as routes
+from blossom.routes import student
 from blossom.routes.student import BAD_RETURN
 from blossom.settings import (
     CHECK_IN_TRIAL_VARIABLE,
@@ -28,10 +31,10 @@ from blossom.settings import (
     STUDENT_PASSPHRASE_VARIABLE,
     Settings,
 )
-from blossom.stores.check_in import CheckInStore
+from blossom.stores.check_in import CheckInStore, device_id_of
 from blossom.stores.project_state import Assignment, CouldNotSave
 from blossom.templating import page_templates
-from blossom.web_push import StandInTransport
+from blossom.web_push import StandInTransport, check_in_address
 from tests.support import (
     HERS,
     SAME_ORIGIN,
@@ -55,6 +58,8 @@ SECURE_ORIGIN = "https://testserver"
 TODAY = date(2026, 8, 19)
 """A Wednesday: a school day, and the day the fixtures are pinned to."""
 YESTERDAY = date(2026, 8, 18)
+NOON = datetime(2026, 8, 19, 16, 0, tzinfo=UTC)
+"""Noon of that day in the fixtures' zone."""
 WEEK = "/student/due-this-week"
 UNFOLDED = f"{WEEK}?check_in=open"
 STATUS = "/student/check-in/status"
@@ -111,6 +116,7 @@ def trial_settings() -> Settings:
             SAMPLE_VARIABLE: "yes",
             STUDENT_PASSPHRASE_VARIABLE: HERS,
             PARENT_PASSPHRASE_VARIABLE: THEIRS,
+            "BLOSSOM_CHECK_IN_ADDRESS": SECURE_ORIGIN,
             "BLOSSOM_TODAY": TODAY.isoformat(),
         }
     )
@@ -155,9 +161,11 @@ def kept(client: TestClient) -> CheckInStore:
     return store
 
 
-def status_of(client: TestClient) -> dict[str, object]:
-    """The status answer as her page's script reads it."""
-    answer = client.get(STATUS)
+def status_of(client: TestClient, endpoint: str | None = ENDPOINT) -> dict[str, object]:
+    """The status answer as her page's script reads it on the device ``endpoint`` belongs
+    to, the enrolled one unless told otherwise, or on one with no subscription."""
+    named = {} if endpoint is None else {routes.DEVICE_HEADER: device_id_of(endpoint)}
+    answer = client.get(STATUS, headers=named)
     assert answer.status_code == 200, answer.text
     read: dict[str, object] = answer.json()
     return read
@@ -345,11 +353,142 @@ def test_after_completion_added_work_is_shown_and_stays_quiet(hers: TestClient) 
     transport = state.push_transport
     assert isinstance(transport, StandInTransport)
     assert hers.portal is not None
-    result = hers.portal.call(
-        partial(routes.send_reminder, state, test=False, origin=SECURE_ORIGIN)
-    )
+    result = hers.portal.call(partial(routes.send_reminder, state, test=False))
     assert (result.decision, transport.sent) == (rules.COMPLETED, [])
     assert kept(hers).sends() == []
+
+
+def test_only_the_enrolled_device_is_answered_a_badge(hers: TestClient) -> None:
+    """A reminder is pending. Her other device, one that names no subscription, and one whose
+    place another took are each answered the same check-in and no badge."""
+    elsewhere = "https://web.push.apple.com/another-made-up-subscription"
+    kept(hers).mark_reminded(TODAY, datetime.now(UTC))
+    enrolled = status_of(hers)
+    assert (enrolled["badge"], enrolled["this_device"]) == (1, True)
+    for endpoint in (elsewhere, None):
+        other = status_of(hers, endpoint)
+        assert (other["badge"], other["this_device"], other["enrolled"]) == (0, False, True)
+        assert (other["open"], other["line"], other["block"]) == (
+            enrolled["open"],
+            enrolled["line"],
+            enrolled["block"],
+        )
+    garbled = hers.get(STATUS, headers={routes.DEVICE_HEADER: device_id_of(ENDPOINT).upper()})
+    assert garbled.json()["badge"] == 0
+    kept(hers).enroll(elsewhere, "made-up-key", "made-up-secret", datetime.now(UTC))
+    assert status_of(hers)["badge"] == 0
+    assert status_of(hers, elsewhere)["badge"] == 1
+
+
+def settled_but_unseen(client: TestClient) -> None:
+    """Acknowledge every open row directly, so the next evaluation is the one that finds the
+    day complete."""
+    state = state_of(client)
+    found = rules.todays_check_in(
+        routes.read_record(state), TODAY, kept(client).acknowledged(TODAY)
+    )
+    assert found.open
+    kept(client).acknowledge(
+        TODAY, [(row.assignment.assignment_id, row.standing_id) for row in found.open], NOON
+    )
+    assert kept(client).day(TODAY).completed_at is None
+
+
+@pytest.mark.parametrize("by", ["status", "week", "review", "reminder"])
+def test_homework_saved_while_the_day_is_judged_never_lands_inside_the_judgment(
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """A writer that holds no lock of the application, as a screenshot save's is, starts once
+    an evaluation has read the record. The completion it records must be one the record still
+    bears out: the new work lands after the mark, never between the reading and it."""
+    store, record = kept(hers), store_of(hers)
+    form = drawn(hers)
+    if by != "review":
+        settled_but_unseen(hers)
+    landed = threading.Event()
+    writers: list[threading.Thread] = []
+    read_days, mark = store.acknowledged, store.mark_completed
+    inside: list[bool] = []
+
+    def lands() -> None:
+        record.upsert_assignments([POSTER])
+        landed.set()
+
+    def acknowledged(day: date) -> frozenset[tuple[str, str | None]]:
+        if not writers:
+            writers.append(threading.Thread(target=lands))
+            writers[0].start()
+            landed.wait(0.2)
+        return read_days(day)
+
+    def mark_completed(day: date, now: datetime, listed: Iterable[str]) -> bool:
+        inside.append(landed.is_set())
+        return mark(day, now, listed)
+
+    monkeypatch.setattr(store, "acknowledged", acknowledged)
+    monkeypatch.setattr(store, "mark_completed", mark_completed)
+    if by == "status":
+        status_of(hers)
+    elif by == "week":
+        assert hers.get(WEEK, headers=PAGE).status_code == 200
+    elif by == "review":
+        assert hers.post(REVIEW, data=form).status_code == 303
+    else:
+        assert hers.portal is not None
+        hers.portal.call(partial(routes.send_reminder, state_of(hers), test=False))
+    writers[0].join(5)
+    assert landed.is_set()
+    assert inside == [False]
+    after = status_of(hers)
+    assert (after["open"], after["badge"]) == (1, 0)
+    assert str(after["line"]) == "Today's check-in: done. 1 added since your check-in."
+
+
+def test_homework_added_after_her_week_was_read_keeps_the_day_open(
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Her week reads the record, then draws. Homework that lands between the two is open on
+    the check-in she is shown, and the day is not marked complete from the earlier reading."""
+    settled_but_unseen(hers)
+    drawn_form = student.fresh_signal_form
+
+    def lands_first(state: ApplicationState, evening: date) -> student.SignalForm:
+        store_of(hers).upsert_assignments([POSTER])
+        return drawn_form(state, evening)
+
+    monkeypatch.setattr(student, "fresh_signal_form", lands_first)
+    page = hers.get(UNFOLDED, headers=PAGE).text
+    assert "Art: Color wheel poster" in words(page[page.index('id="check-in"') :])
+    assert kept(hers).day(TODAY).completed_at is None
+    assert status_of(hers)["done"] is False
+
+
+def test_a_signed_out_tap_on_a_reminder_comes_back_to_the_unfolded_check_in(
+    hers: TestClient,
+) -> None:
+    opens = check_in_address(SECURE_ORIGIN).removeprefix(SECURE_ORIGIN).partition("#")[0]
+    assert opens == UNFOLDED
+    nobody = device(hers.app, None)
+    asked = nobody.get(opens, headers=PAGE)
+    assert asked.status_code == 303
+    where = asked.headers["location"]
+    assert where.startswith("/sign-in?next=")
+    page = nobody.get(where, headers=PAGE).text
+    came_in = nobody.post(
+        "/sign-in", data={"passphrase": HERS, "next": unescape(hidden(page, "next"))}
+    )
+    assert came_in.status_code == 303
+    assert came_in.headers["location"] == UNFOLDED
+    assert 'id="check-in"' in nobody.get(came_in.headers["location"], headers=PAGE).text
+
+
+def test_the_rows_are_a_plain_list_and_change_is_a_full_height_link(hers: TestClient) -> None:
+    page = hers.get(UNFOLDED, headers=PAGE).text
+    block = page[page.index('id="check-in"') :]
+    block = block[: block.index("</section>")]
+    assert block.count('<ul class="compact-rows">') == 1
+    assert block.count('<li class="compact-row">') == block.count("<li")
+    assert block.count('<a class="to-help"') == block.count('aria-label="Change:') == 1
 
 
 def test_stop_while_a_reminder_is_pending_clears_the_badge_and_the_check_in(
@@ -459,7 +598,7 @@ def test_a_weekend_has_no_line_no_block_and_no_badge(hers: TestClient) -> None:
     assert answer == {
         "day": "2026-08-22",
         "enrolled": True,
-        "this_device": False,
+        "this_device": True,
         "line": None,
         "open": 0,
         "done": False,

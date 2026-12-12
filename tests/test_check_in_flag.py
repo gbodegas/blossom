@@ -29,13 +29,16 @@ from tests.support import HERS, SAME_ORIGIN, THEIRS, fixture_settings, state_of
 PAGE = {"Accept": "text/html"}
 SECURE_ORIGIN = "https://testserver"
 """Where a trial copy's pages are reached: over TLS, so a Secure cookie comes back."""
+ADDRESS_VARIABLE = "BLOSSOM_CHECK_IN_ADDRESS"
 TRIAL = {
     CHECK_IN_TRIAL_VARIABLE: "yes",
     SAMPLE_VARIABLE: "yes",
     STUDENT_PASSPHRASE_VARIABLE: HERS,
     PARENT_PASSPHRASE_VARIABLE: THEIRS,
+    ADDRESS_VARIABLE: SECURE_ORIGIN,
 }
-"""What turns the trial on: the flag, the sample mark and both passphrases."""
+"""What turns the trial on: the flag, the sample mark, both passphrases, and the address
+its reminders open."""
 
 
 def trial(**environ: str) -> Settings:
@@ -94,12 +97,45 @@ def test_the_push_setting_is_one_of_two_and_apple_needs_a_contact() -> None:
         assert (settings.check_in_push, settings.check_in_contact) == ("apple", contact)
 
 
-def test_with_the_flag_off_the_push_and_contact_variables_are_ignored() -> None:
+@pytest.mark.parametrize(
+    "given",
+    [
+        None,
+        "",
+        "blossom.example.test:8001",
+        "http://blossom.example.test:8001",
+        "https://blossom.example.test:8001/",
+        "https://blossom.example.test:8001/student/due-this-week",
+        "https://blossom.example.test:8001?check_in=open",
+        "https://wren@blossom.example.test",
+        "https://blossom.example.test:99999",
+        "https://[::1]:8001",
+        "https://",
+    ],
+)
+def test_the_flag_is_refused_without_an_https_address_for_its_reminders(given: str | None) -> None:
+    """A reminder's address is settled at the start: none, one that is not https, and one with
+    anything after its host and port are each refused by the variable's name."""
+    with pytest.raises(ValueError, match=ADDRESS_VARIABLE):
+        without(ADDRESS_VARIABLE, **({} if given is None else {ADDRESS_VARIABLE: given}))
+
+
+def test_the_flag_takes_an_https_address_with_or_without_a_port() -> None:
+    for given in ("https://blossom.example.test", "https://blossom.example.test:8001"):
+        assert trial(**{ADDRESS_VARIABLE: f" {given} "}).check_in_address == given
+
+
+def test_with_the_flag_off_the_variables_beside_it_are_ignored() -> None:
     settings = fixture_settings(
-        **{CHECK_IN_PUSH_VARIABLE: "somewhere", CHECK_IN_CONTACT_VARIABLE: "someone"}
+        **{
+            CHECK_IN_PUSH_VARIABLE: "somewhere",
+            CHECK_IN_CONTACT_VARIABLE: "someone",
+            ADDRESS_VARIABLE: "http://elsewhere.example",
+        }
     )
     assert settings.check_in_trial is False
     assert (settings.check_in_push, settings.check_in_contact) == ("stand-in", None)
+    assert settings.check_in_address is None
     assert (settings.sign_in_cookie, settings.sign_in_cookie_secure) == (COOKIE, False)
     assert COOKIE == "blossom_household"
     with pytest.raises(ValueError, match=CHECK_IN_TRIAL_VARIABLE):

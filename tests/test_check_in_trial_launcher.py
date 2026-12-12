@@ -37,6 +37,9 @@ from blossom.stores.project_state import ProjectStateStore
 ZONE = "America/Chicago"
 """The zone handed to setup: not the one the suite's fixtures name, so a test that finds it
 in the settings file knows where it came from."""
+ADDRESS = "https://blossom.example.test:8001"
+"""The made-up address handed to setup as the one the trial copy is reached at."""
+ADDRESS_VARIABLE = "BLOSSOM_CHECK_IN_ADDRESS"
 WEDNESDAY = date(2026, 12, 16)
 FRIDAY = date(2026, 12, 18)
 MONDAY = date(2026, 12, 14)
@@ -62,6 +65,7 @@ TRIAL_ON = {
     STUDENT_PASSPHRASE_VARIABLE: "made-up words for her",
     PARENT_PASSPHRASE_VARIABLE: "made-up words for them",
     TIMEZONE_VARIABLE: ZONE,
+    ADDRESS_VARIABLE: ADDRESS,
 }
 """An environment a trial copy is served with."""
 SERVED = "blossom.app:app"
@@ -89,9 +93,9 @@ def state_folder() -> Path:
     return settings_module.LOCAL_STATE_PATH / "sample"
 
 
-def set_up(day: date, zone: str = ZONE) -> int:
+def set_up(day: date, zone: str = ZONE, address: str = ADDRESS) -> int:
     """Run setup on ``day``."""
-    return check_in_trial.main(["setup", "--zone", zone], clock=at(day))
+    return check_in_trial.main(["setup", "--zone", zone, "--address", address], clock=at(day))
 
 
 def pair(tmp_path: Path) -> tuple[Path, Path]:
@@ -405,6 +409,7 @@ def test_setup_writes_an_owner_only_file_of_settings_the_application_accepts(
         PARENT_PASSPHRASE_VARIABLE,
         TIMEZONE_VARIABLE,
         CHECK_IN_PUSH_VARIABLE,
+        ADDRESS_VARIABLE,
     }
     assert hers != theirs
     for passphrase in (hers, theirs):
@@ -412,6 +417,7 @@ def test_setup_writes_an_owner_only_file_of_settings_the_application_accepts(
         assert set(passphrase) <= set("abcdefghjkmnpqrstuvwxyz23456789")
     assert values[TIMEZONE_VARIABLE] == ZONE
     assert values[CHECK_IN_PUSH_VARIABLE] == CHECK_IN_STAND_IN
+    assert values[ADDRESS_VARIABLE] == ADDRESS
     assert "# BLOSSOM_CHECK_IN_CONTACT is needed only for a real send" in path.read_text(
         encoding="utf-8"
     )
@@ -421,6 +427,7 @@ def test_setup_writes_an_owner_only_file_of_settings_the_application_accepts(
     assert settings.household_sign_in
     assert settings.timezone_key == ZONE
     assert settings.check_in_push == CHECK_IN_STAND_IN
+    assert settings.check_in_address == ADDRESS
     assert settings.today is None
     assert settings.database_path == state_folder() / "blossom.sqlite3"
     assert said.out == f"{path}\n{IN_THAT_FILE}"
@@ -505,14 +512,34 @@ def test_setup_refuses_a_zone_that_is_not_one(
     assert listing(tmp_path) == {}
 
 
-def test_setup_without_a_zone_is_refused_by_the_command_line(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("given", "missing"),
+    [(["--address", ADDRESS], "--zone"), (["--zone", ZONE], "--address")],
+)
+def test_setup_without_a_zone_or_an_address_is_refused_by_the_command_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], given: list[str], missing: str
 ) -> None:
     with pytest.raises(SystemExit) as stopped:
-        check_in_trial.main(["setup"], clock=at(WEDNESDAY))
+        check_in_trial.main(["setup", *given], clock=at(WEDNESDAY))
 
     assert stopped.value.code == 2
-    assert "--zone" in capsys.readouterr().err
+    assert f"required: {missing}" in capsys.readouterr().err
+    assert listing(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["http://blossom.example.test:8001", f"{ADDRESS}/", "blossom.example.test", ""],
+)
+def test_setup_refuses_an_address_a_reminder_cannot_open(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], address: str
+) -> None:
+    assert set_up(WEDNESDAY, address=address) == 2
+
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert ADDRESS_VARIABLE in said.err
+    assert "made-up words" not in said.err
     assert listing(tmp_path) == {}
 
 

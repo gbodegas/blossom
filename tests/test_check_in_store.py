@@ -178,7 +178,10 @@ def test_sends_keep_the_newest_twenty_and_their_answers(tmp_path: pathlib.Path) 
     store = opened(tmp_path)
     ids = [
         store.record_send(
-            "reminder", NOW + timedelta(minutes=count), NOW + timedelta(minutes=count, hours=1)
+            "reminder",
+            "apple",
+            NOW + timedelta(minutes=count),
+            NOW + timedelta(minutes=count, hours=1),
         )
         for count in range(SENDS_KEPT + 3)
     ]
@@ -189,6 +192,9 @@ def test_sends_keep_the_newest_twenty_and_their_answers(tmp_path: pathlib.Path) 
     assert (sends[0].kind, sends[0].answer, sends[0].reason) == ("reminder", "refused", "410 gone")
     assert (sends[1].answer, sends[1].reason) == ("accepted", None)
     assert (sends[2].answer, sends[2].reason) == ("unknown", None)
+    assert {send.via for send in sends} == {"apple"}
+    store.record_send("test", "simulated", NOW, NOW)
+    assert [send.via for send in store.sends()][:2] == ["simulated", "apple"]
     assert sends[0].sent_at == NOW + timedelta(minutes=SENDS_KEPT + 2)
     assert sends[0].expires_at == NOW + timedelta(minutes=SENDS_KEPT + 2, hours=1)
     store.close()
@@ -274,7 +280,7 @@ def test_the_store_makes_and_writes_only_its_own_tables(tmp_path: pathlib.Path) 
     store.acknowledge(DAY, [("a", None)], NOW)
     store.mark_reminded(DAY, NOW)
     store.mark_completed(DAY, NOW, ["a"])
-    store.record_answer(store.record_send("test", NOW, NOW), "accepted", None)
+    store.record_answer(store.record_send("test", "apple", NOW, NOW), "accepted", None)
     store.end_her_sign_ins(NOW)
     store.clear_reminded(DAY)
     store.clear_day(DAY)

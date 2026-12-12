@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from html import unescape
 
+import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
@@ -21,7 +22,7 @@ from fastapi.testclient import TestClient
 from blossom.app import create_app
 from blossom.check_in import todays_check_in
 from blossom.clock import Clock
-from blossom.dependencies import ApplicationState
+from blossom.dependencies import STATE_ATTRIBUTE, ApplicationState
 from blossom.household import issue
 from blossom.noticing import Everything
 from blossom.principals import Principal
@@ -35,7 +36,7 @@ from blossom.settings import (
 )
 from blossom.stores.check_in import CheckInStore, device_id_of
 from blossom.stores.project_state import Assignment
-from blossom.web_push import StandInTransport
+from blossom.web_push import ApplePushTransport, StandInTransport
 from tests.support import (
     HERS,
     SAME_ORIGIN,
@@ -60,6 +61,12 @@ YESTERDAY = date(2026, 8, 18)
 FOUR_O_CLOCK = datetime(2026, 8, 19, 20, 0, tzinfo=UTC)
 """Four in the afternoon in the fixtures' zone."""
 LAST_NIGHT = datetime(2026, 8, 18, 20, 0, tzinfo=UTC)
+SIMULATED_SAID = "Simulated: nothing was sent to Apple, and no reminder will arrive."
+SIMULATED_NOW = (
+    "Simulated: this copy sends nothing to Apple. "
+    "Reminders and tests are only recorded here, and no device will show one."
+)
+APPLES_NOW = "Real sends: this copy hands reminders and tests to Apple for the enrolled device."
 TRIAL = "/parent/check-in-trial"
 PRESSES = (
     f"{TRIAL}/send",
@@ -143,6 +150,7 @@ def running(real_clock: Clock | None = None) -> Iterator[TestClient]:
         **{
             CHECK_IN_TRIAL_VARIABLE: "yes",
             SAMPLE_VARIABLE: "yes",
+            "BLOSSOM_CHECK_IN_ADDRESS": SECURE_ORIGIN,
             STUDENT_PASSPHRASE_VARIABLE: HERS,
             PARENT_PASSPHRASE_VARIABLE: THEIRS,
             "BLOSSOM_TODAY": TODAY.isoformat(),
@@ -380,9 +388,10 @@ def test_a_send_press_applies_the_rule_and_says_what_came_of_it(parent: TestClie
     hers = device(parent.app, HERS)
     page = pressed(parent, PRESSES[0])
     assert len(stand_in(parent).sent) == 1
-    assert said(page) == ["The push service accepted the reminder."]
+    assert said(page) == [SIMULATED_SAID]
     reminder = section(page, "Reminder")
-    assert "Last send: reminder, Wednesday, August 19 at 4:00 PM, accepted" in reminder
+    assert "Last send: reminder, Wednesday, August 19 at 4:00 PM, simulated," in reminder
+    assert "accepted" not in reminder
     assert "expires Wednesday, August 19 at 9:00 PM." in reminder
     read = section(page, "Open now")
     assert "Reminded today, Wednesday, August 19 at 4:00 PM." in read
@@ -390,11 +399,11 @@ def test_a_send_press_applies_the_rule_and_says_what_came_of_it(parent: TestClie
     assert "delivered" not in page.lower()
     page = pressed(parent, PRESSES[0])
     assert len(stand_in(parent).sent) == 1
-    assert said(page) == ["Today's reminder was already sent, so nothing was sent again."]
+    assert said(page) == ["Today already had its reminder, so nothing more was sent."]
     # Up to date: every row Done since yesterday, and nothing kept about today.
     kept(parent).clear_day(TODAY)
     state = state_of(parent)
-    for row in routes.evaluate(state, routes.read_record(state), TODAY).check_in.open:
+    for row in routes.evaluate(state, TODAY).check_in.open:
         store_of(parent).report_status(
             row.assignment.assignment_id,
             "done",
@@ -508,6 +517,37 @@ def test_an_added_assignment_is_open_today_and_stays_quiet_after_completion(
     assert said(page) == ["Today's check-in is completed, so nothing was sent."]
     assert stand_in(parent).sent == []
     assert "Badge by the rule: 0." in section(page, "Open now")
+
+
+def test_the_page_says_before_any_press_whether_sends_are_simulated(parent: TestClient) -> None:
+    """The page names the transport in use, its button is the page's main one, and a send
+    keeps the words of the transport it went by when the copy is started with the other."""
+    enrolled(parent)
+    store_of(parent).upsert_assignments([SKETCH])
+    before = section(shown(parent), "Reminder")
+    assert before.startswith(f"Reminder {SIMULATED_NOW}")
+    assert '<button type="submit" class="primary">Send today\'s reminder now</button>' in shown(
+        parent
+    )
+    where = parent.post(PRESSES[0], headers=PAGE).headers["location"]
+    state = dataclasses.replace(
+        state_of(parent),
+        push_transport=ApplePushTransport(
+            transport=httpx.MockTransport(lambda _: httpx.Response(201))
+        ),
+    )
+    setattr(parent.app.state, STATE_ATTRIBUTE, state)  # type: ignore[attr-defined]
+    page = shown(parent, where)
+    assert said(page) == [SIMULATED_SAID]
+    reminder = section(page, "Reminder")
+    assert reminder.startswith(f"Reminder {APPLES_NOW}")
+    assert ", simulated," in reminder
+    kept(parent).clear_day(TODAY)
+    page = pressed(parent, PRESSES[0])
+    assert said(page) == ["Apple accepted the reminder."]
+    assert "Last send: reminder, Wednesday, August 19 at 4:00 PM, accepted by Apple," in section(
+        page, "Reminder"
+    )
 
 
 def test_a_view_of_the_trial_page_never_completes_her_day(parent: TestClient) -> None:

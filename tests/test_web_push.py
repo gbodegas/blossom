@@ -758,6 +758,14 @@ def test_both_transports_fit_the_one_method_seam() -> None:
     assert through(web_push.ApplePushTransport(transport=never())).outcome == "refused"
 
 
+def test_each_transport_says_whether_it_reaches_apple_or_simulates() -> None:
+    def named(transport: web_push.PushTransport) -> str:
+        return transport.via
+
+    assert named(web_push.StandInTransport()) == web_push.SIMULATED == "simulated"
+    assert named(web_push.ApplePushTransport(transport=never())) == web_push.APPLE == "apple"
+
+
 def never() -> httpx.MockTransport:
     """A stand-in for the network that fails the test if anything is asked of it."""
 
