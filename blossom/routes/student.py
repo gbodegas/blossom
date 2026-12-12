@@ -2827,7 +2827,7 @@ def student_page(
 ) -> HTMLResponse:
     """Render her page. ``problem`` is what an action could not do, said once at the top.
     ``check_in``, handed in only on a check-in trial copy, works out what the page shows of
-    today's check-in from the page's one reading of the record.
+    today's check-in, from a reading of its own made as the page is drawn.
 
        ``refreshed`` says when the page was last asked for; ``card`` is what one
        card shows beyond its record. Both change how the page is presented and
@@ -3168,7 +3168,7 @@ def student_page(
             "update_note_max_length": UPDATE_NOTE_MAX_LENGTH,
             "card": card,
             "marks": state.settings.page_marks,
-            "check_in": None if check_in is None else check_in(everything, today),
+            "check_in": None if check_in is None else check_in(today),
             "earlier_note": earlier_note,
             "earlier_listed": {item.assignment_id for item in view.earlier},
             "earlier_by_id": {item.assignment_id: item for item in view.earlier},
@@ -4386,8 +4386,8 @@ CHECK_IN_VIEW: Final = "check_in"
 """What a row of today's check-in says its update form came from."""
 CHECK_IN_ANCHOR: Final = "check-in"
 """The id of today's check-in, unfolded, where a save from one of its rows lands."""
-CheckInDrawn = Callable[[Everything, date], Mapping[str, object]]
-"""What works out the check-in's part of her week from the page's reading and the day."""
+CheckInDrawn = Callable[[date], Mapping[str, object]]
+"""What works out the check-in's part of her week for the household day it is handed."""
 
 
 def check_in_drawn(request: Request, state: ApplicationState) -> CheckInDrawn | None:
@@ -4399,7 +4399,7 @@ def check_in_drawn(request: Request, state: ApplicationState) -> CheckInDrawn | 
     return partial(draws, request, state)
 
 
-def still_open(everything: Everything, today: date) -> Mapping[str, object]:
+def still_open(today: date) -> Mapping[str, object]:
     """The check-in's part of a page that says an update from one of its rows was not saved:
     the one line that says the check-in is still open."""
     return {"still_open": STILL_OPEN}

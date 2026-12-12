@@ -30,6 +30,8 @@ from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 
+from blossom.web_push import check_in_address
+
 PACKAGE_ROOT = Path(__file__).resolve().parent
 REPOSITORY_ROOT = PACKAGE_ROOT.parent
 
@@ -66,6 +68,7 @@ ANTHROPIC_API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
 CHECK_IN_TRIAL_VARIABLE = "BLOSSOM_CHECK_IN_TRIAL"
 CHECK_IN_PUSH_VARIABLE = "BLOSSOM_CHECK_IN_PUSH"
 CHECK_IN_CONTACT_VARIABLE = "BLOSSOM_CHECK_IN_CONTACT"
+CHECK_IN_ADDRESS_VARIABLE = "BLOSSOM_CHECK_IN_ADDRESS"
 CHECK_IN_STAND_IN = "stand-in"
 """The push setting that sends nothing: what would have been sent is recorded instead."""
 CHECK_IN_APPLE = "apple"
@@ -242,6 +245,10 @@ class Settings:
     check_in_contact: str | None = None
     """From ``BLOSSOM_CHECK_IN_CONTACT``, read only while the trial is on: the ``mailto:`` or
     ``https:`` contact a push service is given with each reminder."""
+    check_in_address: str | None = None
+    """From ``BLOSSOM_CHECK_IN_ADDRESS``, read only while the trial is on, which needs it:
+    the https address the trial copy is reached at, a host and an optional port with
+    nothing after. Every reminder opens it, whoever sent it and from wherever."""
 
     @property
     def household_sign_in(self) -> bool:
@@ -335,8 +342,9 @@ class Settings:
             raise ValueError(msg)
 
     def _refuse_a_trial_out_of_place(self) -> None:
-        """Refuse the check-in trial anywhere but a sample with a sign-in, and a push setting
-        it cannot use, each by the variable's name."""
+        """Refuse the check-in trial anywhere but a sample with a sign-in, an address no
+        reminder could open, and a push setting it cannot use, each by the variable's
+        name."""
         if self.test_copy:
             msg = (
                 f"{CHECK_IN_TRIAL_VARIABLE} cannot be on beside {TEST_COPY_VARIABLE}: the "
@@ -357,6 +365,15 @@ class Settings:
                 "has to know who is there"
             )
             raise ValueError(msg)
+        try:
+            check_in_address(self.check_in_address or "")
+        except ValueError:
+            msg = (
+                f"{CHECK_IN_TRIAL_VARIABLE} needs {CHECK_IN_ADDRESS_VARIABLE} set to the https "
+                "address the trial copy is reached at, such as https://blossom.example:8001, with "
+                "nothing after the host and port: every reminder opens it"
+            )
+            raise ValueError(msg) from None
         if self.check_in_push not in CHECK_IN_PUSH_VALUES:
             msg = (
                 f"{CHECK_IN_PUSH_VARIABLE} must be {CHECK_IN_STAND_IN} or {CHECK_IN_APPLE}, "
@@ -464,8 +481,8 @@ class Settings:
             # by its own name.
             return typed if typed.is_absolute() else REPOSITORY_ROOT / typed
 
-        # The push setting and its contact are the trial's alone: read while it is on, and
-        # left unread, whatever they hold, while it is off.
+        # The push setting, its contact and the reminders' address are the trial's alone: read
+        # while it is on, and left unread, whatever they hold, while it is off.
         check_in_trial = flag(CHECK_IN_TRIAL_VARIABLE)
         push = secret(CHECK_IN_PUSH_VARIABLE) if check_in_trial else None
 
@@ -487,6 +504,7 @@ class Settings:
             check_in_trial=check_in_trial,
             check_in_push=CHECK_IN_STAND_IN if push is None else push.lower(),
             check_in_contact=secret(CHECK_IN_CONTACT_VARIABLE) if check_in_trial else None,
+            check_in_address=secret(CHECK_IN_ADDRESS_VARIABLE) if check_in_trial else None,
         )
 
 

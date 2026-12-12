@@ -90,6 +90,10 @@ APPLE_PUSH_HOST: Final = "web.push.apple.com"
 """The host Safari's push endpoints are on."""
 APPLE_PUSH_SUFFIX: Final = ".push.apple.com"
 """What the name of any other Apple push host ends in."""
+SIMULATED: Final = "simulated"
+"""What the stand-in transport calls itself: nothing it is handed leaves this machine."""
+APPLE: Final = "apple"
+"""What the transport that reaches Apple's push service calls itself."""
 NOT_A_PUSH_ADDRESS: Final = "not a push service address"
 """The reason given when a message is not sent because of where it would go."""
 
@@ -542,6 +546,11 @@ def _reason_word(body: bytes) -> str | None:
 class PushTransport(Protocol):
     """The seam between deciding to send a message and anything that can send one."""
 
+    @property
+    def via(self) -> str:
+        """``apple`` for a transport that reaches Apple, ``simulated`` for one that sends
+        nothing: kept with each send, so an answer is never read as the other's."""
+
     def send(self, request: PushRequest) -> PushAnswer:
         """Hand one request over, once, and say what came of it."""
 
@@ -553,6 +562,8 @@ class StandInTransport:
     answers from the script it was made with, one answer per request; when the
     script runs out, or with none, every answer is accepted.
     """
+
+    via: str = SIMULATED
 
     def __init__(self, script: Iterable[PushAnswer] = ()) -> None:
         """Start with nothing sent and the answers to give, in order."""
@@ -577,6 +588,8 @@ class ApplePushTransport:
     connection, or any other failure to get a response is the unknown answer:
     the message may have arrived, so it is not sent again.
     """
+
+    via: str = APPLE
 
     def __init__(self, *, transport: httpx.BaseTransport | None = None) -> None:
         """``transport`` replaces the network under the client; the tests hand one in, and

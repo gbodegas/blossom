@@ -920,7 +920,8 @@ def test_the_check_in_store_begins_its_own_transaction_and_joins_none(
     with pytest.raises(sqlite3.OperationalError, match="within a transaction"):
         CHECK_IN_WRITES[write](store)
 
-    assert store._connection.in_transaction
+    left_open = store._connection.in_transaction
+    assert left_open
     assert rows_through(store._connection) == held
     assert every_row(path) == before
     assert store._lock.acquire(blocking=False)

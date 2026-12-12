@@ -27,7 +27,6 @@ from blossom.household import issue
 from blossom.noticing import Everything
 from blossom.principals import Principal
 from blossom.routes import check_in as routes
-from blossom.routes import check_in_trial_page as trial_page
 from blossom.settings import (
     CHECK_IN_TRIAL_VARIABLE,
     PARENT_PASSPHRASE_VARIABLE,
@@ -360,7 +359,7 @@ def test_each_row_on_todays_list_is_open_or_settled_in_one_of_five_ways(
         marked = dataclasses.replace(everything.statuses[name], updates_unavailable=True)
         return dataclasses.replace(everything, statuses={**everything.statuses, name: marked})
 
-    monkeypatch.setattr(trial_page, "read_record", with_one_unreadable)
+    monkeypatch.setattr(routes, "read_record", with_one_unreadable)
     read = section(shown(parent), "Open now")
     assert read.startswith("Open now Today is Wednesday, August 19, a school day.")
     for item, state in (

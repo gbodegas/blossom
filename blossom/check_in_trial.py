@@ -2,12 +2,13 @@
 # Copyright (C) 2026 Gerardo Bodegas Martinez
 """The check-in trial's two commands, run as ``python -m blossom.check_in_trial``.
 
-``setup --zone ZONE`` makes a trial copy's state for the day it runs, in the folder a sample
-week's state lands in: a made-up week for the student Wren written as a fixture set, the
-record seeded from that set the way a start seeds it, one earlier assignment chosen for
-today's plan, and a settings file only its owner can read that holds two new passphrases.
-It refuses a folder that holds anything, deletes nothing, and prints where the settings
-file is, never what is in it.
+``setup --zone ZONE --address ADDRESS`` makes a trial copy's state for the day it runs, in
+the folder a sample week's state lands in: a made-up week for the student Wren written as a
+fixture set, the record seeded from that set the way a start seeds it, one earlier
+assignment chosen for today's plan, and a settings file only its owner can read that holds
+two new passphrases and the https address given, which every reminder opens. It refuses an
+address no reminder could open and a folder that holds anything, deletes nothing, and prints
+where the settings file is, never what is in it.
 
 ``serve --cert PATH --key PATH`` serves the application over TLS from a certificate file and
 its key, on 127.0.0.1 port 8001 unless told otherwise. It refuses port 8000, a port outside
@@ -43,6 +44,7 @@ import uvicorn
 from blossom.check_in import is_school_day
 from blossom.clock import Clock, SystemClock
 from blossom.settings import (
+    CHECK_IN_ADDRESS_VARIABLE,
     CHECK_IN_CONTACT_VARIABLE,
     CHECK_IN_PUSH_VARIABLE,
     CHECK_IN_STAND_IN,
@@ -291,16 +293,16 @@ def write_owner_only(path: Path, text: str) -> None:
         handle.write(text)
 
 
-def set_up(zone_key: str, clock: ClockFor = SystemClock) -> Path:
+def set_up(zone_key: str, address: str, clock: ClockFor = SystemClock) -> Path:
     """Make a trial copy's state for today in the zone named, and return the settings file.
 
-    The zone is the one given, never one read from a file. The settings are checked by the
-    application's own rules before anything is written, and they say where a sample's state
-    lands. The fixture set is written first, the record is seeded from it by the function a
-    start seeds a blank file with, Art is chosen for today's plan through the record's own
-    writer, and the settings file is written last. Everything written is under the state
-    folder. A weekend, a zone that is none, and a folder that holds anything are refused
-    with nothing written.
+    The zone and the ``address`` reminders open are the ones given, never read from a file.
+    The settings are checked by the application's own rules before anything is written, and
+    they say where a sample's state lands. The fixture set is written first, the record is
+    seeded from it by the function a start seeds a blank file with, Art is chosen for today's
+    plan through the record's own writer, and the settings file is written last. Everything
+    written is under the state folder. A weekend, a zone that is none, an address that is not
+    an https one, and a folder that holds anything are refused with nothing written.
     """
     zone = zone_named(zone_key)
     household = clock(zone)
@@ -318,8 +320,12 @@ def set_up(zone_key: str, clock: ClockFor = SystemClock) -> Path:
         PARENT_PASSPHRASE_VARIABLE: parent,
         TIMEZONE_VARIABLE: zone_key,
         CHECK_IN_PUSH_VARIABLE: CHECK_IN_STAND_IN,
+        CHECK_IN_ADDRESS_VARIABLE: address.strip(),
     }
-    settings = Settings.from_environment(values)
+    try:
+        settings = Settings.from_environment(values)
+    except ValueError as error:
+        raise Refused(str(error)) from None
     folder = settings.sample_state_path
     if folder is None or holds_anything(folder):
         raise Refused(ALREADY_SET_UP)
@@ -413,6 +419,11 @@ def command_line() -> argparse.ArgumentParser:
     setting_up.add_argument(
         "--zone", required=True, help="the household's time zone, such as America/Chicago"
     )
+    setting_up.add_argument(
+        "--address",
+        required=True,
+        help="the https address reminders open, such as https://blossom.example:8001",
+    )
     return parser
 
 
@@ -431,7 +442,7 @@ def main(
         if given.command == "serve":
             serve(given.cert, given.key, given.host, given.port, runner=runner, environ=environ)
         else:
-            path = set_up(given.zone, clock)
+            path = set_up(given.zone, given.address, clock)
             sys.stdout.write(f"{path}\n{IN_THAT_FILE}\n")
     except Refused as refused:
         sys.stderr.write(f"{refused}\n")

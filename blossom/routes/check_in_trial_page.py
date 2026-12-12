@@ -43,23 +43,21 @@ from blossom.clock import spoken_day, spoken_time
 from blossom.dependencies import ApplicationState, get_application_state
 from blossom.routes.check_in import (
     CANNOT_BE_MADE,
-    NEEDS_HTTPS,
-    NOT_HTTPS,
+    NO_REASON,
     NOT_MADE,
     NOT_SENT,
-    REMINDER_ACCEPTED,
-    REMINDER_REFUSED,
-    REMINDER_UNKNOWN,
+    REMINDER,
     evaluate,
     kept,
-    origin_reached,
     read_record,
+    said_of,
     send_reminder,
 )
 from blossom.routes.navigation import address
 from blossom.stores.check_in import UNKNOWN, Device, Send
 from blossom.stores.project_state import Assignment
 from blossom.templating import page_templates
+from blossom.web_push import APPLE
 
 templates = page_templates()
 
@@ -94,7 +92,18 @@ ROW_SETTLED: Final = {
 NEVER_REPORTED: Final = "never reported"
 NO_SUBSCRIPTION: Final = "no subscription"
 """A status refresh from a device that named no subscription."""
+ACCEPTED: Final = "accepted"
 REFUSED: Final = "refused"
+ANSWERS: Final = frozenset({ACCEPTED, REFUSED, UNKNOWN})
+"""What a message handed over can come to."""
+SENDS_ARE_REAL: Final = (
+    "Real sends: this copy hands reminders and tests to Apple for the enrolled device."
+)
+SENDS_ARE_SIMULATED: Final = (
+    "Simulated: this copy sends nothing to Apple. "
+    "Reminders and tests are only recorded here, and no device will show one."
+)
+"""What the page says about the transport in use, before any press."""
 
 ENDED: Final = "ended"
 CLEARED: Final = "cleared"
@@ -107,16 +116,10 @@ TESTER_SAID: Final = {
     ADDED: "One made-up assignment was added, due today.",
 }
 """What the page says a tester's press did, by the word its redirect carried."""
-SEND_SAID: Final = {
-    "accepted": REMINDER_ACCEPTED,
-    UNKNOWN: REMINDER_UNKNOWN,
-    NOT_HTTPS: NEEDS_HTTPS,
-    NOT_MADE: CANNOT_BE_MADE,
-    **NOT_SENT,
-}
-"""What the page says a press for today's reminder came to, by the word its redirect
-carried: the sentence the send itself gave. A refusal is said with the push service's
-reason, read from the send that was kept."""
+SEND_SAID: Final = {NOT_MADE: CANNOT_BE_MADE, **NOT_SENT}
+"""What the page says a press for today's reminder came to when nothing was handed over, by
+the word its redirect carried: the sentence the send itself gave. An answer is said from the
+send that was kept, with what carried it."""
 
 router = APIRouter(prefix=PAGE, tags=["check-in"])
 
@@ -160,11 +163,15 @@ def row_state(row: Row) -> str:
 
 
 def answer_words(send: Send) -> str:
-    """A send's answer in the page's words: accepted, refused with the push service's
-    reason, or unknown."""
+    """A send's answer in the page's words: what Apple answered, or that the send was
+    simulated, which is never called accepted."""
+    apples = send.via == APPLE
     if send.answer == REFUSED:
-        return f"{REFUSED}: {send.reason or 'no reason given'}"
-    return send.answer
+        reason = send.reason or NO_REASON
+        return f"refused by Apple: {reason}" if apples else f"simulated refusal: {reason}"
+    if send.answer == ACCEPTED:
+        return "accepted by Apple" if apples else "simulated"
+    return "no answer from Apple" if apples else "simulated, no answer"
 
 
 def send_shown(send: Send, zone: ZoneInfo, today: date) -> str:
@@ -177,14 +184,17 @@ def send_shown(send: Send, zone: ZoneInfo, today: date) -> str:
 
 def send_said(word: str | None, sends: list[Send]) -> str | None:
     """The sentence for a reminder press, chosen by the word its redirect carried, or
-    ``None`` for any other word. A refusal is said only with a refused reminder kept."""
-    if word == REFUSED:
-        refused = next(
-            (send for send in sends if send.kind == "reminder" and send.answer == REFUSED), None
+    ``None`` for any other word. An answer is said only with a reminder kept that got it, the
+    newest, and by what carried that one, whatever the copy sends with when the page is read."""
+    if word in ANSWERS:
+        return next(
+            (
+                said_of(REMINDER, send.via, send.answer, send.reason)
+                for send in sends
+                if send.kind == REMINDER and send.answer == word
+            ),
+            None,
         )
-        if refused is None:
-            return None
-        return REMINDER_REFUSED.format(reason=refused.reason or "no reason given")
     return None if word is None else SEND_SAID.get(word)
 
 
@@ -194,7 +204,8 @@ def page_now(state: ApplicationState, did: str | None, sent: str | None) -> dict
     store = kept(state)
     today = state.clock.today()
     zone = state.clock.zone
-    found = evaluate(state, read_record(state), today, record=False)
+    found = evaluate(state, today, record=False)
+    transport = state.push_transport
     sends = store.sends()
     said = [
         line
@@ -227,6 +238,9 @@ def page_now(state: ApplicationState, did: str | None, sent: str | None) -> dict
                 store.acknowledged(today), key=lambda pair: (pair[0], pair[1] or "")
             )
         ],
+        "sending": SENDS_ARE_REAL
+        if transport is not None and transport.via == APPLE
+        else SENDS_ARE_SIMULATED,
         "sends": [send_shown(send, zone, today) for send in sends[:SENDS_SHOWN]],
         "refreshes": [
             f"{NO_SUBSCRIPTION if name is None else name[:ID_SHOWN]}, {when(at, zone, today)}"
@@ -270,12 +284,13 @@ async def tester_press(state: ApplicationState, work: Callable[[], None], word: 
 
 
 @router.post("/send", response_class=HTMLResponse, include_in_schema=False)
-async def send_now(request: Request, state: State) -> Response:
+async def send_now(state: State) -> Response:
     """The "Send today's reminder now" press: the send her own routes use, which applies
     the rule first. With no device, on a weekend, with nothing open, on a completed day, or
     on a day already reminded, nothing is sent and the page says so; otherwise the page says
-    whether the push service accepted or refused the reminder, or that no answer came."""
-    sent = await send_reminder(state, test=False, origin=origin_reached(request))
+    whether Apple accepted or refused the reminder, that no answer came, or that the
+    reminder was simulated."""
+    sent = await send_reminder(state, test=False)
     return back(sent=(sent.outcome or UNKNOWN) if sent.decision == SEND else sent.decision)
 
 

@@ -10,13 +10,20 @@ Everything here decides by the rules in ``blossom.check_in`` and keeps what it k
 check-in store, beside her reports and never among them. One evaluation serves her week, the
 status answer, her review press and a reminder: one reading of the record, today's
 acknowledgments, the device, and the day's marks; an evaluation that finds the day complete
-records it once. A write that depends on a read runs under the application's decision lock,
-the lock her update holds around its own compare and write.
+records it once. All of it happens under one hold of the record's own lock, so homework
+saved meanwhile, by whatever route, lands before the reading or after the mark and never
+between them. A press of hers and a send also run under the application's decision lock, the
+lock her update holds around its own compare and write. Locks are taken in one order: the
+decision lock, the record's, the check-in store's.
 
 The status answer is what her page's script asks for: it carries the badge, the folded line
-and the check-in as the server draws it, so the list and the badge follow one answer. A
-reminder is handed to the transport the application was started with, in three steps: the
-rule and the send's row under the lock, the request outside it, the answer under it again.
+and the check-in as the server draws it, so the list and the badge follow one answer. The
+badge is the enrolled device's alone: any other device is answered none. A reminder is
+handed to the transport the application was started with, in three steps: the rule and the
+send's row under the lock, the request outside it, the answer under it again. It opens the
+address the trial copy was set to, whoever sent it. A transport says whether it reaches
+Apple, each send is kept with that, and every answer said of one names Apple or says it was
+simulated.
 No address of a device, no key and no homework text is logged or sent to any page.
 """
 
@@ -79,6 +86,7 @@ from blossom.stores.check_in import CheckInStore, DayRecord, Device
 from blossom.stores.drafts import StoreBusy, WriterBusy
 from blossom.templating import page_templates
 from blossom.web_push import (
+    APPLE,
     CHECK_IN_PATH,
     PushAnswer,
     PushRequest,
@@ -140,27 +148,30 @@ HOME_SCREEN: Final = "To get reminders, add Blossom to your Home Screen and open
 DID_NOT_GO_THROUGH: Final = "That did not go through. Try again."
 """What the page's script says when a press of hers got no answer it could read."""
 NOT_ENROLLED: Final = "That device could not be enrolled, so nothing was changed."
-TEST_SENT: Final = "Test sent. It should arrive within a minute."
-TEST_TOO_SOON: Final = "A test was sent less than a minute ago. Try again in a minute."
-TEST_REFUSED: Final = "The push service refused the test: {reason}."
-TEST_UNKNOWN: Final = "Blossom could not tell whether the test went through."
-REMINDER_ACCEPTED: Final = "The push service accepted the reminder."
-REMINDER_REFUSED: Final = "The push service refused the reminder: {reason}."
-REMINDER_UNKNOWN: Final = "Blossom could not tell whether the reminder went through."
-NEEDS_HTTPS: Final = "A reminder needs an https address to open, so nothing was sent."
+TEST_TOO_SOON: Final = "The last test was less than a minute ago. Try again in a minute."
+APPLE_ACCEPTED: Final = "Apple accepted the {kind}."
+APPLE_REFUSED: Final = "Apple refused the {kind}: {reason}."
+APPLE_UNKNOWN: Final = "Blossom could not tell whether Apple accepted the {kind}."
+SHOULD_ARRIVE: Final = " It should arrive within a minute."
+"""What is said after an accepted test, for her to watch for it."""
+SIMULATED_ACCEPTED: Final = "Simulated: nothing was sent to Apple, and no {kind} will arrive."
+SIMULATED_REFUSED: Final = "Simulated refusal of the {kind}: {reason}. Nothing was sent to Apple."
+SIMULATED_UNKNOWN: Final = "Simulated: the {kind} got no answer. Nothing was sent to Apple."
+NO_REASON: Final = "no reason given"
+REMINDER: Final = "reminder"
+TEST: Final = "test"
+"""The two kinds of message a send is kept as."""
 CANNOT_BE_MADE: Final = "A message could not be made for the enrolled device, so nothing was sent."
 NOT_SENT: Final = {
     NO_DEVICE: "No device is enrolled, so nothing was sent.",
     WEEKEND: "There is no check-in on a weekend, so nothing was sent.",
     UP_TO_DATE: "Nothing is open today, so nothing was sent.",
     COMPLETED: "Today's check-in is completed, so nothing was sent.",
-    ALREADY_REMINDED: "Today's reminder was already sent, so nothing was sent again.",
+    ALREADY_REMINDED: "Today already had its reminder, so nothing more was sent.",
 }
 """What a press for today's reminder is told when the rule sends nothing."""
 TOO_SOON: Final = "too_soon"
 """The decision for a test message asked for within a minute of the last."""
-NOT_HTTPS: Final = "not_https"
-"""The decision for a message whose notification would have no https address to open."""
 NOT_MADE: Final = "not_made"
 """The decision for a device whose kept key or address no message can be made for."""
 FORM_NOT_READ: Final = "That form could not be read, so nothing was reviewed."
@@ -259,12 +270,15 @@ def read_record(state: ApplicationState) -> Everything:
         return read_everything(state.project_state, state.project_state)
 
 
-def evaluate(
-    state: ApplicationState, everything: Everything, today: date, *, record: bool = True
-) -> Evaluation:
+def evaluate(state: ApplicationState, today: date, *, record: bool = True) -> Evaluation:
     """Today's check-in from one reading of the record, with completion recorded when this
     evaluation is the one that finds the day complete. With ``record`` false nothing is
     written: the trial page looks at the day without being the one that completes it.
+
+    The record's own lock is held from the reading to the mark, so no writer of the record
+    puts homework on it in between, the screenshot save included, which takes no decision
+    lock. The reading's transaction has ended by the mark: the two stores share a file, and
+    one left open there would keep the mark waiting.
 
     Her week calls this from a worker thread, where the decision lock cannot be taken. The
     completion write is safe without it: the store keeps the first completion of a day and
@@ -272,14 +286,16 @@ def evaluate(
     complete leave the first one's time and list, whichever order they land in.
     """
     store = kept(state)
-    device = store.device()
-    check_in = todays_check_in(everything, today, store.acknowledged(today))
-    day = store.day(today)
-    if record and completes(
-        check_in, enrolled=device is not None, already_completed=day.completed_at is not None
-    ):
-        store.mark_completed(today, state.real_clock.now(), check_in.listed)
+    with state.project_state.exclusively():
+        everything = read_record(state)
+        device = store.device()
+        check_in = todays_check_in(everything, today, store.acknowledged(today))
         day = store.day(today)
+        if record and completes(
+            check_in, enrolled=device is not None, already_completed=day.completed_at is not None
+        ):
+            store.mark_completed(today, state.real_clock.now(), check_in.listed)
+            day = store.day(today)
     return Evaluation(check_in=check_in, device=device, day=day)
 
 
@@ -364,17 +380,17 @@ def review_said(query: QueryParams) -> list[str]:
 def her_week(
     request: Request,
     state: ApplicationState,
-    everything: Everything,
     today: date,
     *,
     unfolded: bool | None = None,
 ) -> Mapping[str, object]:
-    """The check-in's part of her week, from the page's own reading of the record: the
-    reminders controls, and the check-in while a device is enrolled on a school day, folded
-    unless the address or the caller asks for it unfolded."""
+    """The check-in's part of her week, from an evaluation made as the page is drawn, so
+    homework saved since the page read the record is on it: the reminders controls, and the
+    check-in while a device is enrolled on a school day, folded unless the address or the
+    caller asks for it unfolded."""
     asked = request.query_params.get("check_in")
     opened = asked == "open" if unfolded is None else unfolded
-    found = evaluate(state, everything, today)
+    found = evaluate(state, today)
     key = state.push_key
     return {
         "still_open": None,
@@ -405,20 +421,20 @@ def her_week(
 def status_now(state: ApplicationState, asking: str | None, unfolded: bool) -> dict[str, object]:
     """The status answer at one reading of the record, with this device's asking remembered."""
     today = state.clock.today()
-    found = evaluate(state, read_record(state), today)
+    found = evaluate(state, today)
     kept(state).note_refresh(asking, state.real_clock.now())
     block = block_of(found, today, unfolded=unfolded)
-    enrolled = found.device is not None
+    this_device = found.device is not None and asking == found.device.device_id
     return {
         "day": today.isoformat(),
-        "enrolled": enrolled,
-        "this_device": found.device is not None and asking == found.device.device_id,
+        "enrolled": found.device is not None,
+        "this_device": this_device,
         "line": None if block is None else block["line"],
         "open": len(found.check_in.open) if found.shown else 0,
         "done": found.shown and found.completed and not found.check_in.open,
         "badge": badge(
             found.check_in,
-            enrolled=enrolled,
+            enrolled=this_device,
             reminded=found.day.reminded_at is not None,
             completed=found.completed,
         ),
@@ -434,8 +450,9 @@ async def check_in_status(request: Request, state: State) -> JSONResponse:
     day, whether a device is enrolled and whether it is this one, the folded line, how many
     rows are open, whether the check-in is done, the badge, and the check-in as the server
     draws it, unfolded when ``unfolded=1``. On a weekend, or with no device, there is no
-    line, nothing open, no badge and no block. The badge is 1 only by the rule: a refresh
-    never raises it."""
+    line, nothing open, no badge and no block. The badge is 1 only by the rule and only for
+    the enrolled device: a refresh never raises it, and any other device, or one that names
+    no subscription, is answered 0."""
     header = request.headers.get(DEVICE_HEADER, "")
     asking = header if DEVICE_ID.fullmatch(header) else None
     unfolded = request.query_params.get("unfolded") == "1"
@@ -476,16 +493,17 @@ def review_read(fields: Mapping[str, str]) -> tuple[date, list[tuple[str, str | 
 def review_now(
     state: ApplicationState, day: date, shown: Sequence[tuple[str, str | None, str]]
 ) -> Reviewed:
-    """Her review press, under the decision lock: one reading of the record, what the form
-    may acknowledge, the acknowledgments, then the completion check on the same reading."""
+    """Her review press, under the decision lock: what the form may acknowledge of the
+    check-in as it stands, the acknowledgments, then the completion check, all under one hold
+    of the record's lock, so the three are about one record."""
     store = kept(state)
     today = state.clock.today()
-    everything = read_record(state)
-    check_in = todays_check_in(everything, today, store.acknowledged(today))
-    reviewed = reviewed_rows(check_in, form_day=day, today=today, shown=shown)
-    if reviewed.acknowledge:
-        store.acknowledge(today, reviewed.acknowledge, state.real_clock.now())
-    evaluate(state, everything, today)
+    with state.project_state.exclusively():
+        check_in = evaluate(state, today, record=False).check_in
+        reviewed = reviewed_rows(check_in, form_day=day, today=today, shown=shown)
+        if reviewed.acknowledge:
+            store.acknowledge(today, reviewed.acknowledge, state.real_clock.now())
+        evaluate(state, today)
     return reviewed
 
 
@@ -509,9 +527,7 @@ async def review(request: Request, state: State) -> Response:
                 problem=FORM_NOT_READ,
                 pressed=True,
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                check_in=lambda everything, today: her_week(
-                    request, state, everything, today, unfolded=True
-                ),
+                check_in=lambda today: her_week(request, state, today, unfolded=True),
             )
         )
     day, shown = read
@@ -604,22 +620,16 @@ async def stop(request: Request, state: State) -> Response:
     return JSONResponse({"said": OFF})
 
 
-def origin_reached(request: Request) -> str:
-    """The scheme and host this server was reached by, as the request itself says them."""
-    return f"{request.url.scheme}://{request.url.netloc}"
-
-
 @hers.post("/test", include_in_schema=False)
-async def send_test(request: Request, state: State) -> JSONResponse:
+async def send_test(state: State) -> JSONResponse:
     """Her "Send me a test" press: one test message, with no badge, at most once a minute.
     With no device enrolled it says reminders are off, 409; within a minute of the last, 429.
-    Otherwise the answer says the test was sent, was refused, or that Blossom could not
-    tell: never that it arrived."""
-    sent = await send_reminder(state, test=True, origin=origin_reached(request))
+    Otherwise the answer says Apple accepted the test, refused it, or that Blossom could
+    not tell, or that the test was simulated: never that it arrived."""
+    sent = await send_reminder(state, test=True)
     refusals = {
         TOO_SOON: status.HTTP_429_TOO_MANY_REQUESTS,
         NO_DEVICE: status.HTTP_409_CONFLICT,
-        NOT_HTTPS: status.HTTP_409_CONFLICT,
         NOT_MADE: status.HTTP_409_CONFLICT,
     }
     return JSONResponse(
@@ -635,10 +645,11 @@ def seconds_left(now: datetime, zone: ZoneInfo) -> int:
     return max(LEAST_SECONDS, int((end - local).total_seconds()))
 
 
-def prepared(state: ApplicationState, *, test: bool, origin: str) -> Ready | Sent:
+def prepared(state: ApplicationState, via: str, *, test: bool) -> Ready | Sent:
     """The first step of a send, under the decision lock: apply the rule, and when it sends,
-    make the message, keep the send with its answer unknown, and for a reminder mark the
-    day reminded. Nothing is kept for a message that is not handed over."""
+    make the message, keep the send with what carries it and its answer unknown, and for a
+    reminder mark the day reminded. The message opens the address the trial copy was set
+    to. Nothing is kept for a message that is not handed over."""
     store = kept(state)
     today = state.clock.today()
     now = state.real_clock.now()
@@ -649,7 +660,7 @@ def prepared(state: ApplicationState, *, test: bool, origin: str) -> Ready | Sen
         if not store.test_allowed(now):
             return Sent(TOO_SOON, None, TEST_TOO_SOON)
     else:
-        found = evaluate(state, read_record(state), today)
+        found = evaluate(state, today)
         decision = reminder_decision(
             found.check_in,
             enrolled=device is not None,
@@ -660,12 +671,11 @@ def prepared(state: ApplicationState, *, test: bool, origin: str) -> Ready | Sen
             return Sent(decision, None, NOT_SENT[decision])
     if device is None or state.push_key is None:
         return Sent(NO_DEVICE, None, NOT_SENT[NO_DEVICE])
-    try:
-        message = reminder_message(check_in_address(origin), badge=not test)
-    except ValueError:
-        return Sent(NOT_HTTPS, None, NEEDS_HTTPS)
     ttl = TEST_SECONDS if test else seconds_left(now, state.clock.zone)
     try:
+        # The settings refuse a start without an address a reminder can open.
+        opens = check_in_address(state.settings.check_in_address or "")
+        message = reminder_message(opens, badge=not test)
         ua_public, secret = device_keys(device.p256dh, device.auth)
         request = push_request(
             endpoint=device.endpoint,
@@ -680,7 +690,7 @@ def prepared(state: ApplicationState, *, test: bool, origin: str) -> Ready | Sen
         )
     except ValueError:
         return Sent(NOT_MADE, None, CANNOT_BE_MADE)
-    send_id = store.record_send("test" if test else "reminder", now, now + timedelta(seconds=ttl))
+    send_id = store.record_send(TEST if test else REMINDER, via, now, now + timedelta(seconds=ttl))
     if test:
         store.note_test(now)
     else:
@@ -700,21 +710,23 @@ def answer_kept(state: ApplicationState, ready: Ready, answer: PushAnswer, *, te
         store.stop_if(ready.device_id)
 
 
-def said_of(answer: PushAnswer, *, test: bool) -> str:
-    """One sentence about a message handed over: accepted, refused with the push service's
-    reason, or unknown."""
-    if answer.outcome == "accepted":
-        return TEST_SENT if test else REMINDER_ACCEPTED
-    if answer.outcome == "refused":
-        refused = TEST_REFUSED if test else REMINDER_REFUSED
-        return refused.format(reason=answer.reason or "no reason given")
-    return TEST_UNKNOWN if test else REMINDER_UNKNOWN
+def said_of(kind: str, via: str, outcome: str, reason: str | None) -> str:
+    """One sentence about a message handed over, by what carried it: accepted, refused with
+    the reason given, or unknown. One Apple was handed names Apple; any other says it was
+    simulated."""
+    apples = via == APPLE
+    if outcome == "accepted":
+        arrives = SHOULD_ARRIVE if apples and kind == TEST else ""
+        return (APPLE_ACCEPTED if apples else SIMULATED_ACCEPTED).format(kind=kind) + arrives
+    if outcome == "refused":
+        refused = APPLE_REFUSED if apples else SIMULATED_REFUSED
+        return refused.format(kind=kind, reason=reason or NO_REASON)
+    return (APPLE_UNKNOWN if apples else SIMULATED_UNKNOWN).format(kind=kind)
 
 
-async def send_reminder(state: ApplicationState, *, test: bool, origin: str) -> Sent:
+async def send_reminder(state: ApplicationState, *, test: bool) -> Sent:
     """Send today's reminder, or a test message, to the enrolled device, and say what came
-    of it. ``origin`` is the https scheme and host Blossom is reached at, which the
-    notification opens; anything else sends nothing.
+    of it.
 
     A reminder is sent only when the rule says so: a device enrolled, a school day,
     something open, the day not completed and not reminded already. A test needs a device
@@ -731,7 +743,7 @@ async def send_reminder(state: ApplicationState, *, test: bool, origin: str) -> 
         msg = "a push transport is made only on a check-in trial copy"
         raise RuntimeError(msg)
     async with state.decision_lock:
-        ready = await worker_to_the_end(lambda: prepared(state, test=test, origin=origin))
+        ready = await worker_to_the_end(lambda: prepared(state, transport.via, test=test))
     if isinstance(ready, Sent):
         return ready
     try:
@@ -742,7 +754,8 @@ async def send_reminder(state: ApplicationState, *, test: bool, origin: str) -> 
         answer = PushAnswer("unknown", None, gone=False)
     async with state.decision_lock:
         await worker_to_the_end(lambda: answer_kept(state, ready, answer, test=test))
-    return Sent(SEND, answer.outcome, said_of(answer, test=test))
+    said = said_of(TEST if test else REMINDER, transport.via, answer.outcome, answer.reason)
+    return Sent(SEND, answer.outcome, said)
 
 
 @router.get("/script.js", include_in_schema=False)

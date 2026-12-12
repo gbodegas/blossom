@@ -6,10 +6,11 @@
   needs it: a browser's push subscription can only be made by a script.
 
   It asks the server for the check-in's status when the page is shown and when
-  it comes back into view, sets or clears the app's badge from that one answer,
-  and puts the check-in as the server draws it in place of the one on the page.
-  A refresh that fails changes nothing. Every sentence it shows is read from
-  the page or from the server's answer.
+  it comes back into view, puts the check-in as the server draws it in place of
+  the one on the page, and then sets or clears the app's badge from that same
+  answer. Nothing waits for the badge, so a device that can't change it still
+  gets the list. A refresh that fails changes nothing. Every sentence it shows
+  is read from the page or from the server's answer.
 */
 (() => {
   "use strict";
@@ -44,6 +45,15 @@
     return Boolean(focused || place.querySelector("form[data-sent]"));
   };
 
+  // Called without waiting: one that fails or never answers holds up nothing, and the badge
+  // may be wrong until the next refresh.
+  const showBadge = async (count) => {
+    try {
+      if (count === 1 && navigator.setAppBadge) await navigator.setAppBadge(1);
+      if (count === 0 && navigator.clearAppBadge) await navigator.clearAppBadge();
+    } catch (error) {}
+  };
+
   const refresh = async () => {
     try {
       const headers = {};
@@ -53,14 +63,13 @@
       const answer = await fetch(address, { headers, credentials: "same-origin" });
       if (answer.status !== 200) return;
       const status = await answer.json();
-      if (status.badge === 1 && navigator.setAppBadge) await navigator.setAppBadge(1);
-      if (status.badge === 0 && navigator.clearAppBadge) await navigator.clearAppBadge();
       if (!answering && !inUse()) place.innerHTML = status.block;
       answering = false;
       if (status.enrolled && !status.this_device && remindButton && testButton) {
         say(words.other);
         remindButton.hidden = false;
       }
+      showBadge(status.badge);
     } catch (error) {
       // A refresh that fails leaves the badge and the check-in as they were.
     }
@@ -116,10 +125,10 @@
     try {
       const mine = await subscription();
       if (mine) await mine.unsubscribe();
-      if (navigator.clearAppBadge) await navigator.clearAppBadge();
     } catch (error) {
       // The server has stopped; what this device could not undo ends with its next start.
     }
+    showBadge(0);
     go(words.stopped);
   };
 

@@ -88,6 +88,7 @@ TABLES: Final = (
         send_id INTEGER PRIMARY KEY,
         sent_at TEXT NOT NULL,
         kind TEXT NOT NULL,
+        via TEXT NOT NULL,
         answer TEXT NOT NULL,
         reason TEXT,
         expires_at TEXT NOT NULL
@@ -139,6 +140,8 @@ class Send:
     sent_at: datetime
     kind: str
     """``reminder`` or ``test``."""
+    via: str
+    """What carried it: the name its transport gives itself, ``apple`` or ``simulated``."""
     answer: str
     """``accepted``, ``refused``, or ``unknown`` while no answer has come."""
     reason: str | None
@@ -414,15 +417,15 @@ class CheckInStore:
 
         return self._write(work)
 
-    def record_send(self, kind: str, now: datetime, expires_at: datetime) -> int:
-        """Keep one send, its answer ``unknown`` until one is recorded, and return its id.
-        Only the newest ``SENDS_KEPT`` stay."""
+    def record_send(self, kind: str, via: str, now: datetime, expires_at: datetime) -> int:
+        """Keep one send and what carries it, its answer ``unknown`` until one is recorded,
+        and return its id. Only the newest ``SENDS_KEPT`` stay."""
 
         def work() -> int:
             self._connection.execute(
-                "INSERT INTO check_in_sends (sent_at, kind, answer, reason, expires_at) "
-                "VALUES (?, ?, ?, NULL, ?)",
-                (kept_time(now), kind, UNKNOWN, kept_time(expires_at)),
+                "INSERT INTO check_in_sends (sent_at, kind, via, answer, reason, expires_at) "
+                "VALUES (?, ?, ?, ?, NULL, ?)",
+                (kept_time(now), kind, via, UNKNOWN, kept_time(expires_at)),
             )
             made = self._connection.execute("SELECT MAX(send_id) FROM check_in_sends").fetchone()
             self._connection.execute(
@@ -512,6 +515,7 @@ def send_from(row: sqlite3.Row) -> Send:
         send_id=int(row["send_id"]),
         sent_at=datetime.fromisoformat(str(row["sent_at"])),
         kind=str(row["kind"]),
+        via=str(row["via"]),
         answer=str(row["answer"]),
         reason=None if reason is None else str(reason),
         expires_at=datetime.fromisoformat(str(row["expires_at"])),

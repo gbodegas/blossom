@@ -24,9 +24,9 @@
       {% if block.rows %}
         {% if block.since %}<p class="note">{{ block.line }}</p>{% endif %}
         <p>{{ block.update_first }}</p>
-        <ul>
+        <ul class="compact-rows">
           {% for row in block.rows %}
-            <li>
+            <li class="compact-row">
               <p><strong>{{ row.words }}</strong></p>
               <p>{{ row.due }}</p>
               <p>{{ row.update }}</p>
@@ -43,7 +43,7 @@
                     {% endif %}
                   </form>
                   {% if row.reported %}
-                    <a href="{{ row.change_href }}" aria-label="Change: your update on {{ row.title }}, {{ row.course }}">Change</a>
+                    <a class="to-help" href="{{ row.change_href }}" aria-label="Change: your update on {{ row.title }}, {{ row.course }}">Change</a>
                   {% endif %}
                 </div>
               {% endif %}

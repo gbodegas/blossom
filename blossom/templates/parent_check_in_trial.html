@@ -59,8 +59,9 @@
   </section>
   <section class="panel">
     <h2>Reminder</h2>
+    <p>{{ sending }}</p>
     <form method="post" action="{{ send }}" class="action">
-      <button type="submit">Send today's reminder now</button>
+      <button type="submit" class="primary">Send today's reminder now</button>
     </form>
     {% if sends %}
       <p>Last send: {{ sends[0] }}</p>
