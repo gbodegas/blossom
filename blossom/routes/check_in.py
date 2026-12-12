@@ -167,7 +167,7 @@ NOT_SENT: Final = {
     WEEKEND: "There is no check-in on a weekend, so nothing was sent.",
     UP_TO_DATE: "Nothing is open today, so nothing was sent.",
     COMPLETED: "Today's check-in is completed, so nothing was sent.",
-    ALREADY_REMINDED: "Today already had its reminder, so nothing more was sent.",
+    ALREADY_REMINDED: "Blossom already tried to send today's reminder.",
 }
 """What a press for today's reminder is told when the rule sends nothing."""
 TOO_SOON: Final = "too_soon"

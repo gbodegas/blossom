@@ -152,15 +152,18 @@ def reminder_message(navigate: str, *, badge: bool) -> bytes:
 
     ``navigate`` is the absolute https address the notification opens;
     anything else raises ``ValueError``. With ``badge`` the message also asks
-    for a badge of 1 on the app's icon; a test message leaves it out.
+    for a badge of 1 on the app's icon, beside the notification and not inside
+    it, which is where WebKit reads it; a test message leaves it out.
     """
     if _https_address(navigate) is None:
         msg = "A reminder opens an absolute https address."
         raise ValueError(msg)
-    notification = {"title": TITLE, "body": BODY, "navigate": navigate}
+    message: dict[str, object] = {
+        "web_push": DECLARATIVE_MARK,
+        "notification": {"title": TITLE, "body": BODY, "navigate": navigate},
+    }
     if badge:
-        notification["app_badge"] = "1"
-    message = {"web_push": DECLARATIVE_MARK, "notification": notification}
+        message["app_badge"] = "1"
     return json.dumps(message, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
