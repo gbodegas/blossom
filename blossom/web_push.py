@@ -6,8 +6,9 @@ A reminder reaches her device through the push service her browser registered
 with. Three published documents say how, and this module follows each one:
 
 - RFC 8030 is the request: one POST to the address the device gave, with how
-  long the service may hold the message (``TTL``), which older message a newer
-  one replaces (``Topic``), and how soon it matters (``Urgency``).
+  long the service may hold the message (``TTL``) and how soon it matters
+  (``Urgency``). Its optional ``Topic`` is left out: Apple's service refuses
+  some that keep to the published rule.
 - RFC 8291 is the body: encrypted for the device with the key and the secret
   it gave when it enrolled, so the push service carries words it cannot read.
 - RFC 8292 is the sender: a short signed token that tells the push service
@@ -17,7 +18,8 @@ The message itself is the declarative form: a small JSON document the browser
 shows as a notification without running any script of the page, with the
 address to open when it is pressed.
 
-Everything here is a function of what it is given. Nothing reads a setting, a
+Everything here is a function of what it is given, but for the one thing
+``SenderTokens`` keeps: the last token it made. Nothing reads a setting, a
 database, or the clock, and nothing logs. The one place that can reach off this
 machine is ``ApplePushTransport.send``, behind a seam of one method, so the
 rest of the application and every test can hand over ``StandInTransport``
@@ -71,6 +73,9 @@ DELIMITER: Final = b"\x02"
 
 TOKEN_SECONDS: Final = 12 * 60 * 60
 """How long a sender token is good for. A push service takes at most 24 hours."""
+REUSE_SECONDS: Final = 11 * 60 * 60
+"""How long one sender token is handed out again. Apple asks that a token not be refreshed
+more than once an hour, and one handed out always has an hour left."""
 TOKEN_HEADER: Final = b'{"typ":"JWT","alg":"ES256"}'
 """The first part of every sender token, as RFC 8292's example writes it."""
 LONGEST_HEADER_VALUE: Final = 4096
@@ -101,7 +106,6 @@ _HOST_LABEL: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _PORT: Final = re.compile(r"[1-9][0-9]{0,4}")
 _ADDRESS_CHARACTERS: Final = re.compile(r"[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*")
 _URL_SAFE: Final = re.compile(r"[A-Za-z0-9_-]*")
-_TOPIC: Final = re.compile(r"[A-Za-z0-9_-]{1,32}")
 _REASON_WORD: Final = re.compile(r"[A-Za-z][A-Za-z0-9]{0,39}")
 
 
@@ -347,6 +351,38 @@ def vapid_authorization(
     return f"vapid t={signed}.{_unpadded(signature)}, k={public_key_text(key)}"
 
 
+class SenderTokens:
+    """The last sender token made, handed out again while it serves.
+
+    A push service asks that a token not be refreshed for every message. The
+    same one is given while the signing key, the audience and the subject are
+    the ones it was made for and less than ``REUSE_SECONDS`` have passed since;
+    otherwise, or when the clock reads earlier than it did then, a new one is
+    made and kept in its place. It is kept in memory alone, so a restart makes
+    a new one. Callers take turns: nothing here guards two at once.
+    """
+
+    def __init__(self) -> None:
+        """Start with no token made."""
+        self._made_for: tuple[str, str, str] | None = None
+        self._made_at = 0
+        self._value = ""
+
+    def authorization(
+        self, key: ec.EllipticCurvePrivateKey, *, audience: str, subject: str, now: int
+    ) -> str:
+        """The Authorization header value for a message sent at ``now``, in seconds. Raises
+        what ``vapid_authorization`` raises, and then the last token stays as it was."""
+        wanted = (public_key_text(key), audience, subject)
+        if self._made_for == wanted and 0 <= now - self._made_at < REUSE_SECONDS:
+            return self._value
+        value = vapid_authorization(
+            key, audience=audience, subject=subject, expires=now + TOKEN_SECONDS
+        )
+        self._made_for, self._made_at, self._value = wanted, now, value
+        return value
+
+
 def _a_contact(subject: str) -> bool:
     """Whether ``subject`` is a short ``mailto:`` or ``https:`` address with something after
     the scheme, written in the characters an address is written in."""
@@ -431,43 +467,36 @@ def push_request(
     key: ec.EllipticCurvePrivateKey,
     subject: str,
     ttl: int,
-    topic: str,
+    tokens: SenderTokens,
     now: int,
 ) -> PushRequest:
     """The request that carries ``message`` to one device.
 
     The body is ``message`` encrypted for the device. The headers say the body
     is ``aes128gcm``, how many seconds the service may hold it (``ttl``, zero
-    or more), which undelivered message it replaces (``topic``, 1 to 32
-    characters of the URL-safe base64 alphabet), that its urgency is normal,
-    and who is sending: a token for the endpoint's origin, signed by ``key``,
-    good for twelve hours from ``now``, a time in seconds handed in.
+    or more), that its urgency is normal, and who is sending: the token
+    ``tokens`` gives for the endpoint's origin, signed by ``key``, at ``now``,
+    a time in seconds handed in.
 
     Raises ``ValueError``, in words that hold none of the values, for an
-    endpoint that is not an https address with a path, a topic or TTL outside
-    those bounds, or anything ``encrypted`` and ``vapid_authorization`` refuse.
+    endpoint that is not an https address with a path, a TTL below zero, or
+    anything ``encrypted`` and ``vapid_authorization`` refuse.
     """
     read = _https_address(endpoint)
     if read is None or not _a_path(read[1]):
         msg = "The endpoint is not an https address with a path."
         raise ValueError(msg)
-    if _TOPIC.fullmatch(topic) is None:
-        msg = "A topic is 1 to 32 characters of the URL-safe base64 alphabet."
-        raise ValueError(msg)
     if ttl < 0:
         msg = "A TTL is zero or more seconds."
         raise ValueError(msg)
     body = encrypted(message, ua_public=ua_public, auth_secret=auth_secret)
-    authorization = vapid_authorization(
-        key, audience=read[0], subject=subject, expires=now + TOKEN_SECONDS
-    )
+    authorization = tokens.authorization(key, audience=read[0], subject=subject, now=now)
     return PushRequest(
         endpoint=endpoint,
         headers=(
             ("Content-Encoding", "aes128gcm"),
             ("Content-Type", "application/octet-stream"),
             ("TTL", str(ttl)),
-            ("Topic", topic),
             ("Urgency", "normal"),
             ("Authorization", authorization),
         ),

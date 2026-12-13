@@ -132,9 +132,6 @@ LEAST_SECONDS: Final = 60
 """The least time the push service is asked to hold a reminder."""
 REMINDERS_END: Final = time(21, 0)
 """When a day's undelivered reminder stops being worth showing, in the household's zone."""
-REMINDER_TOPIC: Final = "check-in"
-TEST_TOPIC: Final = "check-in-test"
-"""A newer message of a topic replaces an undelivered one, so each kind has its own."""
 STAND_IN_CONTACT: Final = "mailto:stand-in@blossom.invalid"
 """Who a message says it is from when no contact is set, which only the stand-in transport
 allows: a reserved name nothing can be written to, in a message that is never sent."""
@@ -685,7 +682,7 @@ def prepared(state: ApplicationState, via: str, *, test: bool) -> Ready | Sent:
             key=key_from_text(state.push_key),
             subject=state.settings.check_in_contact or STAND_IN_CONTACT,
             ttl=ttl,
-            topic=TEST_TOPIC if test else REMINDER_TOPIC,
+            tokens=state.push_tokens,
             now=int(now.timestamp()),
         )
     except ValueError:

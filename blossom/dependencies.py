@@ -59,6 +59,7 @@ from blossom.uploads import quiet_the_image_library
 from blossom.web_push import (
     ApplePushTransport,
     PushTransport,
+    SenderTokens,
     StandInTransport,
     key_text,
     vapid_keypair,
@@ -161,6 +162,9 @@ class ApplicationState:
     push_key: str | None = None
     """The key reminders are signed with, as the check-in store keeps it. Read only while the
     trial is on, and never shown or logged."""
+    push_tokens: SenderTokens = field(default_factory=SenderTokens)
+    """The sender token reminders go out with, made at the first message of a start and used
+    again for the next ones. Kept in memory alone, and never shown or logged."""
 
     def close(self) -> None:
         """Release resources held for the lifetime of the application.
