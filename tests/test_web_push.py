@@ -466,7 +466,6 @@ def a_request(
     auth_secret: bytes | None = None,
     subject: str = SUBJECT,
     ttl: int = 3600,
-    topic: str = "check-in",
 ) -> web_push.PushRequest:
     """A request for the Apple endpoint above, with any of these arguments exchanged."""
     return web_push.push_request(
@@ -477,13 +476,15 @@ def a_request(
         key=SIGNING_KEY,
         subject=subject,
         ttl=ttl,
-        topic=topic,
-        now=1_797_000_000,
+        tokens=web_push.SenderTokens(),
+        now=NOW,
     )
 
 
 SIGNING_KEY = web_push.vapid_keypair()
 """One signing key for the requests built below."""
+NOW = 1_797_000_000
+"""The second the requests below are made at."""
 
 
 def test_a_request_carries_every_header_in_its_exact_form() -> None:
@@ -494,7 +495,6 @@ def test_a_request_carries_every_header_in_its_exact_form() -> None:
         "Content-Encoding",
         "Content-Type",
         "TTL",
-        "Topic",
         "Urgency",
         "Authorization",
     ]
@@ -502,7 +502,6 @@ def test_a_request_carries_every_header_in_its_exact_form() -> None:
     assert headers["Content-Encoding"] == "aes128gcm"
     assert headers["Content-Type"] == "application/octet-stream"
     assert headers["TTL"] == "3600"
-    assert headers["Topic"] == "check-in"
     assert headers["Urgency"] == "normal"
     token, public = parameters(headers["Authorization"])
     assert public == web_push.public_key_text(SIGNING_KEY)
@@ -517,6 +516,85 @@ def test_a_request_carries_every_header_in_its_exact_form() -> None:
         ua_private=private_key(RFC8291_UA_PRIVATE),
         auth_secret=unpadded(RFC8291_AUTH),
     ) == web_push.reminder_message(ADDRESS, badge=True)
+
+
+AUDIENCE = "https://web.push.apple.com"
+TWELVE_HOURS = 43200
+JUST_UNDER_ELEVEN_HOURS = 39599
+
+
+def test_a_sender_token_is_handed_out_again_for_just_under_eleven_hours() -> None:
+    """Apple asks that a token not be refreshed more than once an hour. The same text comes
+    back each time, and the last time it still has more than an hour left."""
+    tokens = web_push.SenderTokens()
+
+    handed = [
+        tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW + later)
+        for later in (0, 0, 60, 3600, JUST_UNDER_ELEVEN_HOURS)
+    ]
+
+    assert len(set(handed)) == 1
+    assert web_push.verified_token(handed[0]) == {
+        "aud": AUDIENCE,
+        "exp": NOW + TWELVE_HOURS,
+        "sub": SUBJECT,
+    }
+
+
+@pytest.mark.parametrize(
+    ("other_key", "audience", "subject", "later"),
+    [
+        (False, AUDIENCE, SUBJECT, JUST_UNDER_ELEVEN_HOURS + 1),
+        (False, AUDIENCE, SUBJECT, 10 * TWELVE_HOURS),
+        (False, AUDIENCE, SUBJECT, -1),
+        (True, AUDIENCE, SUBJECT, 60),
+        (False, "https://api.push.apple.com", SUBJECT, 60),
+        (False, AUDIENCE, "mailto:someone-else@blossom.example.test", 60),
+    ],
+    ids=["eleven-hours", "days", "clock-set-back", "another-key", "another-origin", "contact"],
+)
+def test_a_new_sender_token_is_made_when_the_last_one_no_longer_serves(
+    other_key: bool, audience: str, subject: str, later: int
+) -> None:
+    """The new one is right for what was asked, good for twelve hours from then, and is the
+    one handed out next."""
+    tokens = web_push.SenderTokens()
+    first = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW)
+    key = web_push.vapid_keypair() if other_key else SIGNING_KEY
+
+    second = tokens.authorization(key, audience=audience, subject=subject, now=NOW + later)
+
+    assert second != first
+    assert parameters(second)[1] == web_push.public_key_text(key)
+    assert web_push.verified_token(second) == {
+        "aud": audience,
+        "exp": NOW + later + TWELVE_HOURS,
+        "sub": subject,
+    }
+    again = tokens.authorization(key, audience=audience, subject=subject, now=NOW + later + 1)
+    assert again == second
+
+
+def test_a_refused_contact_leaves_the_last_sender_token_in_use() -> None:
+    tokens = web_push.SenderTokens()
+    first = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW)
+
+    with pytest.raises(ValueError, match="subject"):
+        tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject="nobody", now=NOW + 1)
+
+    assert (
+        tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW + 2) == first
+    )
+
+
+def test_the_holder_does_not_show_its_token_when_printed() -> None:
+    tokens = web_push.SenderTokens()
+    value = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW)
+
+    shown = repr(tokens) + str(tokens)
+
+    assert "vapid" not in shown
+    assert parameters(value)[0] not in shown
 
 
 @pytest.mark.parametrize(
@@ -538,23 +616,8 @@ def test_the_token_is_for_the_endpoints_origin(endpoint: str, audience: str) -> 
     assert claims["aud"] == audience
 
 
-def test_a_zero_ttl_is_carried_and_a_test_topic_too() -> None:
-    headers = dict(a_request(ttl=0, topic="check-in-test").headers)
-
-    assert headers["TTL"] == "0"
-    assert headers["Topic"] == "check-in-test"
-
-
-@pytest.mark.parametrize(
-    "topic", ["", "a" * 33, "check in", "check.in", "check/in", "check+in", "chec" + chr(233)]
-)
-def test_a_topic_outside_the_url_safe_alphabet_or_its_length_is_refused(topic: str) -> None:
-    with pytest.raises(ValueError, match="topic"):
-        a_request(topic=topic)
-
-
-def test_the_longest_topic_is_carried() -> None:
-    assert dict(a_request(topic="aZ09_-" + "b" * 26).headers)["Topic"] == "aZ09_-" + "b" * 26
+def test_a_zero_ttl_is_carried() -> None:
+    assert dict(a_request(ttl=0).headers)["TTL"] == "0"
 
 
 @pytest.mark.parametrize("ttl", [-1, -3600])
@@ -964,7 +1027,6 @@ def test_no_answer_or_refusal_repeats_the_endpoint_a_key_or_the_token() -> None:
     ]
     refusals: list[str] = []
     for attempt in (
-        lambda: a_request(topic="not a topic"),
         lambda: a_request(ttl=-1),
         lambda: a_request(endpoint="http://web.push.apple.com/QEndpointPathSentinel9"),
         lambda: a_request(ua_public=unpadded(RFC8291_UA_PUBLIC)[:64]),
@@ -978,7 +1040,7 @@ def test_no_answer_or_refusal_repeats_the_endpoint_a_key_or_the_token() -> None:
         refusals.append(str(refusal.value))
 
     texts = [repr(answer) for answer in answers] + refusals
-    assert len(refusals) == 8
+    assert len(refusals) == 7
     for text in texts:
         assert "Sentinel" not in text
         assert token not in text

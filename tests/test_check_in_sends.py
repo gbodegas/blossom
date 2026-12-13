@@ -9,7 +9,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 
 import httpx
@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastapi.testclient import TestClient
 
 from blossom import check_in as rules
+from blossom import web_push
 from blossom.app import create_app
 from blossom.dependencies import STATE_ATTRIBUTE
 from blossom.routes import check_in as routes
@@ -244,8 +245,13 @@ def test_the_reminder_is_the_declarative_message_with_a_badge_sent_once(
         b'"app_badge":"1"}'
     )
     headers = headers_of(request)
-    assert (headers["TTL"], headers["Topic"], headers["Urgency"]) == ("18000", "check-in", "normal")
-    assert headers["Content-Encoding"] == "aes128gcm"
+    assert headers == {
+        "Content-Encoding": "aes128gcm",
+        "Content-Type": "application/octet-stream",
+        "TTL": "18000",
+        "Urgency": "normal",
+        "Authorization": headers["Authorization"],
+    }
     claims = verified_token(headers["Authorization"])
     assert claims is not None
     assert (claims["aud"], claims["sub"]) == ("https://web.push.apple.com", routes.STAND_IN_CONTACT)
@@ -285,7 +291,13 @@ def test_a_test_message_has_no_badge_and_goes_once_a_minute(hers: TestClient) ->
         },
     }
     headers = headers_of(request)
-    assert (headers["TTL"], headers["Topic"]) == ("60", "check-in-test")
+    assert headers == {
+        "Content-Encoding": "aes128gcm",
+        "Content-Type": "application/octet-stream",
+        "TTL": "60",
+        "Urgency": "normal",
+        "Authorization": headers["Authorization"],
+    }
     assert kept(hers).day(TODAY).reminded_at is None
     soon = hers.post(TEST)
     assert soon.status_code == 429
@@ -474,6 +486,7 @@ def test_no_log_line_of_a_whole_run_holds_an_address_a_key_a_token_or_homework(
     )
     enrolled(hers)
     assert hers.post(TEST).status_code == 200
+    simulated = headers_of(stand_in(hers).sent[0])["Authorization"]
     tokens: list[str] = []
 
     def accepted(request: httpx.Request) -> httpx.Response:
@@ -488,6 +501,8 @@ def test_no_log_line_of_a_whole_run_holds_an_address_a_key_a_token_or_homework(
     reviewed = hers.post("/student/check-in/review", data={"day": TODAY.isoformat(), "shown": "[]"})
     assert reviewed.status_code == 303
     (token,) = tokens
+    assert token == simulated
+    assert token.split("t=")[1].split(",")[0] not in page.text
     key = state_of(hers).push_key
     assert key is not None
     secrets = (
@@ -505,6 +520,168 @@ def test_no_log_line_of_a_whole_run_holds_an_address_a_key_a_token_or_homework(
     assert lines
     for secret in secrets:
         assert not [line for line in lines if secret in line]
+
+
+OURS_ON_THE_WIRE = {"content-encoding", "content-type", "ttl", "urgency", "authorization"}
+"""The headers a message is sent with that this application gives it."""
+CLIENTS_ON_THE_WIRE = {
+    "accept",
+    "accept-encoding",
+    "connection",
+    "content-length",
+    "host",
+    "user-agent",
+}
+"""The headers the HTTP client adds to any request it sends."""
+
+
+def apples_answer(request: httpx.Request, *, public_key: str, now: datetime) -> httpx.Response:
+    """What Apple's push service answers by the rules its page states, and refusing any Topic,
+    which is stricter than that page: it refused one that kept to the stated rule."""
+
+    def refused(reason: str, status: int = 400) -> httpx.Response:
+        return httpx.Response(status, json={"reason": reason})
+
+    ttl = request.headers.get("ttl", "")
+    if not (ttl.isascii() and ttl.isdigit() and int(ttl) > 0):
+        return refused("BadTtl")
+    if request.headers.get("urgency", "normal") not in {"very-low", "low", "normal", "high"}:
+        return refused("BadUrgency")
+    if "topic" in request.headers:
+        return refused("BadWebPushTopic")
+    if request.headers.get("content-encoding") != "aes128gcm":
+        return refused("BadWebPushRequest")
+    if len(request.content) > 4096:
+        return refused("PayloadTooLarge", 413)
+    authorization = request.headers.get("authorization", "")
+    claims = verified_token(authorization)
+    if claims is None:
+        return refused("BadAuthorizationHeader", 403)
+    if authorization.split("k=")[1] != public_key:
+        return refused("VapidPkHashMismatch", 403)
+    subject, expires = str(claims["sub"]), claims["exp"]
+    if (
+        claims["aud"] != f"https://{request.url.host}"
+        or not subject.startswith(("mailto:", "https:"))
+        or not isinstance(expires, int)
+        or not now.timestamp() < expires <= now.timestamp() + 86400
+    ):
+        return refused("BadJwtToken", 403)
+    return httpx.Response(201)
+
+
+def at(client: TestClient, moment: datetime) -> None:
+    """Move a running trial copy's real clock to ``moment``."""
+    state = dataclasses.replace(state_of(client), real_clock=fixture_clock(moment))
+    setattr(client.app.state, STATE_ATTRIBUTE, state)  # type: ignore[attr-defined]
+
+
+def test_both_messages_leave_this_machine_in_a_form_apple_documents_with_one_token(
+    hers: TestClient,
+) -> None:
+    """Through the transport for real use with the network replaced, so what is judged is
+    what would leave: a test, then the reminder five minutes later."""
+    enrolled(hers)
+    public_key = web_push.public_key_text(web_push.key_from_text(state_of(hers).push_key or ""))
+    left: list[httpx.Request] = []
+
+    def service(request: httpx.Request) -> httpx.Response:
+        left.append(request)
+        now = state_of(hers).real_clock.now()
+        return apples_answer(request, public_key=public_key, now=now)
+
+    with_transport(hers, ApplePushTransport(transport=httpx.MockTransport(service)))
+
+    test = hers.post(TEST)
+    at(hers, FOUR_O_CLOCK + timedelta(minutes=5))
+    sent = reminder(hers)
+
+    assert test.json() == {"said": "Apple accepted the test. It should arrive within a minute."}
+    assert sent.said == "Apple accepted the reminder."
+    assert [request.headers["ttl"] for request in left] == ["60", "17700"]
+    for request in left:
+        assert set(request.headers.keys()) == OURS_ON_THE_WIRE | CLIENTS_ON_THE_WIRE
+    assert len({request.headers["authorization"] for request in left}) == 1
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        ({"Topic": "check-in"}, "BadWebPushTopic"),
+        ({"TTL": "0"}, "BadTtl"),
+        ({"TTL": "soon"}, "BadTtl"),
+        ({"Urgency": "at once"}, "BadUrgency"),
+        ({"Content-Encoding": "aesgcm"}, "BadWebPushRequest"),
+        ({"Authorization": "vapid t=a.b.c, k=d"}, "BadAuthorizationHeader"),
+    ],
+)
+def test_the_judge_above_refuses_what_apple_says_it_refuses(
+    hers: TestClient, changed: dict[str, str], reason: str
+) -> None:
+    enrolled(hers)
+    assert hers.post(TEST).status_code == 200
+    (made,) = stand_in(hers).sent
+    public_key = web_push.public_key_text(web_push.key_from_text(state_of(hers).push_key or ""))
+
+    def answer(headers: dict[str, str], key: str, now: datetime) -> httpx.Response:
+        request = httpx.Request("POST", made.endpoint, headers=headers, content=made.body)
+        return apples_answer(request, public_key=key, now=now)
+
+    good = headers_of(made)
+    assert answer(good, public_key, FOUR_O_CLOCK).status_code == 201
+    assert answer(good | changed, public_key, FOUR_O_CLOCK).json() == {"reason": reason}
+    assert answer(good, "another", FOUR_O_CLOCK).json() == {"reason": "VapidPkHashMismatch"}
+    for moment in (FOUR_O_CLOCK - timedelta(hours=13), FOUR_O_CLOCK + timedelta(hours=12)):
+        assert answer(good, public_key, moment).json() == {"reason": "BadJwtToken"}
+
+
+def test_one_token_serves_a_trial_copy_for_eleven_hours_and_is_then_renewed(
+    hers: TestClient,
+) -> None:
+    enrolled(hers)
+
+    for later in (
+        timedelta(0),
+        timedelta(minutes=1),
+        timedelta(hours=10, minutes=59),
+        timedelta(hours=11),
+        timedelta(hours=11, minutes=1),
+    ):
+        at(hers, FOUR_O_CLOCK + later)
+        assert hers.post(TEST).status_code == 200, later
+
+    first, second, third, fourth, fifth = [
+        headers_of(request)["Authorization"] for request in stand_in(hers).sent
+    ]
+    assert first == second == third != fourth == fifth
+    claims = verified_token(fourth)
+    assert claims is not None
+    assert claims["exp"] == int((FOUR_O_CLOCK + timedelta(hours=23)).timestamp())
+
+
+def test_a_press_that_hands_nothing_over_makes_no_token(
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made: list[str] = []
+    signed = web_push.vapid_authorization
+
+    def counted(
+        key: ec.EllipticCurvePrivateKey, *, audience: str, subject: str, expires: int
+    ) -> str:
+        made.append(audience)
+        return signed(key, audience=audience, subject=subject, expires=expires)
+
+    monkeypatch.setattr(web_push, "vapid_authorization", counted)
+
+    assert hers.post(TEST).status_code == 409
+    assert reminder(hers).decision == rules.NO_DEVICE
+    assert made == []
+    enrolled(hers)
+    assert hers.post(TEST).status_code == 200
+    assert hers.post(TEST).status_code == 429
+    assert reminder(hers).decision == rules.SEND
+    assert reminder(hers).decision == rules.ALREADY_REMINDED
+    assert made == ["https://web.push.apple.com"]
 
 
 def test_the_script_is_served_only_under_the_flag_and_is_the_pinned_text(
