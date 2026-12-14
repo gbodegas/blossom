@@ -15,8 +15,8 @@
 #}
 {%- macro card_of(check_in) -%}
       {%- if check_in.card -%}
-        <section class="check-in-card" aria-labelledby="check-in-card-title">
-          <h2 id="check-in-card-title">{{ check_in.card.title }}</h2>
+        <section class="check-in-card" aria-labelledby="check-in-waiting">
+          <h2 id="check-in-waiting">{{ check_in.card.title }}</h2>
           <a class="check-in-button filled" href="{{ check_in.card.start }}">Start</a>
         </section>
       {%- elif check_in.not_possible -%}

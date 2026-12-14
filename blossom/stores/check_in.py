@@ -5,8 +5,9 @@
 The trial runs on a sample week with ``BLOSSOM_CHECK_IN_TRIAL`` on, and only then is this
 store opened, on the sample's database file. It keeps the key reminders are signed with, the
 one device she enrolled, each day's reminder mark and check-in version, the day's check-in
-record, each save's key and the rows it wrote, the last sends and their answers, and the
-time before which her sign-ins have ended. Every table's name starts ``check_in_``, and
+record, each save's key with the sitting it was made in, the rows it wrote with the two
+statuses that stood after it, the last sends and their answers, and the time before which
+her sign-ins have ended. Every table's name starts ``check_in_``, and
 nothing here reads or writes any other table.
 
 The store makes all its tables when it opens. The four a check-in is kept in, the days,
@@ -14,7 +15,9 @@ the records, the saves and the saved rows, are written through the record store'
 connection by ``blossom.stores.check_in_saves``, so a save's rows land in the transaction
 that writes her homework reports. Through its own connection this store writes them in
 three ways only: a day's reminder mark, the trial page's clearing of one day, and the sweep.
-None of the four holds a title, a note or an answer, and all are kept for seven days.
+None of the four holds a title or a note: a saved row holds the ids of the reports its
+save wrote and the two statuses that stood after it, by the words the record keeps them
+under. All are kept for seven days.
 
 Times are handed in by the caller as aware datetimes and kept as ISO text in UTC; days are
 the household's, handed in as dates. Which devices asked for the check-in's status, and the
@@ -51,7 +54,9 @@ STOPPED: Final = "stopped"
 ALL_GOOD: Final = "all_good"
 """How a check-in or a save was made: by All good!."""
 SAVE: Final = "save"
-"""How a check-in or a save was made: by Save."""
+"""How a check-in or a save was made: by Save, through today's list."""
+CORRECTION: Final = "correction"
+"""How a save was made that is no check-in: by the Save of one homework's own card."""
 ENDED_BEFORE: Final = "her_sign_ins_end_before"
 """The switch that holds the time before which her sign-ins have ended."""
 
@@ -93,7 +98,8 @@ TABLES: Final = (
         state TEXT NOT NULL,
         day TEXT NOT NULL,
         at TEXT NOT NULL,
-        how TEXT
+        how TEXT,
+        sitting TEXT
     )
     """,
     """
@@ -103,6 +109,8 @@ TABLES: Final = (
         work_report_id TEXT,
         hand_in_event_id TEXT,
         undone_at TEXT,
+        work_after TEXT,
+        hand_in_after TEXT,
         PRIMARY KEY (save_key, assignment_id)
     )
     """,
@@ -151,7 +159,8 @@ class DayRecord:
     """When the day's reminder was sent, or ``None`` when none has been."""
     version: int = 0
     """The day's check-in version: 0 with nothing kept, raised by one by every accepted
-    Save, All good! and Undo of the day."""
+    Save and Undo of the day and by the All good! that makes the day's check-in. An
+    All good! on a day that has a check-in keeps its key and leaves the version as it is."""
 
 
 @dataclass(frozen=True)

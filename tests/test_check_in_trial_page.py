@@ -254,6 +254,7 @@ def all_good(client: TestClient) -> None:
     outcome = saves(client).all_good(
         new_key(),
         page_shown(client),
+        sitting=None,
         read=lambda: record_now(client),
         now=FOUR_O_CLOCK,
         today=TODAY,
@@ -268,6 +269,8 @@ def saved_done(client: TestClient, item: Assignment) -> None:
         new_key(),
         page_shown(client, name),
         {name: CardInputs(drawn=True, finished=True, not_finished=False, quick=None, more=None)},
+        correction=False,
+        sitting=None,
         read=lambda: record_now(client),
         now=FOUR_O_CLOCK,
         today=TODAY,

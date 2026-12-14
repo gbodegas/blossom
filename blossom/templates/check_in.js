@@ -24,11 +24,16 @@
   way the form takes no input. An answer that is this application's own is
   shown. The server's own answer that the sign-in ended, made before anything
   could be written, sends the form plainly to the address that only draws a
-  page. No answer in ten seconds, a broken connection or any other answer
-  leaves the outcome not known: the page then only reads what was kept, or
-  asks the server to close that key. The same key is never sent as a save
-  again, and a request that got no answer is never taken as canceled. A key
-  for a fresh save comes from the server.
+  page, whether it answers the save, a look at what was kept or a press to
+  close the key. No answer in ten seconds, a broken connection or any other
+  answer leaves the outcome not known: the page then only reads what was
+  kept, or asks the server to close that key. The same key is never sent as a
+  save again, and a request that got no answer is never taken as canceled. A
+  key for a fresh save comes from the server.
+
+  A page the browser shows again from its own keeping, whose day or version
+  the record has moved past, sends its form the same plain way, so her
+  answers are kept and compared with what stands.
 */
 (() => {
   "use strict";
@@ -464,7 +469,9 @@
     };
 
     // What is kept under the attempt's key, read or settled: saved with its
-    // result's address, stopped with a new key, not known, or null.
+    // result's address, stopped with a new key, not known, or null. The
+    // server's own answer that the sign-in ended is told apart: it asks who
+    // is there before any of its routes runs, so nothing was read or written.
     const asked = async (address, options) => {
       const answer = await within(
         fetch(address, {
@@ -473,11 +480,19 @@
           ...options,
         }),
       );
+      if (answer && !answer.redirected && answer.status === 401) {
+        const gate = await within(answer.json());
+        return gate && typeof gate.detail === "string" ? { outcome: "ended" } : null;
+      }
       if (!answer || answer.redirected || answer.status !== 200) return null;
       const read = await within(answer.json());
       return read && typeof read.outcome === "string" ? read : null;
     };
     const settled = (attempt, read) => {
+      if (read && read.outcome === "ended") {
+        plainly(attempt);
+        return true;
+      }
       if (read && read.outcome === "saved" && typeof read.result === "string") {
         location.replace(read.result);
         return true;
@@ -503,16 +518,19 @@
     };
     // The form as it stands, sent by the browser itself to its own address,
     // the one that only draws a page, with the press that draws the same page.
-    const plainly = (attempt) => {
-      const form = attempt.form;
+    // It is never a save: a button's own address is not used.
+    const plain = (form) => {
       const drawn = form.querySelector('button[type="submit"][name="go"]');
       const go = made("input");
       go.type = "hidden";
       go.name = "go";
       go.value = drawn ? drawn.value : "";
       form.append(go);
-      put(form, attempt);
       form.submit();
+    };
+    const plainly = (attempt) => {
+      put(attempt.form, attempt);
+      plain(attempt.form);
     };
     // The form with every answer, back on the page under a key the server made.
     // With no such key the form asks the server for its page afresh.
@@ -601,8 +619,10 @@
     };
 
     // Shown again from the browser's own keeping, a page asks the server
-    // before it looks current: one the record has moved past gives way to
-    // the check-in's own address, which draws what stands.
+    // before it looks current. One the record has moved past sends its form
+    // plainly to the address that only draws, so her answers go with it and
+    // the server compares them with what stands. A result, and a page with
+    // no form, gives way to the check-in's own address.
     const current = async () => {
       if (flight || panel) return;
       const day = root.querySelector('input[type="hidden"][name="day"]');
@@ -620,8 +640,12 @@
         (status.day !== day.value ||
           String(status.version) !== version.value ||
           (kind === "question" && status.checked_in === true));
-      if (moved) return location.replace(root.dataset.home);
       fold(root, false);
+      if (moved) {
+        const form = kind === "result" ? null : day.closest("form");
+        if (form) return plain(form);
+        return location.replace(root.dataset.home);
+      }
       if (held && root.contains(held)) held.focus();
     };
     if (root.dataset.status && root.dataset.home) {

@@ -20,6 +20,15 @@ pages, and no homework text is put in an address. A page drawn from a POST write
 it compares what the form carried with the record and draws the next page from the form.
 A key is looked up before a page is called stale, from another day or changed.
 
+Only All good!, or a Save made through today's list, is a check-in. The Save of one
+homework's card is a correction: it is kept as a Save is and never makes, replaces or
+changes the day's check-in, through every page its form passes. A form also carries its
+sitting, the save key of the first page drawn from an address, which every page drawn from
+a press carries on unchanged and a save keeps with its key. A form sent again after its
+sitting saved, which is of another day or does not fit the record and says nothing that
+does not already stand, is answered that sitting's newest result. A sitting writes
+nothing, refuses nothing, and is put in no address and no log.
+
 The status answer is what her page's script asks for. The badge is the enrolled device's
 alone: any other device is answered none. A reminder is handed to the transport the
 application was started with, in three steps: the rule and the send's row under the lock,
@@ -97,7 +106,7 @@ from blossom.routes.hand_in import words_refused
 from blossom.routes.household import WAIT, WRONG, take_passphrase
 from blossom.routes.navigation import TO_TURN_IN_PAGE, WEEK_PAGE, address, segment
 from blossom.routes.student import HersAlone
-from blossom.stores.check_in import CheckInStore, DayRecord, Device
+from blossom.stores.check_in import CORRECTION, CheckInStore, DayRecord, Device
 from blossom.stores.check_in_saves import (
     CardsRefused,
     CheckInRecord,
@@ -112,6 +121,7 @@ from blossom.stores.check_in_saves import (
     SavedRow,
     SaveWritten,
     new_key,
+    well_formed,
 )
 from blossom.stores.drafts import StoreBusy, WriterBusy
 from blossom.stores.project_state import DONE, NOT_YET, CouldNotSave
@@ -193,9 +203,14 @@ KEY_LENGTH: Final = 64
 STEP_LENGTH: Final = 2000
 """The most characters of a next step a form may carry; the record's own limit is lower
 and decides what is kept."""
-PLAIN_FIELDS: Final = frozenset({"day", "version", "rows", "key", "go", "from", "saved"})
+PLAIN_FIELDS: Final = frozenset({"day", "version", "rows", "key", "go", "from", "saved", "sitting"})
 """The fields a page's form sends once each, beside the indexed ones. ``saved`` is the key
-of the save a one-assignment card was opened from."""
+of the save a one-assignment card was opened from. ``sitting`` is the save key of the
+first page of the sitting the form belongs to."""
+LIST_SAVE: Final = "update"
+"""The one word of ``from`` whose Save is made through the day's list and so can be a
+check-in: the update page reached from the picker. A Save from one homework's card, and
+one whose ``from`` is missing or any other word, is a correction."""
 INDEXED: Final = re.compile(r"([pdwhfnqmsxc])\.(0|[1-9][0-9]{0,2})")
 """An indexed field: a letter and the position of its row among the carried rows. ``p``
 picked, ``d`` the card was drawn, ``w`` it was drawn over work saved as Done, ``h`` the
@@ -390,6 +405,9 @@ class Carried:
     came_from: str = ""
     opened_from: str = ""
     """The key of the save whose result row opened a one-assignment card, or nothing."""
+    sitting: str = ""
+    """The save key of the first page of the sitting, or nothing for a form that carried
+    none with a key's shape. A page drawn with none starts a sitting."""
 
 
 @dataclass(frozen=True)
@@ -546,6 +564,8 @@ def hidden_fields(carried: Carried, cards: frozenset[str] = frozenset()) -> list
     ]
     if carried.opened_from:
         fields.append(("saved", carried.opened_from))
+    if carried.sitting:
+        fields.append(("sitting", carried.sitting))
     for at, row in enumerate(rows):
         name = row.assignment_id
         if name in page.picked and "p" not in cards:
@@ -611,9 +631,10 @@ def carried_read(fields: Mapping[str, str]) -> Carried | None:
     make: a field of another name, a day that is no date, a version that is no small
     number, rows that cannot be read, an indexed field past the rows, or an answer that is
     no state. Every value is untrusted and bounded here; the save key's shape is checked
-    where the key is used."""
+    where the key is used. A sitting that has no key's shape is read as none."""
     version = fields.get("version", "")
     key = fields.get("key", "")
+    sitting = fields.get("sitting", "")
     if not (version.isascii() and version.isdigit() and len(version) <= 9):
         return None
     if len(key) > KEY_LENGTH or GO.fullmatch(fields.get("go", "")) is None:
@@ -674,6 +695,7 @@ def carried_read(fields: Mapping[str, str]) -> Carried | None:
         if fields.get("from", "") in ("picker", "update", "card")
         else "",
         opened_from=fields.get("saved", "")[:KEY_LENGTH],
+        sitting=sitting if len(sitting) <= KEY_LENGTH and well_formed(sitting) else "",
     )
 
 
@@ -767,6 +789,30 @@ def says(look: Look, name: str, draft: Draft) -> Untouched | Intent | str | None
     return said if isinstance(said, Untouched | Intent) else said.reason
 
 
+def says_something(look: Look, carried: Carried) -> bool:
+    """Whether a form says anything that does not already stand: the one answer to that
+    question. Each draft, picked or set aside, is read over its row as the record has it,
+    with a square and a turn-in answer she left as they were drawn following what stands.
+    A draft for work that cannot be read or is not on record says something."""
+    return any(
+        look.row(name) is None or not isinstance(says(look, name, draft), Untouched)
+        for name, draft in against_the_record(look, carried).drafts.items()
+    )
+
+
+def receipt_first(state: ApplicationState, look: Look, carried: Carried) -> Response | None:
+    """The answer to a form sent again after its sitting saved, as the browser's Back or a
+    reload sends one: the result of the sitting's newest save, when the form says nothing
+    that does not already stand. ``None`` for a form with no sitting, a sitting no save was
+    made in, or an answer of hers that is not on record. It is asked only for a form that
+    is of another day or does not fit the record, after the form's own key was looked up,
+    and it only reads."""
+    newest = saves_of(state).newest_of(carried.sitting)
+    if newest is None or says_something(look, carried):
+        return None
+    return to_result(newest)
+
+
 def changes(look: Look, carried: Carried) -> int:
     """How many of her drafts say anything, picked or set aside."""
     return sum(
@@ -819,7 +865,7 @@ def undo_shown(
     if saved is None or saved.undone_at is not None:
         return None
     parts = saves_of(state).undo_parts(saved.save_key, row.assignment_id)
-    then = saved_then(state, saved)
+    then = (saved.work_after, saved.hand_in_after)
     return {
         "key": saved.save_key,
         "label": {0: None, 1: "Undo", 2: "Undo both"}[parts],
@@ -833,29 +879,6 @@ def saved_row(state: ApplicationState, key: str, name: str) -> SavedRow | None:
     receipt = saves_of(state).receipt(key) if key else None
     rows = () if receipt is None else receipt.rows
     return next((one for one in rows if one.assignment_id == name), None)
-
-
-def saved_then(state: ApplicationState, saved: SavedRow) -> tuple[str | None, str | None]:
-    """What one save wrote for an assignment, read from its own reports, which never
-    change: the work status and the turn-in state, each ``None`` for a part it did not
-    write or that cannot be read."""
-    name = saved.assignment_id
-    work: str | None = None
-    hand_in: str | None = None
-    try:
-        if saved.work_report_id is not None:
-            reports = state.project_state.student_reports(name)
-            work = next(
-                (one.status for one in reports if one.report_id == saved.work_report_id), None
-            )
-        if saved.hand_in_event_id is not None:
-            events = state.project_state.hand_in_chains([name]).get(name, [])
-            hand_in = next(
-                (one.state for one in events if one.event_id == saved.hand_in_event_id), None
-            )
-    except ValueError:
-        return None, None
-    return work, hand_in
 
 
 def card_shown(
@@ -923,9 +946,16 @@ def states_carried() -> dict[str, str]:
 
 def draw(request: Request, state: ApplicationState, drawn: Drawn) -> HTMLResponse:
     """One page of the check-in, with what its form carries written by the one writer and
-    a save key made here."""
+    a save key made here. A form that carries no sitting starts one, named by that key: a
+    page drawn from an address, and every result. A page drawn from a press carries the
+    sitting its form came with."""
     carried = drawn.carried
-    hidden = [] if carried is None else hidden_fields(replace(carried, key=new_key()), drawn.cards)
+    hidden = []
+    if carried is not None:
+        key = new_key()
+        hidden = hidden_fields(
+            replace(carried, key=key, sitting=carried.sitting or key), drawn.cards
+        )
     return templates.TemplateResponse(
         request,
         TEMPLATE,
@@ -1091,6 +1121,34 @@ def rebased(draft: Draft, row: Row) -> Draft:
     )
 
 
+def against_the_record(look: Look, carried: Carried) -> Carried:
+    """A form's drafts over the record as it stands: the one comparison of her answers with
+    a row, for every page a form comes back to and for a Save. Each draft, picked or set
+    aside, on the list or off it, is read over its row with ``rebased``, so what she left
+    as it was drawn follows the record and what she changed stays hers. A row moved when
+    the card was drawn over other saved answers than stand, or when the form carried other
+    heads or words for it than it has. A draft whose row moved and that still says
+    something is a question, and a question the form carried stays one while its draft
+    says something, whatever else changed since. A draft that says nothing asks nothing.
+    A draft for work that cannot be read or is not on record is left as it came and asks
+    nothing here; the changed page names it."""
+    shown = {row.assignment_id: row for row in carried_rows(carried.page)}
+    drafts = dict(carried.drafts)
+    asked: set[str] = set()
+    for name, draft in carried.drafts.items():
+        row = look.row(name)
+        if row is None:
+            continue
+        over = rebased(draft, row)
+        drafts[name] = over
+        moved = over != draft or shown.get(name) != shown_row(row, look.today)
+        if (moved or name in carried.conflicts) and not isinstance(
+            says(look, name, over), Untouched
+        ):
+            asked.add(name)
+    return replace(carried, drafts=drafts, conflicts=frozenset(asked))
+
+
 def answer_words(row: Row, said: Untouched | Intent | str | None) -> str:
     """Her answer on a changed row, as the statuses it would leave standing."""
     if not isinstance(said, Intent):
@@ -1108,27 +1166,17 @@ def changed_drawn(
     status_code: int = status.HTTP_409_CONFLICT,
 ) -> Drawn:
     """The changed page: nothing was saved. It carries the list as it stands, with her
-    drafts kept. A changed row she had answered shows what Blossom has beside her answer,
-    for her to keep hers or use Blossom's; a new row is marked; a draft whose assignment
-    cannot be read or has left the record is named as one that cannot be saved, and only
-    then left out of the form."""
+    drafts kept and compared with the record by ``against_the_record``, whatever made the
+    page fall behind. Each answer of hers on a row that moved shows what Blossom has beside
+    it, for her to keep hers or use Blossom's, and stays asked until she does; a new row is
+    marked; a draft whose assignment cannot be read or has left the record is named as one
+    that cannot be saved, and only then left out of the form."""
+    carried = against_the_record(look, carried)
     lost = [name for name in carried.drafts if look.row(name) is None]
     on_record = {item.assignment_id: item.title for item in look.everything.assignments}
     drafts = {name: draft for name, draft in carried.drafts.items() if name not in lost}
-    if difference is not None:
-        for name in (*difference.changed, *difference.gone):
-            row = look.row(name)
-            if name in drafts and row is not None:
-                drafts[name] = rebased(drafts[name], row)
     conflicts = set(carried.conflicts)
-    new: frozenset[str] = frozenset()
-    if difference is not None:
-        new = frozenset(difference.new)
-        conflicts = {
-            name
-            for name in (*difference.changed, *difference.gone)
-            if name in drafts and isinstance(says(look, name, drafts[name]), Intent | str)
-        }
+    new: frozenset[str] = frozenset() if difference is None else frozenset(difference.new)
     fresh = replace(
         carried,
         page=page_from(look, tuple(name for name in carried.page.picked if name not in lost)),
@@ -1211,35 +1259,42 @@ def refused_drawn(carried: Carried | None, *, status_code: int) -> Drawn:
 
 
 def result_drawn(
-    state: ApplicationState, look: Look, receipt: Receipt | None, *, every: bool
+    state: ApplicationState,
+    look: Look,
+    receipt: Receipt | None,
+    saved: tuple[SavedRow, ...],
+    *,
+    every: bool,
 ) -> Drawn:
-    """The result: that she is checked in and when, the rows saved in the check-in with
-    what was saved and, apart, what Blossom has when that differs, the work still to turn
-    in, and the ways on. A receipt of another day shows that save's own time and rows."""
+    """The result. With a check-in today it says she is checked in and that check-in's own
+    time, whatever was saved since; without one it says "Saved" and no time. A receipt of
+    another day says that day's check-in saved when its save was a check-in and "Saved"
+    when it was a correction, with the save's day and time in both. Each of ``saved``, the
+    rows to show, says the two statuses that stood right after its save, kept with the
+    row, and, apart, what Blossom has when that differs. Then the work still to turn in,
+    and the ways on. The page's form starts a sitting."""
     today = look.today
     other_day = receipt is not None and receipt.day != today
     title = CHECKED_IN_TITLE
     line: str | None = None
     if receipt is not None and other_day:
-        title = OTHER_DAY_SAVED.format(then=WEEKDAYS[receipt.day.weekday()])
+        title = (
+            SAVED_ALONE
+            if receipt.how == CORRECTION
+            else OTHER_DAY_SAVED.format(then=WEEKDAYS[receipt.day.weekday()])
+        )
         line = f"{spoken_day(receipt.day, today)}, {time_of(state, receipt.at)}"
-        saved = tuple(row for row in receipt.rows if row.undone_at is None)
     elif look.record is None:
         title = SAVED_ALONE
-        saved = look.saved
     else:
         line = time_of(state, look.record.checked_in_at)
-        saved = look.saved
     standing = (look.row(item.assignment_id) for item in look.everything.assignments)
     rows = []
     for one in saved:
         row = look.row(one.assignment_id)
         if row is None:
             continue
-        work, hand_in = saved_then(state, one)
-        then = status_words(
-            row.work if work is None else work, row.hand_in if hand_in is None else hand_in
-        )
+        then = status_words(one.work_after, one.hand_in_after)
         stands = status_words(row.work, row.hand_in)
         words = row_words(row, today)
         card = f"{CARD}/{segment(one.assignment_id)}"
@@ -1252,8 +1307,8 @@ def result_drawn(
                 "now": chips(*stands.split(" \N{MIDDLE DOT} ")) if stands != then else None,
                 "href": address(card, saved=one.save_key),
                 "options": {
-                    "add": address(card, saved=one.save_key, turn_in="add"),
-                    "update": address(card, saved=one.save_key, turn_in="update"),
+                    "add_href": address(card, saved=one.save_key, turn_in="add"),
+                    "update_href": address(card, saved=one.save_key, turn_in="update"),
                 }
                 if row.work == DONE and row.hand_in in (None, UNKNOWN)
                 else None,
@@ -1391,7 +1446,8 @@ def card_press(carried: Carried, verb: str, at: int) -> Carried:
     """What a press on one card does to the form, and nothing else: Skip takes the card off
     the page and keeps its drafts set aside; "Undo my changes" drops its drafts; "Clear
     turn-in answer" drops both turn-in answers and keeps the square; "Keep mine" and "Use
-    Blossom's" settle a changed row, the second by dropping her answer."""
+    Blossom's" settle a changed row, the second by dropping her answer and taking the card
+    off the page."""
     rows = carried_rows(carried.page)
     if at >= len(rows):
         return carried
@@ -1409,6 +1465,7 @@ def card_press(carried: Carried, verb: str, at: int) -> Carried:
         conflicts = conflicts - {name}
         if verb == "blossoms":
             drafts.pop(name, None)
+            page = replace(page, picked=tuple(one for one in page.picked if one != name))
     return replace(carried, page=page, drafts=drafts, conflicts=conflicts)
 
 
@@ -1416,22 +1473,36 @@ def page_drawn(request: Request, state: ApplicationState, carried: Carried) -> R
     """The page a press asks for, drawn from what its form carried; nothing is written.
 
     The key is looked up first: a form whose save was kept goes to its result. A form of
-    another day is told so. A form that is not of this version, list and record gets the
-    changed page with her drafts. Then the press: the picker, the update page, the opening
-    question, a card's own press, a changed row settled, or a link out, which asks first
-    when she has picked or answered anything. While a changed row is not settled, only the
-    opening question, leaving and discarding are open; every other press draws the changed
-    page again.
+    another day, or one that is not of this version, list and record, is then looked up by
+    its sitting: when a save was made in it and the form says nothing that does not already
+    stand, the answer is that save's result, unless the form's own key is stopped. Otherwise
+    a form of another day is told so, and one that does not fit the record gets the changed
+    page with her drafts. A form that fits the record is still compared draft by draft, and
+    one whose draft was drawn over other answers than stand gets the changed page too.
+    Then the press: the picker, the update page, the opening question, a card's own press,
+    a changed row settled, or a link out, which asks first only when a draft says
+    something. "Use Blossom's" on the last card goes where Skip does, and on one
+    homework's own card back where the card was opened from. While a changed row is not
+    settled, only the opening question, leaving and discarding are open; every other press
+    draws the changed page again.
     """
     today = state.clock.today()
-    if isinstance(saves_of(state).outcome(carried.key), SavedAlready):
+    found = saves_of(state).outcome(carried.key)
+    if isinstance(found, SavedAlready):
         return to_result(carried.key)
     look = look_at(state, today, tuple(row.assignment_id for row in carried_rows(carried.page)))
-    if carried.page.day != today:
-        return draw(request, state, earlier_drawn(look, carried))
     difference = compare(carried.page, look.check_in, look.everything, version=look.version)
-    if not difference.same:
+    if carried.page.day != today or not difference.same:
+        again = None if isinstance(found, KeyStopped) else receipt_first(state, look, carried)
+        if again is not None:
+            return again
+        if carried.page.day != today:
+            return draw(request, state, earlier_drawn(look, carried))
         return draw(request, state, changed_drawn(look, carried, difference))
+    compared = against_the_record(look, carried)
+    if compared.conflicts - carried.conflicts:
+        return draw(request, state, changed_drawn(look, compared, None))
+    carried = compared
     pressed = GO.fullmatch(carried.go)
     verb, which = (pressed[1], pressed[2] or "") if pressed else ("", "")
     if which.isdigit():
@@ -1441,14 +1512,18 @@ def page_drawn(request: Request, state: ApplicationState, carried: Carried) -> R
     if carried.conflicts and verb not in ("leave", "discard", "open"):
         return draw(request, state, changed_drawn(look, carried, None, status_code=200))
     if verb == "leave" and which in LEAVE_TO:
-        if drafted or carried.page.picked:
+        if drafted:
             return draw(request, state, leave_drawn(state, look, carried, which))
         return to(LEAVE_TO[which])
     if verb == "discard":
-        carried = Carried(page=page_from(look, ()), drafts={})
+        carried = Carried(page=page_from(look, ()), drafts={}, sitting=carried.sitting)
         drafted = 0
+    used = verb == "blossoms"
+    if used and carried.came_from == "card" and not carried.page.picked:
+        opened = carried.opened_from
+        return to(address(RESULT, key=opened) if well_formed(opened) else HOME)
     settled = verb in ("again", "mine", "blossoms", "changed") and checked_in
-    if verb in ("picker", "pick") or (settled and not carried.page.picked):
+    if verb in ("picker", "pick") or (settled and not used and not carried.page.picked):
         return draw(request, state, picker_drawn(look, carried))
     if (settled or verb in ("next", "update", "skip", "undo", "clear")) and carried.page.picked:
         return draw(request, state, update_drawn(state, look, carried))
@@ -1471,7 +1546,7 @@ async def check_in_home(request: Request, state: State) -> Response:
         look = look_at(state, state.clock.today())
         if look.record is not None:
             every = request.query_params.get("all") == "1"
-            return draw(request, state, result_drawn(state, look, None, every=every))
+            return draw(request, state, result_drawn(state, look, None, look.saved, every=every))
         return draw(
             request,
             state,
@@ -1509,20 +1584,32 @@ def save_now(request: Request, state: ApplicationState, carried: Carried) -> Res
     outcome asks for. A kept save goes to its result. A stopped key, a refused card and
     words the record will not keep draw the update page again with every draft; a changed
     record draws the changed page; another day's form is told so; and a refusal that is
-    certain says that nothing was changed. A form with a changed row she has not settled
-    is never saved: the changed page is drawn again."""
+    certain says that nothing was changed. Every draft is compared with the record first,
+    by ``against_the_record``: a form with an answer of hers on a row that moved, asked
+    about on this press or carried as not settled, is never saved, and the changed page is
+    drawn. Only a form from the update page of today's list is saved as a check-in; a
+    card's form, and one that does not say where it came from, is saved as a correction.
+    Before the changed page and before another day's page, a form whose sitting saved and
+    that says nothing more is answered that result."""
     today = state.clock.today()
     saves = saves_of(state)
+    also = tuple(row.assignment_id for row in carried_rows(carried.page))
+    found = saves.outcome(carried.key)
+    if isinstance(found, SavedAlready):
+        return to_result(carried.key)
+    look = look_at(state, today, also)
+    if carried.page.day == today:
+        carried = against_the_record(look, carried)
     picked = carried.page.picked
     cards = {name: carried.drafts.get(name, Draft()).inputs() for name in picked}
-    also = tuple(row.assignment_id for row in carried_rows(carried.page))
     if carried.conflicts:
-        if isinstance(saves.outcome(carried.key), SavedAlready):
-            return to_result(carried.key)
-        look = look_at(state, today, also)
+        difference = compare(carried.page, look.check_in, look.everything, version=look.version)
+        if carried.page.day != today or not difference.same:
+            again = None if isinstance(found, KeyStopped) else receipt_first(state, look, carried)
+            if again is not None:
+                return again
         if carried.page.day != today:
             return draw(request, state, earlier_drawn(look, carried))
-        difference = compare(carried.page, look.check_in, look.everything, version=look.version)
         return draw(
             request, state, changed_drawn(look, carried, None if difference.same else difference)
         )
@@ -1532,6 +1619,8 @@ def save_now(request: Request, state: ApplicationState, carried: Carried) -> Res
             carried.key,
             carried.page,
             cards,
+            correction=carried.came_from != LIST_SAVE,
+            sitting=carried.sitting or None,
             read=lambda: read_everything(state.project_state, state.project_state, also=also),
             now=state.real_clock.now(),
             today=today,
@@ -1575,6 +1664,9 @@ def save_now(request: Request, state: ApplicationState, carried: Carried) -> Res
             update_drawn(state, look, carried, problems=problems, status_code=unprocessable),
         )
     if isinstance(outcome, ListChanged):
+        again = receipt_first(state, look, carried)
+        if again is not None:
+            return again
         if outcome.difference.day:
             return draw(request, state, earlier_drawn(look, carried))
         difference = compare(carried.page, look.check_in, look.everything, version=look.version)
@@ -1606,7 +1698,9 @@ async def save(request: Request, state: State) -> Response:
 def all_good_now(request: Request, state: ApplicationState, carried: Carried) -> Response:
     """Her All good!, under the decision lock: one check-in over exactly the list the page
     showed, and no homework report. With drafts in the form it is not offered, so the
-    opening question is drawn again and nothing is written."""
+    opening question is drawn again and nothing is written. Before the changed page and
+    before another day's page, a form whose sitting saved and that says nothing more is
+    answered that result."""
     today = state.clock.today()
     saves = saves_of(state)
     also = tuple(row.assignment_id for row in carried_rows(carried.page))
@@ -1619,6 +1713,7 @@ def all_good_now(request: Request, state: ApplicationState, carried: Carried) ->
         outcome = saves.all_good(
             carried.key,
             replace(carried.page, picked=(), off_list=()),
+            sitting=carried.sitting or None,
             read=lambda: read_everything(state.project_state, state.project_state),
             now=state.real_clock.now(),
             today=today,
@@ -1635,6 +1730,9 @@ def all_good_now(request: Request, state: ApplicationState, carried: Carried) ->
         return to_result(outcome.receipt.key)
     look = look_at(state, today, also)
     if isinstance(outcome, ListChanged):
+        again = receipt_first(state, look, carried)
+        if again is not None:
+            return again
         if outcome.difference.day:
             return draw(request, state, earlier_drawn(look, carried))
         return draw(request, state, changed_drawn(look, carried, outcome.difference))
@@ -1666,18 +1764,20 @@ async def all_good(request: Request, state: State) -> Response:
 @hers.get("/result", response_class=HTMLResponse, include_in_schema=False)
 async def result(request: Request, state: State) -> Response:
     """The result a save key names, read from its receipt, so a reload, another device or
-    a link shows the same thing. A key with no receipt goes to the check-in's own address,
-    which shows the day as the record has it."""
+    a link shows the same thing. The newest save of its day, with no row taken back, shows
+    every homework saved that day; any other shows its own rows. A key with no receipt
+    goes to the check-in's own address, which shows the day as the record has it."""
     key = request.query_params.get("key", "")
 
     def drawn() -> Response:
         receipt = saves_of(state).receipt(key)
         if receipt is None:
             return to(HOME)
-        also = tuple(row.assignment_id for row in receipt.rows)
+        shown = saves_of(state).shown_with(receipt)
+        also = tuple(row.assignment_id for row in shown)
         look = look_at(state, state.clock.today(), also)
         every = request.query_params.get("all") == "1"
-        return draw(request, state, result_drawn(state, look, receipt, every=every))
+        return draw(request, state, result_drawn(state, look, receipt, shown, every=every))
 
     return await asyncio.to_thread(drawn)
 
@@ -1704,8 +1804,10 @@ def outcome_answer(found: object, key: str) -> dict[str, str]:
 @hers.get("/outcome", include_in_schema=False)
 async def outcome(request: Request, state: State) -> Response:
     """What is kept under a save key: saved, stopped or not known. It only reads. A page's
-    script is answered in JSON. A browser is sent to the result of a saved key, and is
-    otherwise shown that Blossom is still checking, with Check again and Stop that save,
+    script is answered in JSON. A browser is sent to the result of a saved key and, for a
+    key that has no key's shape, to the check-in's own address. For a stopped key it is
+    shown "Stopped. Nothing changed." and the way back to her week. For a key with nothing
+    kept it is shown that Blossom is still checking, with Check again and Stop that save,
     since a key with nothing kept proves nothing."""
     key = request.query_params.get("key", "")
     found = await asyncio.to_thread(lambda: saves_of(state).outcome(key))

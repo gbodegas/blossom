@@ -69,7 +69,7 @@ AUTH = bytes(range(16))
 REMIND = "/student/check-in/remind"
 TEST = "/student/check-in/test"
 SCRIPT = "/student/check-in/script.js"
-SCRIPT_SHA256 = "d7d4aae9cfb8e4abb9d85ddbde2d12d9dbe661a0a5573cc03726a158873f7e83"
+SCRIPT_SHA256 = "9e5e509c8f1bbe4c7aa423523ceb49f2d22967b408d587dfbf0ddcef4499b27b"
 """The script as served. When it changes, run the browser journeys of the check-in again,
 then pin the new value."""
 MURAL = Assignment(
@@ -270,6 +270,34 @@ def test_the_reminder_is_the_declarative_message_with_a_badge_sent_once(
     second = reminder(hers)
     assert (second.decision, second.outcome) == (rules.ALREADY_REMINDED, None)
     assert len(stand_in(hers).sent) == 1
+
+
+def test_only_the_enrolled_device_is_answered_a_badge(hers: TestClient) -> None:
+    """A reminder was sent and the check-in is pending. Her other device, one that names no
+    subscription, and one whose place another took are each answered the same check-in and
+    no badge."""
+    status = "/student/check-in/status"
+    elsewhere = "https://web.push.apple.com/another-made-up-subscription"
+
+    def status_of(endpoint: str | None = ENDPOINT) -> dict[str, object]:
+        named = {} if endpoint is None else {routes.DEVICE_HEADER: device_id_of(endpoint)}
+        answer: dict[str, object] = hers.get(status, headers=named).json()
+        return answer
+
+    enrolled(hers)
+    assert kept(hers).mark_reminded(TODAY, FOUR_O_CLOCK)
+    mine = status_of()
+    assert (mine["badge"], mine["this_device"], mine["pending"]) == (1, True, True)
+    for endpoint in (elsewhere, None):
+        other = status_of(endpoint)
+        assert (other["badge"], other["this_device"], other["enrolled"]) == (0, False, True)
+        for part in ("pending", "checked_in", "day", "version", "block"):
+            assert other[part] == mine[part], part
+    garbled = hers.get(status, headers={routes.DEVICE_HEADER: device_id_of(ENDPOINT).upper()})
+    assert garbled.json()["badge"] == 0
+    kept(hers).enroll(elsewhere, "made-up-key", "made-up-secret", FOUR_O_CLOCK)
+    assert status_of()["badge"] == 0
+    assert status_of(elsewhere)["badge"] == 1
 
 
 def test_a_test_message_has_no_badge_and_goes_once_a_minute(hers: TestClient) -> None:

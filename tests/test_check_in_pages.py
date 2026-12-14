@@ -384,7 +384,7 @@ def test_all_good_never_covers_work_added_after_the_list_was_shown(hers: TestCli
     assert saves(hers).record(TODAY) is not None
 
 
-def test_picking_and_leaving_writes_nothing_and_asks_only_when_something_is_picked(
+def test_picking_and_leaving_writes_nothing_and_asks_only_when_a_draft_says_something(
     hers: TestClient,
 ) -> None:
     before = everything_kept(hers)
@@ -399,6 +399,8 @@ def test_picking_and_leaving_writes_nothing_and_asks_only_when_something_is_pick
     back = press(hers, update, "< Back")
     assert "What needs updating?" in words(back.text)
     assert "One picked" in words(back.text)
+    assert press(hers, sheet(back, "Next"), "Find homework by week").headers["location"] == WEEK
+    back = press(hers, update, "< Back", tick=(f"f.{update.at(HISTORY)}",))
     leaving = press(hers, sheet(back, "Next"), "Find homework by week")
     said = words(leaving.text)
     assert "Leave without saving? You're not checked in yet. Keep editing Leave" in said
@@ -452,7 +454,7 @@ def test_an_untouched_save_checks_nobody_in_and_done_alone_is_one_work_report(
     result = hers.get(saved.headers["location"], headers=PAGE).text
     said = words(result)
     assert "Saved Bronze age timeline History \N{MIDDLE DOT} Due tomorrow Done" in said
-    assert "Turn-in options : Bronze age timeline Add to my turn-in list" in said
+    assert "Turn-in options Bronze age timeline Add to my turn-in list" in said
     assert "Update status" in said
     repeated = press(hers, sheet(refused, "Save"), "Save", tick=(f"f.{at}",))
     assert repeated.headers["location"] == saved.headers["location"]
@@ -770,11 +772,12 @@ def test_a_title_that_changes_while_she_chooses_stops_the_save_and_blossoms_can_
     settled = press(hers, sheet(late, button), button)
     resumed = press(hers, sheet(settled, "Resume changes"), "Resume changes")
     form = sheet(resumed, "Save")
-    assert f"f.{math}" not in form.sent
+    assert f"f.{math}" not in form.names
     assert form.sent[f"f.{history}"] == "1"
-    refused = press(hers, form, "Save")
-    assert refused.status_code == 422
     assert everything_kept(hers) == before
+    saved = press(hers, form, "Save")
+    assert saved.status_code == 303
+    assert (reports(hers, MATH), reports(hers, HISTORY)) == (["not_yet"], ["done"])
 
 
 def test_not_finished_yet_is_one_not_yet_report_and_not_sure_stays_not_sure(
@@ -802,7 +805,7 @@ def test_not_finished_yet_is_one_not_yet_report_and_not_sure_stays_not_sure(
     assert f'name="m.{at}" value="unknown"' not in card.text
     assert "Saved: Done \N{MIDDLE DOT} Not sure" in words(card.text)
     assert '<details class="more">' in card.text
-    assert "Not sure Saved" in words(card.text)
+    assert "Not sure Spelling list Saved" in words(card.text)
     assert press(hers, form, "Save").status_code == 422
     assert hand_ins(hers, SPELLING) == ["unknown"]
 

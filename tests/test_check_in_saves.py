@@ -189,14 +189,19 @@ def save(
     now: datetime = AT,
     today: date = MONDAY,
     read: Callable[[], Everything] | None = None,
+    correction: bool = False,
+    sitting: str | None = None,
 ) -> object:
-    """One Save on a file opened for it: the page with these cards picked."""
+    """One Save on a file opened for it: the page with these cards picked, through the
+    day's list unless it is said to be a correction."""
     picked = Page(shown.day, shown.version, shown.rows, tuple(cards), shown.off_list)
     with opened(path) as (saves, records):
         return saves.save(
             key(number),
             picked,
             cards,
+            correction=correction,
+            sitting=sitting,
             read=read or (lambda: reading(records, *cards)),
             now=now,
             today=today,
@@ -209,7 +214,7 @@ def all_good(
     """One All good! on a file opened for it."""
     with opened(path) as (saves, records):
         return saves.all_good(
-            key(number), shown, read=lambda: reading(records), now=now, today=today
+            key(number), shown, sitting=None, read=lambda: reading(records), now=now, today=today
         )
 
 
@@ -297,11 +302,11 @@ def test_a_save_writes_its_reports_its_key_its_rows_the_version_and_the_record(
     assert after["check_in_days"] == [(MONDAY.isoformat(), None, 1)]
     assert after["check_in_records"] == [(MONDAY.isoformat(), AT.isoformat(), "save")]
     assert after["check_in_saves"] == [
-        (key(1), "saved", MONDAY.isoformat(), AT.isoformat(), "save")
+        (key(1), "saved", MONDAY.isoformat(), AT.isoformat(), "save", None)
     ]
     assert after["check_in_saved_rows"] == [
-        (key(1), MATH, work_id, math_event, None),
-        (key(1), SCIENCE, None, science_event, None),
+        (key(1), MATH, work_id, math_event, None, "done", "turned_in"),
+        (key(1), SCIENCE, None, science_event, None, None, "unknown"),
     ]
     assert before["check_in_saves"] == []
     assert (receipt.key, receipt.day, receipt.at, receipt.how) == (key(1), MONDAY, AT, "save")
@@ -461,15 +466,62 @@ def test_a_form_that_is_not_whole_is_refused_before_anything_is_compared(
 
         ordinary = {MATH: card(finished=True)}
         refused = [
-            saves.save("short", shown, ordinary, read=read, now=AT, today=MONDAY),
-            saves.save(key(1) + "/", shown, ordinary, read=read, now=AT, today=MONDAY),
-            saves.save(key(1), shown, ordinary, read=read, now=AT, today=MONDAY),
-            saves.save(key(1), twice, ordinary, read=read, now=AT, today=MONDAY),
-            saves.save(key(1), never_shown, {ART: card()}, read=read, now=AT, today=MONDAY),
+            saves.save(
+                "short",
+                shown,
+                ordinary,
+                correction=False,
+                sitting=None,
+                read=read,
+                now=AT,
+                today=MONDAY,
+            ),
+            saves.save(
+                key(1) + "/",
+                shown,
+                ordinary,
+                correction=False,
+                sitting=None,
+                read=read,
+                now=AT,
+                today=MONDAY,
+            ),
+            saves.save(
+                key(1),
+                shown,
+                ordinary,
+                correction=False,
+                sitting=None,
+                read=read,
+                now=AT,
+                today=MONDAY,
+            ),
+            saves.save(
+                key(1),
+                twice,
+                ordinary,
+                correction=False,
+                sitting=None,
+                read=read,
+                now=AT,
+                today=MONDAY,
+            ),
+            saves.save(
+                key(1),
+                never_shown,
+                {ART: card()},
+                correction=False,
+                sitting=None,
+                read=read,
+                now=AT,
+                today=MONDAY,
+            ),
             saves.save(
                 key(1),
                 Page(shown.day, shown.version, shown.rows, (MATH,), ()),
                 {},
+                correction=False,
+                sitting=None,
                 read=read,
                 now=AT,
                 today=MONDAY,
@@ -478,11 +530,13 @@ def test_a_form_that_is_not_whole_is_refused_before_anything_is_compared(
                 key(1),
                 Page(shown.day, shown.version, shown.rows, (MATH,), ()),
                 {MATH: card(more="maybe")},
+                correction=False,
+                sitting=None,
                 read=read,
                 now=AT,
                 today=MONDAY,
             ),
-            saves.all_good("not a key", shown, read=read, now=AT, today=MONDAY),
+            saves.all_good("not a key", shown, sitting=None, read=read, now=AT, today=MONDAY),
             saves.stop("not a key", now=AT, today=MONDAY),
             saves.outcome("not a key"),
         ]
@@ -514,7 +568,7 @@ def test_a_stop_before_a_save_refuses_the_key_for_good(path: pathlib.Path) -> No
     assert stop(path, 1) == KeyStopped()
 
     assert dump(path)["check_in_saves"] == [
-        (key(1), "stopped", MONDAY.isoformat(), AT.isoformat(), None)
+        (key(1), "stopped", MONDAY.isoformat(), AT.isoformat(), None, None)
     ]
     after = dump(path)
     assert save(path, 1, shown, {MATH: card(finished=True)}) == KeyStopped()
@@ -571,7 +625,14 @@ def test_a_save_and_a_stop_released_together_settle_by_the_first_to_commit(
             if first == "the stop":
                 assert stopped.wait(10)
             results["save"] = saves.save(
-                key(1), picked, {MATH: card(finished=True)}, read=read, now=AT, today=MONDAY
+                key(1),
+                picked,
+                {MATH: card(finished=True)},
+                correction=False,
+                sitting=None,
+                read=read,
+                now=AT,
+                today=MONDAY,
             )
 
         def stopping() -> None:
@@ -657,7 +718,7 @@ def test_all_good_writes_one_record_and_no_homework_report(path: pathlib.Path) -
     assert (receipt.how, receipt.rows) == ("all_good", ())
     assert after["check_in_records"] == [(MONDAY.isoformat(), AT.isoformat(), "all_good")]
     assert after["check_in_saves"] == [
-        (key(1), "saved", MONDAY.isoformat(), AT.isoformat(), "all_good")
+        (key(1), "saved", MONDAY.isoformat(), AT.isoformat(), "all_good", None)
     ]
     assert after["check_in_days"] == [(MONDAY.isoformat(), None, 1)]
     assert after["check_in_saved_rows"] == []

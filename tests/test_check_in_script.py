@@ -43,7 +43,7 @@ TODAY = date(2026, 12, 14)
 AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
 HOME = "/student/check-in"
 SCRIPT = f"{HOME}/script.js"
-SCRIPT_SHA256 = "d7d4aae9cfb8e4abb9d85ddbde2d12d9dbe661a0a5573cc03726a158873f7e83"
+SCRIPT_SHA256 = "9e5e509c8f1bbe4c7aa423523ceb49f2d22967b408d587dfbf0ddcef4499b27b"
 """The SHA-256 of the script as served. Run its browser journeys again before pinning a new
 value."""
 MATH = "assignment-made-up-fractions"
@@ -186,6 +186,42 @@ def test_the_script_holds_no_sentence_and_no_address_of_its_own() -> None:
     assert not [words for words in NEVER_IN_THE_SCRIPT if words in source]
     for attribute in (*STATES, *UPDATE_WORDS, "data-counts", "data-status", "data-home"):
         assert dataset_name(attribute) in source, attribute
+
+
+def test_the_script_sends_a_save_from_one_place_and_a_plain_form_from_one_other() -> None:
+    """What the script holds for an ended sign-in and for a page the browser brought back:
+    one request to a button's own address, one plain submit of a form to the form's own
+    address, the gate's status read where a save is answered and where a key is looked up
+    or stopped, and one way to the check-in's own address for a page with no form."""
+    source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert source.count("fetch(attempt.address") == 1
+    assert source.count('getAttribute("formaction")') == 1
+    assert source.count(".submit()") == 1
+    assert source.count("status === 401") == 2
+    assert source.count('outcome: "ended"') == 1
+    assert source.count('read.outcome === "ended"') == 1
+    assert source.count("location.replace(root.dataset.home)") == 1
+    assert source.count("if (form) return plain(form);") == 1
+
+
+def test_a_look_up_and_a_stop_that_meet_an_ended_sign_in_are_the_gates_and_write_nothing(
+    hers: TestClient,
+) -> None:
+    form = carried(update_page(hers))
+    key = form["key"]
+    hers.cookies.clear()
+    gate = {"detail": "Sign in first."}
+    looked = hers.get(f"{HOME}/outcome?key={key}", headers=JSON)
+    assert (looked.status_code, looked.json()) == (401, gate)
+    stopped = hers.post(f"{HOME}/stop-save", data={"key": key}, headers=JSON)
+    assert (stopped.status_code, stopped.json()) == (401, gate)
+    plain = hers.post(f"{HOME}/page", data=form | {"go": "update"}, headers=PAGE)
+    assert plain.status_code == 401
+    assert "data-check-in-kept" in plain.text
+    assert f'name="key" value="{key}"' in plain.text
+    signed_in(hers, HERS)
+    assert hers.get(f"{HOME}/outcome?key={key}", headers=JSON).json() == {"outcome": "not_known"}
+    assert store_of(hers).student_reports(MATH) == []
 
 
 def test_every_page_with_a_save_or_all_good_carries_the_unknown_states_words_and_addresses(

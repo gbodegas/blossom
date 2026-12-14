@@ -105,22 +105,22 @@
     {% if said %}<p class="said" role="alert">{{ said }}</p>{% endif %}
     {% for card in cards %}
       {% set at = card.at %}
-      <section class="check-in-update{% if card.saved_done %} saved-done{% endif %}" aria-labelledby="card-title-{{ at }}">
+      <section class="check-in-update{% if card.saved_done %} saved-done{% endif %}" aria-labelledby="homework-title-{{ at }}">
         <input type="hidden" name="d.{{ at }}" value="1">{% if card.saved_done %}<input type="hidden" name="w.{{ at }}" value="1">{% endif %}{% if card.saved_hand_in %}<input type="hidden" name="h.{{ at }}" value="{{ card.saved_hand_in }}">{% endif %}
-        <h2 id="card-title-{{ at }}">{{ card.title }}</h2>
+        <h2 id="homework-title-{{ at }}">{{ card.title }}</h2>
         <p class="facts">{{ card.course }} &middot; {{ card.due }} &middot; {{ card.saved }}</p>
         {% if card.problem %}<p class="problem" role="alert">{{ card.problem }}</p>{% endif %}
         {% for note in card.notes %}<p class="note">{{ note }}</p>{% endfor %}
         {% if card.undo and card.undo.changed %}<p class="note">{{ card.undo.changed }}</p>{% endif %}
-        <label class="finished"><input type="checkbox" class="finished-box" name="f.{{ at }}" value="1"{% if card.draft.finished %} checked{% endif %}><span>I finished this</span><span class="visually-hidden">: {{ card.title }}</span></label>
+        <label class="finished"><input type="checkbox" class="finished-box" name="f.{{ at }}" value="1"{% if card.draft.finished %} checked{% endif %}><span>I finished this</span><span class="visually-hidden"> {{ card.title }}</span></label>
         <fieldset class="turn-in quick">
           <legend><span>Did you turn it in?</span><span class="visually-hidden"> {{ card.title }}</span> <span class="optional">Optional</span></legend>
           <div class="answers">
             {% for state, words in quick.items() %}
-              <label class="answer{% if card.saved_hand_in == state %} saved{% endif %}"><input type="radio" name="q.{{ at }}" value="{{ state }}"{% if card.draft.quick == state %} checked{% endif %}><span>{{ words }}</span>{% if card.saved_hand_in == state %}<small>Saved</small>{% endif %}</label>
+              <label class="answer{% if card.saved_hand_in == state %} saved{% endif %}"><input type="radio" name="q.{{ at }}" value="{{ state }}"{% if card.draft.quick == state %} checked{% endif %}><span>{{ words }}</span><span class="visually-hidden"> {{ card.title }}</span>{% if card.saved_hand_in == state %}<small>Saved</small>{% endif %}</label>
             {% endfor %}
             {% if card.saved_hand_in == "unknown" %}
-              <label class="answer saved"><input type="radio" name="q.{{ at }}" value="unknown"{% if card.draft.quick == "unknown" %} checked{% endif %}><span>{{ more["unknown"] }}</span><small>Saved</small></label>
+              <label class="answer saved"><input type="radio" name="q.{{ at }}" value="unknown"{% if card.draft.quick == "unknown" %} checked{% endif %}><span>{{ more["unknown"] }}</span><span class="visually-hidden"> {{ card.title }}</span><small>Saved</small></label>
             {% endif %}
           </div>
         </fieldset>
@@ -133,15 +133,15 @@
           </div>
         {% endif %}
         <details class="more"{% if card.more_open %} open{% endif %}>
-          <summary><span>More</span><span class="visually-hidden">: {{ card.title }}</span></summary>
+          <summary><span>More</span><span class="visually-hidden"> {{ card.title }}</span></summary>
           {% if card.may_say_not_finished %}
-            <label class="finished not-finished"><input type="checkbox" name="n.{{ at }}" value="1"{% if card.draft.not_finished %} checked{% endif %}><span>Not finished yet</span><span class="visually-hidden">: {{ card.title }}</span></label>
+            <label class="finished not-finished"><input type="checkbox" name="n.{{ at }}" value="1"{% if card.draft.not_finished %} checked{% endif %}><span>Not finished yet</span><span class="visually-hidden"> {{ card.title }}</span></label>
           {% endif %}
           <fieldset class="turn-in deliberate">
             <legend class="copy"><span>Did you turn it in?</span><span class="visually-hidden"> {{ card.title }}</span></legend>
             <div class="answers">
               {% for state, words in more.items() if not (state == "unknown" and card.saved_done and card.saved_hand_in == "unknown") %}
-                <label class="answer{% if state != "unknown" %} copy{% endif %}{% if card.saved_hand_in == state %} saved{% endif %}"><input type="radio" name="m.{{ at }}" value="{{ state }}"{% if card.draft.more == state %} checked{% endif %}><span>{{ words }}</span>{% if card.saved_hand_in == state %}<small>Saved</small>{% endif %}</label>
+                <label class="answer{% if state != "unknown" %} copy{% endif %}{% if card.saved_hand_in == state %} saved{% endif %}"><input type="radio" name="m.{{ at }}" value="{{ state }}"{% if card.draft.more == state %} checked{% endif %}><span>{{ words }}</span><span class="visually-hidden"> {{ card.title }}</span>{% if card.saved_hand_in == state %}<small>Saved</small>{% endif %}</label>
               {% endfor %}
             </div>
           </fieldset>
@@ -180,9 +180,9 @@
             {% if row.now %}<p class="facts">Blossom now has {{ chips_of(row.now) }}</p>{% endif %}
             {% if row.options %}
               <details class="turn-in-options">
-                <summary><span>Turn-in options</span><span class="visually-hidden">: {{ row.title }}</span></summary>
-                <a class="opens" href="{{ row.options.add }}"><span>Add to my turn-in list</span><span class="visually-hidden">: {{ row.title }}</span><span class="chevron" aria-hidden="true">&rsaquo;</span></a>
-                <a class="opens" href="{{ row.options.update }}"><span>Update status</span><span class="visually-hidden">: {{ row.title }}</span><span class="chevron" aria-hidden="true">&rsaquo;</span></a>
+                <summary><span>Turn-in options</span><span class="visually-hidden"> {{ row.title }}</span></summary>
+                <a class="opens" href="{{ row.options.add_href }}"><span>Add to my turn-in list</span><span class="visually-hidden"> {{ row.title }}</span><span class="chevron" aria-hidden="true">&rsaquo;</span></a>
+                <a class="opens" href="{{ row.options.update_href }}"><span>Update status</span><span class="visually-hidden"> {{ row.title }}</span><span class="chevron" aria-hidden="true">&rsaquo;</span></a>
               </details>
             {% endif %}
           </li>
