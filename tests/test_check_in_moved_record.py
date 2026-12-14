@@ -715,7 +715,7 @@ def test_an_open_question_on_homework_that_leaves_the_record_is_named_and_droppe
     assert tables(hers) == before
 
 
-def test_a_page_press_under_a_stopped_key_is_not_answered_by_its_sitting(
+def test_a_page_press_under_a_stopped_key_is_answered_as_any_other_form_of_its_sitting(
     hers: TestClient,
 ) -> None:
     update = update_page(hers, HISTORY)
@@ -728,9 +728,13 @@ def test_a_page_press_under_a_stopped_key_is_not_answered_by_its_sitting(
     saves.stop(late.sent["key"], now=clock.real_clock.now(), today=clock.clock.today())
     work_elsewhere(hers, MATH, "done")
     before = tables(hers)
-    drawn = press(hers, late, "< Back")
+    again = press(hers, late, "< Back")
+    assert again.status_code == 303
+    assert again.headers["location"].endswith("&" + saved.headers["location"].partition("?")[2])
+    drawn = press(hers, late, "< Back", choose={f"m.{late.at(MATH)}": "turned_in"})
     assert drawn.status_code == 409
     assert CHANGED in drawn.text
+    assert "Stopped." not in drawn.text
     assert tables(hers) == before
 
 

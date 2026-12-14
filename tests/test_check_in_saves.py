@@ -302,7 +302,7 @@ def test_a_save_writes_its_reports_its_key_its_rows_the_version_and_the_record(
     assert after["check_in_days"] == [(MONDAY.isoformat(), None, 1)]
     assert after["check_in_records"] == [(MONDAY.isoformat(), AT.isoformat(), "save")]
     assert after["check_in_saves"] == [
-        (key(1), "saved", MONDAY.isoformat(), AT.isoformat(), "save", None)
+        (key(1), "saved", MONDAY.isoformat(), AT.isoformat(), "save", None, None)
     ]
     assert after["check_in_saved_rows"] == [
         (key(1), MATH, work_id, math_event, None, "done", "turned_in"),
@@ -377,6 +377,33 @@ def test_the_second_of_two_reports_conflicting_rolls_back_the_first(path: pathli
 
     assert outcome == NotSaved(HISTORY)
     assert dump(path) == before
+    with opened(path) as (saves, _):
+        assert saves.outcome(key(1)) == NotKnown()
+
+
+@pytest.mark.parametrize("earlier_card", [False, True])
+def test_a_turn_in_report_refused_after_its_cards_work_report_rolls_everything_back(
+    path: pathlib.Path, earlier_card: bool
+) -> None:
+    shown = page(path)
+    with opened(path) as (_, records):
+        stale = reading(records)
+    turn_in_elsewhere(path, HISTORY, "not_required")
+    before = dump(path)
+    before_chains = chains(path)
+    cards = {MATH: card(finished=True)} if earlier_card else {}
+
+    outcome = save(
+        path,
+        1,
+        shown,
+        {**cards, HISTORY: card(finished=True, quick="turned_in")},
+        read=lambda: stale,
+    )
+
+    assert outcome == NotSaved(HISTORY)
+    assert dump(path) == before
+    assert chains(path) == before_chains
     with opened(path) as (saves, _):
         assert saves.outcome(key(1)) == NotKnown()
 
@@ -568,7 +595,7 @@ def test_a_stop_before_a_save_refuses_the_key_for_good(path: pathlib.Path) -> No
     assert stop(path, 1) == KeyStopped()
 
     assert dump(path)["check_in_saves"] == [
-        (key(1), "stopped", MONDAY.isoformat(), AT.isoformat(), None, None)
+        (key(1), "stopped", MONDAY.isoformat(), AT.isoformat(), None, None, None)
     ]
     after = dump(path)
     assert save(path, 1, shown, {MATH: card(finished=True)}) == KeyStopped()
@@ -718,7 +745,7 @@ def test_all_good_writes_one_record_and_no_homework_report(path: pathlib.Path) -
     assert (receipt.how, receipt.rows) == ("all_good", ())
     assert after["check_in_records"] == [(MONDAY.isoformat(), AT.isoformat(), "all_good")]
     assert after["check_in_saves"] == [
-        (key(1), "saved", MONDAY.isoformat(), AT.isoformat(), "all_good", None)
+        (key(1), "saved", MONDAY.isoformat(), AT.isoformat(), "all_good", None, None)
     ]
     assert after["check_in_days"] == [(MONDAY.isoformat(), None, 1)]
     assert after["check_in_saved_rows"] == []

@@ -444,8 +444,10 @@ def refused_with_answers(client: TestClient) -> Response:
 
 
 def refused_alone(client: TestClient) -> Response:
-    """The certain refusal of a form no page makes."""
-    return client.post(f"{HOME}/page", data={"go": "open"}, headers=PAGE)
+    """The certain refusal that keeps no answers: an All good! under no key, over a list
+    that stands as the page showed it."""
+    form = sheet(opening(client), "All good!")
+    return press(client, form, "All good!", change={"key": "none"})
 
 
 def earlier_day(client: TestClient) -> Response:

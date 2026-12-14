@@ -712,6 +712,21 @@ def test_a_head_that_moved_under_the_same_words_is_a_changed_row() -> None:
     assert difference(page_of(before), turned).changed == ("a",)
 
 
+def test_a_head_that_moved_under_the_same_words_of_a_picked_row_off_the_list_is_changed() -> None:
+    before = record((work("a"), None, None), (OLD, said("old", "r1", "done", FRIDAY), "turned_in"))
+    reworded = record(
+        (work("a"), None, None), (OLD, said("old", "r3", "done", FRIDAY), "turned_in")
+    )
+    turned = record((work("a"), None, None), (OLD, said("old", "r1", "done", FRIDAY), "turned_in"))
+    turned.hand_ins["old"] = turn_in("old", "turned_in", event_id="h-later")
+    shown = page_of(before, 0, "old")
+
+    assert [row.assignment_id for row in shown.off_list] == ["old"]
+    assert difference(shown, before).same
+    assert difference(shown, reworded).changed == ("old",)
+    assert difference(shown, turned).changed == ("old",)
+
+
 def test_a_picked_row_that_came_onto_the_list_is_new() -> None:
     before = record((work("a"), None, None), (OLD, None, None))
     after = record((work("a"), None, None), (OLD, None, "needs_hand_in"))

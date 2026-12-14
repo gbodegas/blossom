@@ -569,7 +569,10 @@ def test_a_card_opened_one_day_and_saved_the_next_writes_nothing(hers: TestClien
     at_time(hers, TUESDAY, TUESDAY_403)
     late = press(hers, form, "Save", tick=(f"f.{form.at(HISTORY)}",))
     assert late.status_code == 409
-    assert "That page was for Monday. Today is Tuesday." in words(late.text)
+    assert "That page was for Monday." not in words(late.text)
+    assert 'data-kind="update"' in late.text
+    again = sheet(late, "Save")
+    assert (again.sent["day"], again.sent["from"]) == (TUESDAY.isoformat(), "card")
     assert tables(hers) == before
 
 
@@ -798,6 +801,16 @@ def sitting_that_saved(client: TestClient) -> tuple[dict[str, tuple[Sheet, str]]
     return forms, saved.headers["location"]
 
 
+def same_receipt(answer: Response, result: str, form: Sheet) -> bool:
+    """Whether a 303 leads to the result at ``result``: that address itself for the form
+    whose key the receipt is kept under, and for any other form the same receipt with the
+    form's own key named beside it as the attempt."""
+    key = result.partition("key=")[2]
+    own = form.sent["key"]
+    expected = result if own == key else f"{HOME}/result?attempt={own}&key={key}"
+    return bool(answer.headers["location"] == expected)
+
+
 def test_a_form_sent_again_after_its_sitting_saved_is_answered_that_saves_result(
     hers: TestClient,
 ) -> None:
@@ -806,7 +819,7 @@ def test_a_form_sent_again_after_its_sitting_saved_is_answered_that_saves_result
     for name, (form, button) in forms.items():
         again = press(hers, form, button)
         assert again.status_code == 303, name
-        assert again.headers["location"] == result, name
+        assert same_receipt(again, result, form), name
     assert tables(hers) == before
     update = forms["the update form"][0]
     more = {f"m.{update.at(HISTORY)}": "turned_in"}
@@ -845,8 +858,12 @@ def test_a_form_sent_again_the_next_day_is_answered_the_receipt_of_its_day(
     before = tables(hers)
     for name, (form, button) in forms.items():
         again = press(hers, form, button)
+        if button == "All good!":
+            assert again.status_code == 409, name
+            assert "That page was for Monday. Today is Tuesday." in words(again.text), name
+            continue
         assert again.status_code == 303, name
-        assert again.headers["location"] == result, name
+        assert same_receipt(again, result, form), name
     assert title_said(hers, result) == "Monday's check-in saved Monday, December 14, 4:03 PM"
     update = forms["the update form"][0]
     said = press(hers, update, "Save", choose={f"m.{update.at(HISTORY)}": "turned_in"})
@@ -866,11 +883,13 @@ def test_a_form_sent_again_after_all_good_is_answered_its_result(hers: TestClien
     for form, button in ((opening, "Make changes"), (opening, "All good!"), (picker, "Next")):
         again = press(hers, form, button)
         assert again.status_code == 303, button
-        assert again.headers["location"] == good.headers["location"], button
+        assert same_receipt(again, good.headers["location"], form), button
     assert tables(hers) == before
 
 
-def test_a_saved_key_and_a_stopped_key_win_over_the_sitting(hers: TestClient) -> None:
+def test_a_saved_key_with_other_answers_gets_her_page_and_a_stopped_key_its_sittings_receipt(
+    hers: TestClient,
+) -> None:
     first = card(hers, HISTORY)
     at = first.at(HISTORY)
     stop = hers.post(f"{HOME}/stop-save", data={"key": first.sent["key"]}, headers=PAGE)
@@ -890,12 +909,18 @@ def test_a_saved_key_and_a_stopped_key_win_over_the_sitting(hers: TestClient) ->
     assert one.headers["location"] != two.headers["location"]
     before = tables(hers)
     again = press(hers, second, "Save", choose={f"m.{at}": "not_required"})
-    assert (again.status_code, again.headers["location"]) == (303, one.headers["location"])
+    assert again.status_code == 409
+    assert CHANGED in words(again.text)
+    same = press(hers, second, "Save")
+    assert (same.status_code, same.headers["location"]) == (303, one.headers["location"])
     late = press(hers, first, "Save", tick=(f"f.{at}",))
-    assert late.status_code == 409
-    assert "Stopped. Nothing changed. Your answers are still here." in words(late.text)
+    assert late.status_code == 303
+    assert same_receipt(late, two.headers["location"], first)
     at_time(hers, TUESDAY, TUESDAY_403)
     again = press(hers, second, "Save", choose={f"m.{at}": "not_required"})
-    assert (again.status_code, again.headers["location"]) == (303, one.headers["location"])
-    assert press(hers, first, "Save", tick=(f"f.{at}",)).status_code == 409
+    assert again.status_code == 409
+    assert "Stopped." not in words(again.text)
+    assert press(hers, second, "Save").headers["location"] == one.headers["location"]
+    late = press(hers, first, "Save", tick=(f"f.{at}",))
+    assert same_receipt(late, two.headers["location"], first)
     assert tables(hers) == before

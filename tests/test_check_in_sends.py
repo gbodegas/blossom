@@ -69,7 +69,7 @@ AUTH = bytes(range(16))
 REMIND = "/student/check-in/remind"
 TEST = "/student/check-in/test"
 SCRIPT = "/student/check-in/script.js"
-SCRIPT_SHA256 = "9e5e509c8f1bbe4c7aa423523ceb49f2d22967b408d587dfbf0ddcef4499b27b"
+SCRIPT_SHA256 = "cb3021a8c4bb5863a195ed263ab763becf2edc47fece0aac0d891af188dbecb6"
 """The script as served. When it changes, run the browser journeys of the check-in again,
 then pin the new value."""
 MURAL = Assignment(

@@ -17,8 +17,11 @@ answer from one of them that is not the expected save or undo is raised inside t
 so everything written so far is rolled back, and is handed to the caller as a plain result.
 
 A key has one outcome: saved, with a receipt that never changes, or stopped. The first to
-commit decides, and the key is looked up before anything else is compared. Nothing here
-writes through the check-in store's own connection, and nothing is kept between calls.
+commit decides, and the key is looked up before anything else is compared. With a saved
+key go the sitting its form named and a digest of the answers the form held, written in
+the save's own transaction: a hash the caller hands in, which holds no answer. Nothing
+here writes through the check-in store's own connection, and nothing is kept between
+calls.
 """
 
 import re
@@ -56,7 +59,16 @@ MOST_ROWS: Final = 500
 form is bounded lower where it is read, in the routes, so this bound is met only by a
 caller that hands the store a page of its own making."""
 
-RECEIPT_OF: Final = "SELECT state, day, at, how FROM check_in_saves WHERE save_key = ?"
+RECEIPT_OF: Final = (
+    "SELECT state, day, at, how, sitting, digest FROM check_in_saves WHERE save_key = ?"
+)
+MOST_KEPT_WITH: Final = 50
+"""The most saves read for one form: the newest of its sitting and its own key's."""
+KEPT_WITH: Final = (
+    "SELECT save_key FROM check_in_saves WHERE state = ? AND (sitting = ? OR save_key = ?) "
+    "ORDER BY rowid DESC LIMIT ?"
+)
+"""The keys of the saves of one sitting and of one key, newest first."""
 SAVED_ROWS: Final = (
     "SELECT r.save_key, r.assignment_id, r.work_report_id, r.hand_in_event_id, r.undone_at, "
     "r.work_after, r.hand_in_after, s.at "
@@ -123,6 +135,11 @@ class Receipt:
     Save of one homework's card, which is no check-in."""
     rows: tuple[SavedRow, ...]
     """The rows the save wrote, in the order of its cards; none for All good!."""
+    sitting: str | None = None
+    """The sitting the save was made in, or ``None`` when its form named none."""
+    digest: str | None = None
+    """The digest of the answers the saved form held, written with the key, or ``None``
+    when the save was handed none. It is a hash and holds no answer."""
 
 
 @dataclass(frozen=True)
@@ -281,6 +298,7 @@ class CheckInSaves:
         read: Callable[[], Everything],
         now: datetime,
         today: date,
+        digest: str | None = None,
     ) -> SaveOutcome:
         """Save what the picked cards say, once, in one transaction.
 
@@ -289,7 +307,8 @@ class CheckInSaves:
         the day's check-in record. A correction, the Save of one homework's card, writes
         everything else a Save writes and never writes, replaces or changes a check-in
         record, on any day. ``sitting`` is kept with the key when it has a key's shape, and
-        decides nothing here.
+        ``digest``, a hash of the answers the form held, is kept with it in the same
+        transaction; neither decides anything here.
 
         In this order, with the writer reserved: the key, whose receipt is answered when it
         is saved and which is refused when it is stopped or malformed; the form, which must
@@ -333,7 +352,8 @@ class CheckInSaves:
                 if refused:
                     return CardsRefused(tuple(refused))
                 rows = [self._write_card(row, said, now, today) for row, said in intents]
-                self._keep_key(key, SAVED, today, now, CORRECTION if correction else SAVE, sitting)
+                how = CORRECTION if correction else SAVE
+                self._keep_key(key, SAVED, today, now, how, sitting, digest)
                 for (row, said), (work_id, hand_in_id) in zip(intents, rows, strict=True):
                     self._connection.execute(
                         "INSERT INTO check_in_saved_rows VALUES (?, ?, ?, ?, NULL, ?, ?)",
@@ -397,6 +417,7 @@ class CheckInSaves:
         read: Callable[[], Everything],
         now: datetime,
         today: date,
+        digest: str | None = None,
     ) -> AllGoodOutcome:
         """Check her in over exactly the list the page showed, with no homework report.
 
@@ -404,7 +425,8 @@ class CheckInSaves:
         hold. Then, on a day with a check-in to make and no record of one, the key, the
         day's version and the record are written. On a day that has a record already, only
         the key is written, and the standing check-in is answered. ``sitting`` is kept with
-        the key when it has a key's shape, and decides nothing here.
+        the key when it has a key's shape, and ``digest`` with it in the same transaction;
+        neither decides anything here.
         """
         if not well_formed(key):
             return Malformed()
@@ -421,7 +443,7 @@ class CheckInSaves:
                 return ListChanged(difference)
             if not (check_in.school_day and check_in.rows):
                 return NoCheckIn()
-            self._keep_key(key, SAVED, today, now, ALL_GOOD, sitting)
+            self._keep_key(key, SAVED, today, now, ALL_GOOD, sitting, digest)
             if self._record(today) is None:
                 self._raise_version(today)
                 self._keep_record(today, now, ALL_GOOD)
@@ -439,7 +461,7 @@ class CheckInSaves:
             settled = self._settled(key)
             if settled is not None:
                 return settled
-            self._keep_key(key, STOPPED, today, now, None, None)
+            self._keep_key(key, STOPPED, today, now, None, None, None)
             return KeyStopped()
 
     def outcome(self, key: str) -> SavedAlready | KeyStopped | NotKnown | Malformed:
@@ -551,6 +573,32 @@ class CheckInSaves:
             newest = self._connection.execute(NEWEST_OF, (sitting, SAVED)).fetchone()
         return None if newest is None else str(newest[0])
 
+    def kept_with(self, sitting: str, key: str) -> tuple[Receipt, ...]:
+        """The receipts of the saves made in a sitting and of the save under a key, newest
+        first, from one read. A sitting or a key that has no key's shape names none."""
+        named = [one if well_formed(one) else None for one in (sitting, key)]
+        if named == [None, None]:
+            return ()
+        with self._records.reading():
+            asked = (SAVED, *named, MOST_KEPT_WITH)
+            found = self._connection.execute(KEPT_WITH, asked).fetchall()
+            return tuple(self._receipt(str(one[0])) for one in found)
+
+    def wrote_step(self, row: SavedRow, step: str | None) -> bool:
+        """Whether the turn-in report a saved row names was written with exactly this next
+        step, ``None`` for none. A row whose save wrote no turn-in report wrote no next
+        step. A chain that cannot be read, or that does not hold the report, says no."""
+        if row.hand_in_event_id is None:
+            return step is None
+        name = row.assignment_id
+        try:
+            events = self._records.hand_in_chains([name]).get(name, [])
+        except ValueError:
+            return False
+        return any(
+            one.event_id == row.hand_in_event_id and one.next_action == step for one in events
+        )
+
     def _settled(self, key: str) -> SavedAlready | KeyStopped | None:
         """What a key came to, read with the store held: its receipt, stopped, or ``None``
         while nothing is kept under it."""
@@ -563,7 +611,8 @@ class CheckInSaves:
 
     def _receipt(self, key: str) -> Receipt:
         """The receipt of a key that is saved."""
-        _, day, at, how = self._connection.execute(RECEIPT_OF, (key,)).fetchone()
+        kept = self._connection.execute(RECEIPT_OF, (key,)).fetchone()
+        _, day, at, how, sitting, digest = kept
         rows = self._connection.execute(ROWS_OF, (key,)).fetchall()
         return Receipt(
             key=key,
@@ -571,6 +620,8 @@ class CheckInSaves:
             at=datetime.fromisoformat(str(at)),
             how=str(how),
             rows=tuple(saved_row_from(values) for values in rows),
+            sitting=None if sitting is None else str(sitting),
+            digest=None if digest is None else str(digest),
         )
 
     def _record(self, day: date) -> CheckInRecord | None:
@@ -588,15 +639,22 @@ class CheckInSaves:
         return 0 if kept is None else int(kept[0])
 
     def _keep_key(
-        self, key: str, state: str, day: date, at: datetime, how: str | None, sitting: str | None
+        self,
+        key: str,
+        state: str,
+        day: date,
+        at: datetime,
+        how: str | None,
+        sitting: str | None,
+        digest: str | None,
     ) -> None:
-        """Keep a key with its outcome and its sitting, inside the caller's transaction. A
-        key kept already fails the insert, which rolls the transaction back. A sitting that
-        has no key's shape is kept as none."""
+        """Keep a key with its outcome, its sitting and the digest of its form's answers,
+        inside the caller's transaction. A key kept already fails the insert, which rolls
+        the transaction back. A sitting that has no key's shape is kept as none."""
         named = sitting if sitting is not None and well_formed(sitting) else None
         self._connection.execute(
-            "INSERT INTO check_in_saves VALUES (?, ?, ?, ?, ?, ?)",
-            (key, state, day.isoformat(), kept_time(at), how, named),
+            "INSERT INTO check_in_saves VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (key, state, day.isoformat(), kept_time(at), how, digest, named),
         )
 
     def _keep_record(self, day: date, at: datetime, how: str) -> None:

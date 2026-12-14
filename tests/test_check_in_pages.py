@@ -69,6 +69,7 @@ ROUTES = (
     ("POST", "/student/check-in/all-good"),
     ("GET", "/student/check-in/result"),
     ("GET", "/student/check-in/outcome"),
+    ("POST", "/student/check-in/outcome"),
     ("POST", "/student/check-in/stop-save"),
     ("POST", "/student/check-in/undo"),
     ("GET", "/student/check-in/homework/assignment-made-up-fractions"),
@@ -902,7 +903,8 @@ def test_a_dropped_answer_keeps_the_save_and_her_week_shows_the_truth(hers: Test
     assert f'<a href="{WEEK}">Back to my week</a>' in answered.text
     assert reports(hers, HISTORY) == ["done"]
     assert "Checked in at 4:03 PM." in hers.get(WEEK, headers=PAGE).text
-    assert press(hers, update, "Save").status_code == 303
+    assert press(hers, update, "Save", tick=(f"f.{update.at(HISTORY)}",)).status_code == 303
+    assert press(hers, update, "Save").status_code == 409
     assert reports(hers, HISTORY) == ["done"]
 
 
@@ -911,8 +913,8 @@ def test_a_weekend_and_a_form_no_page_made_are_never_an_error(hers: TestClient) 
         f"{HOME}/save", data={"day": "soon", "rows": "[", "p.900": "1"}, headers=PAGE
     )
     assert refused.status_code == 422
-    assert "That didn't save. Nothing was changed." in words(refused.text)
-    assert "Back to my week" in words(refused.text)
+    assert "That didn't save. Nothing was changed." not in words(refused.text)
+    assert 'class="check-in"' not in refused.text
     with_clock(hers, SetClock(date(2026, 12, 19), AT_403))
     weekend = hers.get(HOME, headers=PAGE)
     assert weekend.status_code == 200
@@ -1076,8 +1078,11 @@ def test_a_stopped_key_saves_nothing_and_a_fresh_key_stores_one_set(hers: TestCl
     renewed = press(
         hers, sheet(press(hers, again, "Save"), "Look at the list again"), "Look at the list again"
     )
-    assert press(hers, sheet(renewed, "Save"), "Save").status_code == 303
-    assert press(hers, update, "Save", tick=(f"f.{at}",)).status_code == 409
+    final = press(hers, sheet(renewed, "Save"), "Save")
+    assert final.status_code == 303
+    late = press(hers, update, "Save", tick=(f"f.{at}",))
+    assert late.status_code == 303
+    assert late.headers["location"].endswith("&" + final.headers["location"].partition("?")[2])
     assert reports(hers, HISTORY) == ["done"]
     assert saves(hers).version(TODAY) == 2
     record = saves(hers).record(TODAY)
@@ -1285,7 +1290,8 @@ def test_a_hostile_form_is_refused_and_never_an_error(hers: TestClient) -> None:
         for path in ("page", "save", "all-good"):
             answered = hers.post(f"{HOME}/{path}", data={**good, **change}, headers=PAGE)
             assert answered.status_code == 422, (path, change)
-            assert "That didn't save. Nothing was changed." in words(answered.text)
+            assert "That didn't save. Nothing was changed." not in words(answered.text)
+            assert 'class="check-in"' not in answered.text
     for path, data in (
         ("undo", {"key": [], "assignment": "x" * 5000}),
         ("stop-save", {"key": "k" * 5000}),

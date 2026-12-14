@@ -11,7 +11,13 @@
   seen, out of the tab order and out of the accessibility tree, and the next
   button after it saves nothing and loses nothing, so Enter never saves and
   never discards. More, the help and the turn-in options
-  are native disclosures. Every sentence is handed in from Python.
+  are native disclosures. A sentence that depends on the record or on a press
+  is handed in from Python; the turn-in question, the words beside what Blossom
+  has and what she answered, the fixed headings and every button's and link's
+  own words are written here.
+
+  A card carries, beside its inputs, the saved statuses it was drawn over and
+  a mark for each part of it that is her answer, as the page drew it.
 
   The page's script is handed everything it says and every address it asks in
   data attributes: the root's status and home addresses, the update form's two
@@ -106,7 +112,7 @@
     {% for card in cards %}
       {% set at = card.at %}
       <section class="check-in-update{% if card.saved_done %} saved-done{% endif %}" aria-labelledby="homework-title-{{ at }}">
-        <input type="hidden" name="d.{{ at }}" value="1">{% if card.saved_done %}<input type="hidden" name="w.{{ at }}" value="1">{% endif %}{% if card.saved_hand_in %}<input type="hidden" name="h.{{ at }}" value="{{ card.saved_hand_in }}">{% endif %}
+        <input type="hidden" name="d.{{ at }}" value="1">{% if card.saved_work %}<input type="hidden" name="w.{{ at }}" value="{{ card.saved_work }}">{% endif %}{% if card.saved_hand_in %}<input type="hidden" name="h.{{ at }}" value="{{ card.saved_hand_in }}">{% endif %}{% if card.draft.hers.work %}<input type="hidden" name="a.{{ at }}" value="{{ card.draft.hers.work }}">{% endif %}{% if card.draft.hers.hand_in %}<input type="hidden" name="t.{{ at }}" value="{{ card.draft.hers.hand_in }}">{% endif %}
         <h2 id="homework-title-{{ at }}">{{ card.title }}</h2>
         <p class="facts">{{ card.course }} &middot; {{ card.due }} &middot; {{ card.saved }}</p>
         {% if card.problem %}<p class="problem" role="alert">{{ card.problem }}</p>{% endif %}
@@ -176,7 +182,7 @@
       <ul class="check-in-rows">
         {% for row in rows %}
           <li class="check-in-row saved-row">
-            <a class="opens" href="{{ row.href }}"><span class="what"><span class="title">{{ row.title }}</span><span class="facts">{{ row.course }} &middot; {{ row.due }}</span></span>{{ chips_of(row.chips) }}<span class="chevron" aria-hidden="true">&rsaquo;</span></a>
+            {% if row.href %}<a class="opens" href="{{ row.href }}"><span class="what"><span class="title">{{ row.title }}</span><span class="facts">{{ row.course }} &middot; {{ row.due }}</span></span>{{ chips_of(row.chips) }}<span class="chevron" aria-hidden="true">&rsaquo;</span></a>{% else %}<span class="opens"><span class="what"><span class="title">{{ row.title }}</span><span class="facts">{{ row.course }} &middot; {{ row.due }}</span></span>{{ chips_of(row.chips) }}</span>{% endif %}
             {% if row.now %}<p class="facts">Blossom now has {{ chips_of(row.now) }}</p>{% endif %}
             {% if row.options %}
               <details class="turn-in-options">
@@ -265,7 +271,7 @@
       <a class="check-in-button filled" href="{{ week }}">Back to my week</a>
     {% else %}
       <a class="check-in-button outlined" href="{{ again }}">Check again</a>
-      <input type="hidden" name="key" value="{{ key }}">
+      <input type="hidden" name="key" value="{{ key }}">{% if sitting %}<input type="hidden" name="sitting" value="{{ sitting }}">{% endif %}
       <button type="submit" class="check-in-button outlined">Stop that save</button>
     {% endif %}
   </form>

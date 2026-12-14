@@ -330,9 +330,16 @@
         render();
       });
     });
+    // The marks of her answers, as the page drew them: taken out with the
+    // answers they mark, so the form is what a plain submit of the press leaves.
+    const unmark = (letters) =>
+      letters.forEach((letter) =>
+        all('input[type="hidden"][name^="' + letter + '."]').forEach((mark) => mark.remove()),
+      );
     // Each of the card's two presses stays a plain submit until its own work is done.
     if (undo) {
       undo.addEventListener("click", (event) => {
+        unmark(["a", "t"]);
         box.checked = savedDone;
         if (opposite) opposite.checked = false;
         choose(quick, asSaved());
@@ -346,6 +353,7 @@
     }
     if (clear) {
       clear.addEventListener("click", (event) => {
+        unmark(["t"]);
         choose(quick, "");
         choose(more, "");
         const typed = step && step.querySelector('input[type="text"]');
@@ -468,10 +476,13 @@
       put(next, attempt);
     };
 
-    // What is kept under the attempt's key, read or settled: saved with its
-    // result's address, stopped with a new key, not known, or null. The
-    // server's own answer that the sign-in ended is told apart: it asks who
-    // is there before any of its routes runs, so nothing was read or written.
+    // What the server says of the attempt, asked or stopped with the attempt's
+    // whole form: saved with the address of the receipt the server named for
+    // it, stopped with a new key, not known, to be sent plainly for its page,
+    // or null. Nothing here decides that a save happened or that nothing
+    // changed. The server's own answer that the sign-in ended is told apart:
+    // it asks who is there before any of its routes runs, so nothing was read
+    // or written.
     const asked = async (address, options) => {
       const answer = await within(
         fetch(address, {
@@ -489,7 +500,7 @@
       return read && typeof read.outcome === "string" ? read : null;
     };
     const settled = (attempt, read) => {
-      if (read && read.outcome === "ended") {
+      if (read && (read.outcome === "ended" || read.outcome === "page")) {
         plainly(attempt);
         return true;
       }
@@ -504,16 +515,12 @@
       return false;
     };
     const check = async (attempt) => {
-      const address = states.dataset.outcome + "?key=" + encodeURIComponent(attempt.key);
-      const read = await asked(address, {});
+      const read = await asked(states.dataset.outcome, { method: "POST", body: attempt.body });
       if (settled(attempt, read)) return;
       state(read && read.outcome === "not_known" ? "checking" : "unknown", attempt);
     };
     const stop = async (attempt) => {
-      const read = await asked(states.dataset.stop, {
-        method: "POST",
-        body: new URLSearchParams({ key: attempt.key }),
-      });
+      const read = await asked(states.dataset.stop, { method: "POST", body: attempt.body });
       if (!settled(attempt, read)) state("unknown", attempt);
     };
     // The form as it stands, sent by the browser itself to its own address,
@@ -589,11 +596,15 @@
         }),
       );
       if (answer && answer.redirected) {
+        // A redirect is the result only when it is this application's result
+        // page and its address names this attempt: by the receipt's own key,
+        // or beside it, where only the server puts it.
         const at = new URL(answer.url);
         const result =
           at.origin === location.origin &&
           at.pathname === states.dataset.result &&
-          at.searchParams.get("key") === attempt.key;
+          (at.searchParams.get("key") === attempt.key ||
+            at.searchParams.get("attempt") === attempt.key);
         if (result) return location.replace(answer.url);
       } else if (answer && CERTAIN.includes(answer.status)) {
         const text = await within(answer.text());

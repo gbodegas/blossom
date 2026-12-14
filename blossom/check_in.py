@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
 """The rules of the daily homework check-in: what is on today's list and which rule put it
-there, what a row shows, what a card of the update page says, how a page is compared with
-the record, and when a reminder is sent.
+there, what a row shows, what a card of the update page says, which of a card's two
+answers are hers and how they are drawn over a row, how a page is compared with the
+record, and when a reminder is sent.
 
 Everything here is worked out from one reading of the record, the household's day, and
 plain values handed in. Nothing here reads a store, a request or a clock, so a page, a Save
@@ -62,6 +63,8 @@ TWO_TURN_INS: Final = "two_turn_ins"
 
 HAND_IN_STATES: Final = (TURNED_IN, NEEDS_HAND_IN, NOT_REQUIRED, UNKNOWN)
 """The four turn-in answers a card may carry."""
+WORK_STATES: Final = (DONE, NOT_YET)
+"""The two answers about the work a card may carry."""
 SCHOOL_DAYS: Final = 5
 """Monday to Friday: the weekdays, counted from Monday, that have a check-in."""
 SEEN_LENGTH: Final = 32
@@ -200,6 +203,22 @@ class Refused:
 
     reason: str
     """``two_finished`` or ``two_turn_ins``."""
+
+
+@dataclass(frozen=True)
+class Answers:
+    """Her two answers on one card, each a statement of its own. A part she has not
+    answered, or has put back to what is saved, is not hers."""
+
+    work: str | None = None
+    """``done`` or ``not_yet``, or ``None`` when the work part is not hers."""
+    hand_in: str | None = None
+    """One of the four turn-in states, or ``None`` when the turn-in part is not hers."""
+
+    @property
+    def any(self) -> bool:
+        """Whether either part is hers."""
+        return self.work is not None or self.hand_in is not None
 
 
 @dataclass(frozen=True)
@@ -436,6 +455,115 @@ def card_says(
         return Untouched()
     next_step = inputs.next_step if hand_in == NEEDS_HAND_IN else None
     return Intent(work=work, hand_in=hand_in, next_step=next_step)
+
+
+def _counted(
+    saved_work: str | None, saved_hand_in: str | None, inputs: CardInputs, marks: Answers
+) -> Answers:
+    """Her two answers on a card that does not contradict itself. A part the inputs give an
+    answer for is hers with that answer. A part they give none for is hers only by its
+    mark: the mark is the saved value the card was drawn over, and the input still shows
+    it. The square shows Done ticked and Not yet empty, with "Not finished yet" not given.
+    A turn-in answer shows inside More, or under the square where that row counts: over
+    work that is Done by this card or saved as Done."""
+    said = card_says(saved_work, saved_hand_in, inputs)
+    work = said.work if isinstance(said, Intent) else None
+    hand_in = said.hand_in if isinstance(said, Intent) else None
+    if work is None and marks.work is not None and marks.work == saved_work:
+        shows = inputs.finished == (marks.work == DONE) and not inputs.not_finished
+        work = marks.work if shows else None
+    if hand_in is None and marks.hand_in is not None and marks.hand_in == saved_hand_in:
+        counts = work == DONE or saved_work == DONE
+        if inputs.more == marks.hand_in or (inputs.quick == marks.hand_in and counts):
+            hand_in = marks.hand_in
+    return Answers(work=work, hand_in=hand_in)
+
+
+def answers_read(
+    saved_work: str | None, saved_hand_in: str | None, inputs: CardInputs, marks: Answers
+) -> Answers | Refused:
+    """Her two answers as one card's fields state them: the one reading of a form's card.
+
+    ``saved_work`` and ``saved_hand_in`` are the saved statuses the card was drawn over, as
+    its form carries them, never the record. The inputs are read by the rule of a Save,
+    ``card_says``, and a part that says something is hers with that value. A part that
+    says nothing is still hers when its mark in ``marks`` equals the saved value the card
+    was drawn over and its input still shows it: the record had come to agree with her.
+    Otherwise it is not hers: she never answered it, or she put it back to what is saved.
+    A turn-in answer shown only under the square is given up with her own tick, since that
+    row counts only over work that is Done. A card that contradicts itself is refused as a
+    Save refuses it. A mark that is no answer is no form of this page: ``ValueError``.
+    """
+    if marks.work not in (None, *WORK_STATES) or marks.hand_in not in (None, *HAND_IN_STATES):
+        msg = "a mark is an answer about the work or one of the four turn-in states"
+        raise ValueError(msg)
+    said = card_says(saved_work, saved_hand_in, inputs)
+    if isinstance(said, Refused):
+        return said
+    return _counted(saved_work, saved_hand_in, inputs, marks)
+
+
+def answer_apart(
+    saved_work: str | None, saved_hand_in: str | None, inputs: CardInputs, marks: Answers
+) -> Answers:
+    """The one answer of hers that a refused card still states: the part its contradiction
+    is not about, read by ``answers_read`` with the contradiction taken out. Two answers
+    about the work leave the turn-in answer to read, over a square that is ticked, and two
+    turn-in answers leave the work. The part they are about is none, and so are both parts
+    of a card that contradicts itself twice."""
+    ticked = replace(inputs, not_finished=False)
+    read = answers_read(saved_work, saved_hand_in, ticked, marks)
+    if not isinstance(read, Refused):
+        return Answers(hand_in=read.hand_in)
+    read = answers_read(saved_work, saved_hand_in, replace(inputs, quick=None, more=None), marks)
+    return Answers() if isinstance(read, Refused) else Answers(work=read.work)
+
+
+def answers_drawn(
+    work: str | None, hand_in: str | None, answers: Answers, next_step: str | None = None
+) -> CardInputs:
+    """Her two answers as the inputs of a card drawn over a row that stands at ``work`` and
+    ``hand_in``: the one drawing of them, in controls such a card has and shows.
+
+    A part that is not hers is drawn as saved: the square ticked over Done, and the saved
+    turn-in answer chosen under it. Her Done is the square ticked. Her Not yet is the
+    square empty over a saved Done, "Not finished yet" over work with no update, and the
+    square as saved over a saved Not yet. Her turn-in answer is drawn under the square
+    when the square is ticked and that row has the answer: Yes, Not yet and No need
+    always, Not sure only over a saved Not sure. Otherwise it is drawn inside More, which
+    has all four but Not sure over a saved Done with a saved Not sure; there it stays
+    under the square, which shows over a saved Done whatever the square says. Read back by
+    ``answers_read`` over the same row, with the answers as marks, the inputs state the
+    same answers, and a Save of them writes exactly the parts that are not what stands.
+    """
+    finished = answers.work == DONE or (answers.work is None and work == DONE)
+    not_finished = answers.work == NOT_YET and work is None
+    hers = answers.hand_in
+    quick, more = hand_in, None
+    if hers is not None:
+        under = hers != UNKNOWN or hand_in == UNKNOWN
+        inside = not (hers == UNKNOWN and work == DONE and hand_in == UNKNOWN)
+        if (finished and under) or not inside:
+            quick = hers
+        else:
+            more = hers
+    return CardInputs(
+        drawn=True,
+        finished=finished,
+        not_finished=not_finished,
+        quick=quick,
+        more=more,
+        next_step=next_step,
+    )
+
+
+def still_to_save(work: str | None, hand_in: str | None, answers: Answers) -> Answers:
+    """The parts of her answers that are not what stands: what a Save of them would write,
+    and what a question about them is asked for. An answer equal to the record is none."""
+    return Answers(
+        work=answers.work if answers.work != work else None,
+        hand_in=answers.hand_in if answers.hand_in != hand_in else None,
+    )
 
 
 def compare(page: Page, check_in: CheckIn, everything: Everything, *, version: int) -> Difference:

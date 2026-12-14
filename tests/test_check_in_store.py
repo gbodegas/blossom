@@ -39,7 +39,7 @@ def a_day_of_everything(path: pathlib.Path, day: date, key: str) -> None:
             "INSERT INTO check_in_records VALUES (?, ?, 'save')", (day.isoformat(), NOW.isoformat())
         )
         raw.execute(
-            "INSERT INTO check_in_saves VALUES (?, 'saved', ?, ?, 'save', ?)",
+            "INSERT INTO check_in_saves VALUES (?, 'saved', ?, ?, 'save', NULL, ?)",
             (key, day.isoformat(), NOW.isoformat(), key),
         )
         raw.execute(
@@ -318,7 +318,7 @@ def test_the_store_makes_and_writes_only_its_own_tables(tmp_path: pathlib.Path) 
     assert columns == {
         "check_in_days": ["day", "reminded_at", "version"],
         "check_in_records": ["day", "checked_in_at", "how"],
-        "check_in_saves": ["save_key", "state", "day", "at", "how", "sitting"],
+        "check_in_saves": ["save_key", "state", "day", "at", "how", "digest", "sitting"],
         "check_in_saved_rows": [
             "save_key",
             "assignment_id",

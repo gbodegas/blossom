@@ -43,7 +43,7 @@ TODAY = date(2026, 12, 14)
 AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
 HOME = "/student/check-in"
 SCRIPT = f"{HOME}/script.js"
-SCRIPT_SHA256 = "9e5e509c8f1bbe4c7aa423523ceb49f2d22967b408d587dfbf0ddcef4499b27b"
+SCRIPT_SHA256 = "cb3021a8c4bb5863a195ed263ab763becf2edc47fece0aac0d891af188dbecb6"
 """The SHA-256 of the script as served. Run its browser journeys again before pinning a new
 value."""
 MATH = "assignment-made-up-fractions"
@@ -204,23 +204,50 @@ def test_the_script_sends_a_save_from_one_place_and_a_plain_form_from_one_other(
     assert source.count("if (form) return plain(form);") == 1
 
 
+def test_the_script_claims_no_save_itself_and_asks_with_the_whole_form() -> None:
+    """What the script holds for a save whose answer it cannot trust: a redirect is the
+    result only when its address names the attempt, by the receipt's own key or beside
+    it; a look-up and a stop are each one request that carries the attempt's whole form;
+    no key is put in an address; and the answer that asks for the page sends the form
+    plainly, by the one plain submit, never to a button's own address."""
+    source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert source.count('at.searchParams.get("key") === attempt.key ||') == 1
+    assert source.count('at.searchParams.get("attempt") === attempt.key') == 1
+    assert source.count("if (result) return location.replace(answer.url);") == 1
+    assert source.count("location.replace(") == 3
+    look_up = 'asked(states.dataset.outcome, { method: "POST", body: attempt.body })'
+    stop = 'asked(states.dataset.stop, { method: "POST", body: attempt.body })'
+    assert (source.count(look_up), source.count(stop)) == (1, 1)
+    assert source.count("states.dataset.outcome,") == 1
+    assert source.count("states.dataset.stop,") == 1
+    assert source.count("body: attempt.body") == 3
+    assert "encodeURIComponent" not in source
+    assert '"?key="' not in source
+    asks = 'if (read && (read.outcome === "ended" || read.outcome === "page")) {\n'
+    assert source.count(asks + "        plainly(attempt);") == 1
+    assert source.count('"page"') == 1
+    assert source.count("fetch(attempt.address") == 1
+    assert source.count(".submit()") == 1
+
+
 def test_a_look_up_and_a_stop_that_meet_an_ended_sign_in_are_the_gates_and_write_nothing(
     hers: TestClient,
 ) -> None:
     form = carried(update_page(hers))
     key = form["key"]
+    sent = form | {"f.0": "1", "go": "save"}
     hers.cookies.clear()
     gate = {"detail": "Sign in first."}
-    looked = hers.get(f"{HOME}/outcome?key={key}", headers=JSON)
+    looked = hers.post(f"{HOME}/outcome", data=sent, headers=JSON)
     assert (looked.status_code, looked.json()) == (401, gate)
-    stopped = hers.post(f"{HOME}/stop-save", data={"key": key}, headers=JSON)
+    stopped = hers.post(f"{HOME}/stop-save", data=sent, headers=JSON)
     assert (stopped.status_code, stopped.json()) == (401, gate)
     plain = hers.post(f"{HOME}/page", data=form | {"go": "update"}, headers=PAGE)
     assert plain.status_code == 401
     assert "data-check-in-kept" in plain.text
     assert f'name="key" value="{key}"' in plain.text
     signed_in(hers, HERS)
-    assert hers.get(f"{HOME}/outcome?key={key}", headers=JSON).json() == {"outcome": "not_known"}
+    assert hers.post(f"{HOME}/outcome", data=sent, headers=JSON).json() == {"outcome": "not_known"}
     assert store_of(hers).student_reports(MATH) == []
 
 
@@ -275,29 +302,33 @@ def test_the_status_answer_draws_the_card_as_her_week_does_and_says_the_version(
 def test_a_script_is_told_where_a_saved_key_shows_and_handed_a_new_key_for_a_stopped_one(
     hers: TestClient,
 ) -> None:
-    form = carried(update_page(hers))
+    form = carried(update_page(hers)) | {"f.0": "1", "go": "save"}
     key = form["key"]
-    asked = f"{HOME}/outcome?key={key}"
-    assert hers.get(asked, headers=JSON).json() == {"outcome": "not_known"}
-    stopped = hers.post(f"{HOME}/stop-save", data={"key": key}, headers=JSON).json()
+    asked = f"{HOME}/outcome"
+    assert hers.post(asked, data=form, headers=JSON).json() == {"outcome": "not_known"}
+    stopped = hers.post(f"{HOME}/stop-save", data=form, headers=JSON).json()
     assert stopped["outcome"] == "stopped"
     assert well_formed(stopped["key"])
     assert stopped["key"] != key
-    read = hers.get(asked, headers=JSON).json()
+    read = hers.post(asked, data=form, headers=JSON).json()
     assert read["outcome"] == "stopped"
     assert well_formed(read["key"])
     assert read["key"] not in (key, stopped["key"])
-    late = hers.post(f"{HOME}/save", data=form | {"f.0": "1", "go": "save"}, headers=PAGE)
+    late = hers.post(f"{HOME}/save", data=form, headers=PAGE)
     assert late.status_code == 409
     assert store_of(hers).student_reports(MATH) == []
-    fresh = form | {"key": stopped["key"], "f.0": "1", "go": "save"}
+    fresh = form | {"key": stopped["key"]}
     saved = hers.post(f"{HOME}/save", data=fresh, headers=PAGE)
     assert saved.status_code == 303
     result = f"{HOME}/result?key={stopped['key']}"
     assert saved.headers["location"] == result
     assert len(store_of(hers).student_reports(MATH)) == 1
     answer = {"outcome": "saved", "result": result}
-    assert hers.get(f"{HOME}/outcome?key={stopped['key']}", headers=JSON).json() == answer
-    again = hers.post(f"{HOME}/stop-save", data={"key": stopped["key"]}, headers=JSON)
+    assert hers.post(asked, data=fresh, headers=JSON).json() == answer
+    again = hers.post(f"{HOME}/stop-save", data=fresh, headers=JSON)
     assert again.json() == answer
     assert len(store_of(hers).student_reports(MATH)) == 1
+    for path in ("outcome", "stop-save"):
+        bare = hers.post(f"{HOME}/{path}", data={"key": stopped["key"]}, headers=JSON)
+        assert bare.status_code == 422
+        assert "outcome" not in bare.json()
