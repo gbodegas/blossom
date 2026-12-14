@@ -47,18 +47,22 @@ SATURDAY = date(2026, 12, 19)
 ALREADY = "A trial is already set up there. Remove that folder to start again.\n"
 SCHOOL_DAY = "Run setup on the school day of the trial.\n"
 IN_THAT_FILE = "The trial's passphrases are in that file.\n"
-TITLES = {
-    "Math": "Fractions practice sheet",
-    "History": "Timeline of the bronze age",
-    "Science": "Plant growth notes",
-    "English": "Chapter four reading questions",
-    "Spanish": "Vocabulary flash cards",
-    "Art": "Color wheel sketch",
-    "Music": "Rhythm clapping worksheet",
+SIX = {
+    "Fractions practice sheet": ("Math", "not_yet", None),
+    "Bronze age timeline": ("History", None, None),
+    "Chapter four questions": ("English", None, None),
+    "Spelling list": ("English", None, None),
+    "Plant growth notes": ("Science", "done", "needs_hand_in"),
+    "Color wheel sketch": ("Art", None, None),
 }
-"""Every class setup writes and its one title: subject names only."""
-NOTES = {"Math": "The last page is left.", "Art": "The colored pencils are at school."}
-"""The two notes of hers setup writes, by class."""
+"""The six assignments setup writes unless told otherwise, by title: the class, named by its
+subject and nothing else, what stands about the work, and what stands about turning it in."""
+NOTES = {"Fractions practice sheet": "The last page is left."}
+"""The one note of hers setup writes, by title."""
+ALIKE = ("Fractions practice sheet", "Fractions practice sheet 2")
+"""The two titles of the twelve that read alike."""
+LONG = "Notes on how farming, trade and writing changed daily life in the first river valley cities"
+"""The long title of the twelve."""
 TRIAL_ON = {
     SAMPLE_VARIABLE: "1",
     CHECK_IN_TRIAL_VARIABLE: "1",
@@ -93,9 +97,11 @@ def state_folder() -> Path:
     return settings_module.LOCAL_STATE_PATH / "sample"
 
 
-def set_up(day: date, zone: str = ZONE, address: str = ADDRESS) -> int:
-    """Run setup on ``day``."""
-    return check_in_trial.main(["setup", "--zone", zone, "--address", address], clock=at(day))
+def set_up(day: date, zone: str = ZONE, address: str = ADDRESS, *more: str) -> int:
+    """Run setup on ``day``, with any more options given."""
+    return check_in_trial.main(
+        ["setup", "--zone", zone, "--address", address, *more], clock=at(day)
+    )
 
 
 def pair(tmp_path: Path) -> tuple[Path, Path]:
@@ -282,32 +288,33 @@ def test_serve_takes_another_host_and_port(
     assert capsys.readouterr().out == "The check-in trial listens at https://127.0.0.2:8443\n"
 
 
-def test_setup_on_a_wednesday_writes_the_seven_assignments_and_her_updates(
+def test_setup_on_a_wednesday_writes_the_six_assignments_and_her_two_updates(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert set_up(WEDNESDAY) == 0
 
-    everything, ids = record_after_setup(WEDNESDAY)
-    by_class = {item.course: item for item in everything.assignments}
-    assert {course: item.title for course, item in by_class.items()} == TITLES
-    assert {course: item.due_date for course, item in by_class.items()} == {
-        "Math": WEDNESDAY,
-        "History": date(2026, 12, 21),
-        "Science": date(2026, 12, 21),
-        "English": date(2026, 12, 22),
-        "Spanish": None,
-        "Art": date(2026, 12, 14),
-        "Music": date(2026, 12, 11),
+    everything, _ = record_after_setup(WEDNESDAY)
+    by_title = {item.title: item for item in everything.assignments}
+    assert {title: item.course for title, item in by_title.items()} == {
+        title: course for title, (course, _, _) in SIX.items()
+    }
+    assert {title: item.due_date for title, item in by_title.items()} == {
+        "Fractions practice sheet": WEDNESDAY,
+        "Bronze age timeline": date(2026, 12, 17),
+        "Chapter four questions": date(2026, 12, 18),
+        "Spelling list": date(2026, 12, 22),
+        "Plant growth notes": date(2026, 12, 21),
+        "Color wheel sketch": None,
     }
     tuesday = date(2026, 12, 15)
-    for course in TITLES:
-        status = everything.statuses[ids[course]]
-        if course == "Spanish":
-            assert (status.status, status.asserted, status.head) == (None, None, None)
+    for title, (_, work, _) in SIX.items():
+        status = everything.statuses[by_title[title].assignment_id]
+        if work is None:
+            assert (status.status, status.asserted, status.head) == (None, None, None), title
             continue
         assert (status.status, status.note, status.reported_on) == (
-            "not_yet",
-            NOTES.get(course),
+            work,
+            NOTES.get(title),
             tuesday,
         )
         assert status.asserted is not None
@@ -315,78 +322,113 @@ def test_setup_on_a_wednesday_writes_the_seven_assignments_and_her_updates(
     capsys.readouterr()
 
 
-def test_setup_on_a_wednesday_gives_a_check_in_of_six_with_art_chosen_and_music_left_out() -> None:
+def test_setup_gives_a_check_in_of_the_six_with_both_statuses_and_nothing_chosen() -> None:
     assert set_up(WEDNESDAY) == 0
 
-    everything, ids = record_after_setup(WEDNESDAY)
-    check_in = todays_check_in(everything, WEDNESDAY, frozenset())
+    everything, _ = record_after_setup(WEDNESDAY)
+    check_in = todays_check_in(everything, WEDNESDAY)
 
-    assert everything.catch_up == {WEDNESDAY: frozenset({ids["Art"]})}
-    assert [row.assignment.course for row in check_in.rows] == [
-        "Math",
-        "History",
-        "Science",
-        "English",
-        "Spanish",
-        "Art",
-    ]
-    assert len(check_in.open) == 6
-    assert [item.course for item in earlier_to_check(everything, WEDNESDAY)] == ["Art", "Music"]
+    assert everything.catch_up == {}
+    assert len(check_in.rows) == 6
+    assert {
+        row.assignment.title: (row.assignment.course, row.work, row.hand_in)
+        for row in check_in.rows
+    } == SIX
+    assert check_in.unreadable == ()
+    assert check_in.reminds
+    assert earlier_to_check(everything, WEDNESDAY) == []
 
 
 @pytest.mark.parametrize(
-    ("day", "dues", "reported", "listed"),
+    ("day", "dues", "reported"),
     [
         (
             FRIDAY,
             {
-                "Math": FRIDAY,
-                "History": date(2026, 12, 21),
-                "Science": date(2026, 12, 22),
-                "English": date(2026, 12, 24),
-                "Spanish": None,
-                "Art": date(2026, 12, 16),
-                "Music": date(2026, 12, 15),
+                "Fractions practice sheet": FRIDAY,
+                "Bronze age timeline": date(2026, 12, 21),
+                "Chapter four questions": date(2026, 12, 22),
+                "Spelling list": date(2026, 12, 24),
+                "Plant growth notes": date(2026, 12, 23),
+                "Color wheel sketch": None,
             },
             date(2026, 12, 17),
-            ["Math", "History", "Science", "English", "Spanish", "Art"],
         ),
         (
+            # The simulated day of the trial: due today, tomorrow, Wednesday, Friday and
+            # Thursday, in the order the six are written.
             MONDAY,
             {
-                "Math": MONDAY,
-                "History": date(2026, 12, 17),
-                "Science": date(2026, 12, 18),
-                "English": date(2026, 12, 18),
-                "Spanish": None,
-                "Art": date(2026, 12, 10),
-                "Music": date(2026, 12, 9),
+                "Fractions practice sheet": MONDAY,
+                "Bronze age timeline": date(2026, 12, 15),
+                "Chapter four questions": date(2026, 12, 16),
+                "Spelling list": date(2026, 12, 18),
+                "Plant growth notes": date(2026, 12, 17),
+                "Color wheel sketch": None,
             },
             date(2026, 12, 11),
-            # The Monday after a Monday is a week away, past the six days a check-in looks
-            # ahead, so History is due that Thursday; six days ahead is a Sunday, so
-            # English is due the Friday before it, the day Science is due. All six stay on
-            # the list.
-            ["Math", "History", "English", "Science", "Spanish", "Art"],
         ),
     ],
 )
 def test_setup_on_a_friday_and_on_a_monday_gives_school_days_only(
-    day: date, dues: dict[str, date | None], reported: date, listed: list[str]
+    day: date, dues: dict[str, date | None], reported: date
 ) -> None:
     assert set_up(day) == 0
 
-    everything, ids = record_after_setup(day)
+    everything, _ = record_after_setup(day)
 
-    assert {item.course: item.due_date for item in everything.assignments} == dues
+    assert {item.title: item.due_date for item in everything.assignments} == dues
     assert all(due is None or due.weekday() < 5 for due in dues.values())
     assert {
-        everything.statuses[ids[course]].reported_on for course in TITLES if course != "Spanish"
+        status.reported_on for status in everything.statuses.values() if status.head is not None
     } == {reported}
-    check_in = todays_check_in(everything, day, frozenset())
-    assert [row.assignment.course for row in check_in.rows] == listed
-    assert everything.catch_up == {day: frozenset({ids["Art"]})}
-    assert "Music" not in listed
+    check_in = todays_check_in(everything, day)
+    assert {
+        row.assignment.title: (row.assignment.course, row.work, row.hand_in)
+        for row in check_in.rows
+    } == SIX
+    assert everything.catch_up == {}
+
+
+@pytest.mark.parametrize("day", [MONDAY, WEDNESDAY, FRIDAY])
+def test_setup_with_twelve_gives_twelve_rows_two_titles_alike_and_one_long(day: date) -> None:
+    assert set_up(day, ZONE, ADDRESS, "--homework", "twelve") == 0
+
+    everything, _ = record_after_setup(day)
+    check_in = todays_check_in(everything, day)
+    shown = {
+        row.assignment.title: (row.assignment.course, row.work, row.hand_in)
+        for row in check_in.rows
+    }
+
+    assert len(everything.assignments) == 12
+    assert len(check_in.rows) == 12
+    assert len(shown) == 12
+    assert check_in.unreadable == ()
+    assert SIX.items() <= shown.items()
+    assert set(ALIKE) <= set(shown)
+    assert LONG in shown
+    assert max(shown, key=len) == LONG
+    assert all(
+        item.due_date is None or (item.due_date.weekday() < 5 and item.due_date >= day)
+        for item in everything.assignments
+    )
+    assert everything.catch_up == {}
+
+
+def test_setup_takes_six_by_name_and_refuses_another_count_on_the_command_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        set_up(WEDNESDAY, ZONE, ADDRESS, "--homework", "seven")
+
+    assert stopped.value.code == 2
+    assert "--homework" in capsys.readouterr().err
+    assert listing(tmp_path) == {}
+    assert set_up(WEDNESDAY, ZONE, ADDRESS, "--homework", "six") == 0
+    everything, _ = record_after_setup(WEDNESDAY)
+    assert {item.title for item in everything.assignments} == set(SIX)
+    capsys.readouterr()
 
 
 def test_setup_writes_an_owner_only_file_of_settings_the_application_accepts(
@@ -556,10 +598,13 @@ def test_the_fixture_files_name_classes_by_subject_and_nothing_else() -> None:
         "deadline_sources.json",
         "student_reports.json",
     ]
-    assert {item["course"]: item["title"] for item in assignments} == TITLES
+    assert {item["title"]: item["course"] for item in assignments} == {
+        title: course for title, (course, _, _) in SIX.items()
+    }
     assert {item["note"] for item in assignments if "note" in item} == set()
     assert sorted(item["note"] for item in reports if item["note"] is not None) == sorted(
         NOTES.values()
     )
+    assert sorted(item["status"] for item in reports) == ["done", "not_yet"]
     assert {item["channel"] for item in claims} == {"LMS"}
     assert all("seen_in" not in item for item in claims)

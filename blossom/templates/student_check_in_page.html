@@ -1,0 +1,278 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Copyright (C) 2026 Gerardo Bodegas Martinez -#}
+{#
+  Every page of the daily homework check-in, drawn only on a check-in trial
+  copy and only for her: the opening question, the picker, the update page, the
+  result, the changed list, leaving, an earlier day's page and the refusals.
+
+  Each page is one ordinary form that carries what the page shows in hidden
+  fields the server writes, so every page works with scripts off. A form's
+  first submit button only draws the same page again: it is rendered but not
+  seen, out of the tab order and out of the accessibility tree, and the next
+  button after it saves nothing and loses nothing, so Enter never saves and
+  never discards. More, the help and the turn-in options
+  are native disclosures. Every sentence is handed in from Python.
+
+  The page's script is handed everything it says and every address it asks in
+  data attributes: the root's status and home addresses, the update form's two
+  notes, the picker's counts, and, on a page with a Save or an All good!, one
+  empty template element with the words and addresses of a save whose outcome
+  is not known. With scripts off none of it is seen or used.
+#}
+{% extends "base.html" %}
+{% block title %}Blossom - Check-in{% endblock %}
+{% macro heading(words, look="") %}<h1 id="check-in-title"{% if look %} class="{{ look }}"{% endif %} tabindex="-1" autofocus>{{ words }}</h1>{% endmacro %}
+{% macro on_enter(go) %}<button type="submit" name="go" value="{{ go }}" class="visually-hidden" tabindex="-1" aria-hidden="true"></button>{% endmacro %}
+{% macro carried() %}{% for name, value in hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}{% endmacro %}
+{% macro chips_of(chips) %}<span class="chips">{% for chip in chips %}<span class="chip chip-{{ chip.look }}">{{ chip.words }}</span>{% endfor %}</span>{% endmacro %}
+{% macro unknown_states() %}<template id="check-in-states"{% for name, value in states.items() %} data-{{ name }}="{{ value }}"{% endfor %}></template>{% endmacro %}
+{% macro left_out() %}
+  {% if unreadable %}
+    <ul class="check-in-rows left-out">
+      {% for title in unreadable %}<li class="check-in-row"><span class="what"><span class="title">{{ title }}</span><span class="facts">{{ cannot_read_one }}</span></span></li>{% endfor %}
+    </ul>
+  {% endif %}
+{% endmacro %}
+{% block content %}
+<link rel="stylesheet" href="{{ style }}">
+<div class="check-in" data-kind="{{ kind }}" data-status="{{ status }}" data-home="{{ home }}">
+{% if kind == "question" %}
+  <form method="post" action="{{ actions.page }}" class="check-in-form">
+    {{ on_enter("open") }}
+    {{ carried() }}
+    {% if not_saved %}<button type="submit" name="go" value="leave.week" class="back">&lt; Back</button>{% else %}<a class="back" href="{{ week }}">&lt; Back</a>{% endif %}
+    {% if not_possible %}
+      {{ heading("Check-in not possible") }}
+      <p>{{ not_possible }}</p>
+      {{ left_out() }}
+    {% elif no_check_in %}
+      <p><a href="{{ week }}">Back to my week</a></p>
+    {% else %}
+      {{ heading(title) }}
+      {% if said %}<p class="said" role="alert">{{ said }}</p>{% endif %}
+      <ul class="check-in-rows">
+        {% for row in rows %}
+          <li class="check-in-row"><span class="what"><span class="title">{{ row.title }}</span><span class="facts">{{ row.course }} &middot; {{ row.due }}</span></span>{{ chips_of(row.chips) }}</li>
+        {% endfor %}
+      </ul>
+      {{ left_out() }}
+      {% if not_saved %}
+        <p class="said" role="status">{{ not_saved }} {{ count }}</p>
+        <p><button type="submit" name="go" value="leave.find" class="as-link">Find homework by week</button></p>
+        <div class="check-in-bar">
+          <button type="submit" name="go" value="{{ resume }}" class="check-in-button outlined">Resume changes</button>
+          <button type="submit" name="go" value="discard" class="check-in-button outlined">Discard changes</button>
+        </div>
+      {% else %}
+        <p><a href="{{ week }}">Find homework by week</a></p>
+        <div class="check-in-bar">
+          <button type="submit" name="go" value="picker" class="check-in-button outlined">Make changes</button>
+          <button type="submit" formaction="{{ actions.all_good }}" name="go" value="good" class="check-in-button outlined">All good!</button>
+        </div>
+      {% endif %}
+    {% endif %}
+  </form>
+  {% if not not_possible and not no_check_in and not not_saved %}{{ unknown_states() }}{% endif %}
+{% elif kind == "picker" %}
+  <form method="post" action="{{ actions.page }}" class="check-in-form" data-counts='{{ counts | tojson }}'>
+    {{ on_enter("pick") }}
+    {{ carried() }}
+    <button type="submit" name="go" value="open" class="back">&lt; Back</button>
+    {{ heading(title) }}
+    <ul class="check-in-rows">
+      {% for row in rows %}
+        <li class="check-in-row pick">
+          <label><input type="checkbox" name="p.{{ row.at }}" value="1"{% if row.picked %} checked{% endif %}><span class="round" aria-hidden="true"></span><span class="what"><span class="title">{{ row.title }}</span><span class="facts">{{ row.course }} &middot; {{ row.due }}</span></span></label>{{ chips_of(row.chips) }}
+        </li>
+      {% endfor %}
+    </ul>
+    {{ left_out() }}
+    <p><button type="submit" name="go" value="leave.find" class="as-link">Find homework by week</button></p>
+    <div class="check-in-bar stacked">
+      <button type="submit" name="go" value="next" class="check-in-button filled">Next</button>
+      {% if count %}<p class="count" role="status">{{ count }}</p>{% endif %}
+    </div>
+  </form>
+{% elif kind == "update" %}
+  <form method="post" action="{{ actions.page }}" class="check-in-form" id="check-in-form"{% for name, value in live.items() %} data-{{ name }}="{{ value }}"{% endfor %}>
+    {{ on_enter("update") }}
+    {{ carried() }}
+    <button type="submit" name="go" value="{% if single %}leave.home{% else %}picker{% endif %}" class="back">&lt; Back</button>
+    <div class="title-row">
+      {{ heading(title) }}
+      <details class="help"><summary aria-label="Help">?</summary><p>{{ help }}</p></details>
+    </div>
+    {% if said %}<p class="said" role="alert">{{ said }}</p>{% endif %}
+    {% for card in cards %}
+      {% set at = card.at %}
+      <section class="check-in-update{% if card.saved_done %} saved-done{% endif %}" aria-labelledby="card-title-{{ at }}">
+        <input type="hidden" name="d.{{ at }}" value="1">{% if card.saved_done %}<input type="hidden" name="w.{{ at }}" value="1">{% endif %}{% if card.saved_hand_in %}<input type="hidden" name="h.{{ at }}" value="{{ card.saved_hand_in }}">{% endif %}
+        <h2 id="card-title-{{ at }}">{{ card.title }}</h2>
+        <p class="facts">{{ card.course }} &middot; {{ card.due }} &middot; {{ card.saved }}</p>
+        {% if card.problem %}<p class="problem" role="alert">{{ card.problem }}</p>{% endif %}
+        {% for note in card.notes %}<p class="note">{{ note }}</p>{% endfor %}
+        {% if card.undo and card.undo.changed %}<p class="note">{{ card.undo.changed }}</p>{% endif %}
+        <label class="finished"><input type="checkbox" class="finished-box" name="f.{{ at }}" value="1"{% if card.draft.finished %} checked{% endif %}><span>I finished this</span><span class="visually-hidden">: {{ card.title }}</span></label>
+        <fieldset class="turn-in quick">
+          <legend><span>Did you turn it in?</span><span class="visually-hidden"> {{ card.title }}</span> <span class="optional">Optional</span></legend>
+          <div class="answers">
+            {% for state, words in quick.items() %}
+              <label class="answer{% if card.saved_hand_in == state %} saved{% endif %}"><input type="radio" name="q.{{ at }}" value="{{ state }}"{% if card.draft.quick == state %} checked{% endif %}><span>{{ words }}</span>{% if card.saved_hand_in == state %}<small>Saved</small>{% endif %}</label>
+            {% endfor %}
+            {% if card.saved_hand_in == "unknown" %}
+              <label class="answer saved"><input type="radio" name="q.{{ at }}" value="unknown"{% if card.draft.quick == "unknown" %} checked{% endif %}><span>{{ more["unknown"] }}</span><small>Saved</small></label>
+            {% endif %}
+          </div>
+        </fieldset>
+        {% if card.offered %}
+          <div class="next-step">
+            <input type="hidden" name="x.{{ at }}" value="1">
+            <label for="next-step-{{ at }}">Your next step (optional)<span class="visually-hidden"> for {{ card.title }}, {{ card.course }}</span></label>
+            <input type="text" id="next-step-{{ at }}" name="s.{{ at }}" value="{{ card.draft.next_step }}"{% if step_problem %} aria-invalid="true" aria-describedby="next-step-problem-{{ at }}"{% endif %}>
+            {% if step_problem %}<p class="problem" id="next-step-problem-{{ at }}" role="alert">{{ step_problem }}</p>{% endif %}
+          </div>
+        {% endif %}
+        <details class="more"{% if card.more_open %} open{% endif %}>
+          <summary><span>More</span><span class="visually-hidden">: {{ card.title }}</span></summary>
+          {% if card.may_say_not_finished %}
+            <label class="finished not-finished"><input type="checkbox" name="n.{{ at }}" value="1"{% if card.draft.not_finished %} checked{% endif %}><span>Not finished yet</span><span class="visually-hidden">: {{ card.title }}</span></label>
+          {% endif %}
+          <fieldset class="turn-in deliberate">
+            <legend class="copy"><span>Did you turn it in?</span><span class="visually-hidden"> {{ card.title }}</span></legend>
+            <div class="answers">
+              {% for state, words in more.items() if not (state == "unknown" and card.saved_done and card.saved_hand_in == "unknown") %}
+                <label class="answer{% if state != "unknown" %} copy{% endif %}{% if card.saved_hand_in == state %} saved{% endif %}"><input type="radio" name="m.{{ at }}" value="{{ state }}"{% if card.draft.more == state %} checked{% endif %}><span>{{ words }}</span>{% if card.saved_hand_in == state %}<small>Saved</small>{% endif %}</label>
+              {% endfor %}
+            </div>
+          </fieldset>
+          <div class="card-presses">
+            <button type="submit" name="go" value="undo.{{ at }}" class="check-in-button small" aria-label="Undo my changes: {{ card.title }}">Undo my changes</button>
+            <button type="submit" name="go" value="clear.{{ at }}" class="check-in-button small" aria-label="Clear turn-in answer: {{ card.title }}">Clear turn-in answer</button>
+          </div>
+        </details>
+        <div class="card-presses">
+          {% if not single %}<button type="submit" name="go" value="skip.{{ at }}" class="check-in-button small" aria-label="Skip: {{ card.title }}">Skip</button>{% endif %}
+          {% if card.undo and card.undo.label %}<button type="submit" form="undo-{{ at }}" class="check-in-button small" aria-label="{{ card.undo.label }}: {{ card.title }}">{{ card.undo.label }}</button>{% endif %}
+        </div>
+      </section>
+    {% endfor %}
+    <div class="check-in-bar">
+      <button type="submit" formaction="{{ actions.save }}" name="go" value="save" class="check-in-button filled">Save</button>
+    </div>
+  </form>
+  {{ unknown_states() }}
+  {% for card in cards %}{% if card.undo and card.undo.label %}
+    <form method="post" action="{{ actions.undo }}" id="undo-{{ card.at }}"><input type="hidden" name="key" value="{{ card.undo.key }}"><input type="hidden" name="assignment" value="{{ card.name }}"></form>
+  {% endif %}{% endfor %}
+{% elif kind == "result" %}
+  <div class="result">
+    <img class="still-flower" src="/static/mark.svg" alt="" width="88" height="66">
+    {{ heading(title) }}
+    {% if time %}<p class="time">{{ time }}</p>{% endif %}
+  </div>
+  {% if rows %}
+    <section class="check-in-saved" aria-labelledby="saved-title">
+      <h2 id="saved-title">Saved</h2>
+      <ul class="check-in-rows">
+        {% for row in rows %}
+          <li class="check-in-row saved-row">
+            <a class="opens" href="{{ row.href }}"><span class="what"><span class="title">{{ row.title }}</span><span class="facts">{{ row.course }} &middot; {{ row.due }}</span></span>{{ chips_of(row.chips) }}<span class="chevron" aria-hidden="true">&rsaquo;</span></a>
+            {% if row.now %}<p class="facts">Blossom now has {{ chips_of(row.now) }}</p>{% endif %}
+            {% if row.options %}
+              <details class="turn-in-options">
+                <summary><span>Turn-in options</span><span class="visually-hidden">: {{ row.title }}</span></summary>
+                <a class="opens" href="{{ row.options.add }}"><span>Add to my turn-in list</span><span class="visually-hidden">: {{ row.title }}</span><span class="chevron" aria-hidden="true">&rsaquo;</span></a>
+                <a class="opens" href="{{ row.options.update }}"><span>Update status</span><span class="visually-hidden">: {{ row.title }}</span><span class="chevron" aria-hidden="true">&rsaquo;</span></a>
+              </details>
+            {% endif %}
+          </li>
+        {% endfor %}
+        {% if show_all %}<li class="check-in-row"><a class="opens" href="{{ show_all_href }}"><span>{{ show_all }}</span><span class="chevron" aria-hidden="true">&rsaquo;</span></a></li>{% endif %}
+      </ul>
+    </section>
+  {% endif %}
+  {% if to_turn_in %}
+    <a class="check-in-saved opens" href="{{ to_turn_in_href }}"><span class="what"><span class="title">Still to turn in</span><span class="facts">{{ to_turn_in | join(", ") }}</span></span><span class="chevron" aria-hidden="true">&rsaquo;</span></a>
+  {% endif %}
+  {{ left_out() }}
+  <form method="post" action="{{ actions.page }}" class="check-in-bar">
+    <a class="check-in-button filled" href="{{ week }}">Back to my week</a>
+    {% if may_change %}{{ carried() }}<button type="submit" name="go" value="picker" class="check-in-button outlined">Make changes</button>{% endif %}
+  </form>
+{% elif kind == "changed" %}
+  <form method="post" action="{{ actions.page }}" class="check-in-form">
+    {{ on_enter("changed") }}
+    {{ carried() }}
+    {{ heading(title) }}
+    {% for one in both %}
+      <section class="check-in-update" aria-labelledby="changed-title-{{ one.at }}">
+        <h2 id="changed-title-{{ one.at }}">{{ one.title }}</h2>
+        <p>Blossom now has: {{ one.now }}</p>
+        <p>Your answer: {{ one.hers }}</p>
+        <div class="card-presses">
+          <button type="submit" name="go" value="mine.{{ one.at }}" class="check-in-button small" aria-label="Keep mine: {{ one.title }}">Keep mine</button>
+          <button type="submit" name="go" value="blossoms.{{ one.at }}" class="check-in-button small" aria-label="Use Blossom's: {{ one.title }}">Use Blossom's</button>
+        </div>
+      </section>
+    {% endfor %}
+    {% if cannot_be_saved %}<p class="said">{{ cannot_be_saved }}</p>{% endif %}
+    <ul class="check-in-rows">
+      {% for row in rows %}
+        <li class="check-in-row"><span class="what"><span class="title">{{ row.title }}</span><span class="facts">{{ row.course }} &middot; {{ row.due }}</span></span>{% if row.new %}<span class="chip chip-new">New</span>{% endif %}{{ chips_of(row.chips) }}</li>
+      {% endfor %}
+    </ul>
+    {{ left_out() }}
+    <div class="check-in-bar">
+      <button type="submit" name="go" value="again" class="check-in-button filled">Look at the list again</button>
+    </div>
+  </form>
+{% elif kind == "leave" %}
+  <form method="post" action="{{ actions.page }}" class="check-in-form">
+    {{ carried() }}
+    {{ heading(title) }}
+    <p>{{ said }}</p>
+    <div class="check-in-bar">
+      <button type="submit" name="go" value="{{ keep }}" class="check-in-button filled">Keep editing</button>
+      <a class="check-in-button outlined" href="{{ leave }}">Leave</a>
+    </div>
+  </form>
+{% elif kind == "earlier" %}
+  <a class="back" href="{{ week }}">&lt; Back</a>
+  {{ heading(title, "sentence") }}
+  <div class="check-in-bar">
+    {% if see_href %}<a class="check-in-button outlined" href="{{ see_href }}">{{ see }}</a>{% endif %}
+    <a class="check-in-button filled" href="{{ home }}">Start today's check-in</a>
+  </div>
+{% elif kind == "refused" %}
+  <form method="post" action="{{ actions.page }}" class="check-in-form">
+    {% if hidden %}{{ on_enter("picker") }}{% endif %}
+    {{ carried() }}
+    {{ heading(title, "sentence") }}
+    <div class="check-in-bar">
+      {% if hidden %}
+        <button type="submit" name="go" value="picker" class="check-in-button outlined">Make changes</button>
+        <button type="submit" formaction="{{ actions.save }}" name="go" value="save" class="check-in-button filled">Save</button>
+      {% else %}
+        <a class="check-in-button filled" href="{{ week }}">Back to my week</a>
+      {% endif %}
+    </div>
+  </form>
+  {% if hidden %}{{ unknown_states() }}{% endif %}
+{% elif kind == "checking" %}
+  {{ heading(title) }}
+  <form method="post" action="{{ actions.stop }}" class="check-in-bar">
+    {% if stopped %}
+      <a class="check-in-button filled" href="{{ week }}">Back to my week</a>
+    {% else %}
+      <a class="check-in-button outlined" href="{{ again }}">Check again</a>
+      <input type="hidden" name="key" value="{{ key }}">
+      <button type="submit" class="check-in-button outlined">Stop that save</button>
+    {% endif %}
+  </form>
+{% elif kind == "dropped" %}
+  <p class="said" id="check-in-title" tabindex="-1">{{ title }}</p>
+  <p><a href="{{ week }}">Back to my week</a></p>
+{% endif %}
+</div>
+<script defer src="{{ script }}"></script>
+{% endblock %}

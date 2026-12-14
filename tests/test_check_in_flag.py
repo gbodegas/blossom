@@ -24,6 +24,7 @@ from blossom.settings import (
     Settings,
 )
 from blossom.stores.check_in import CheckInStore
+from blossom.stores.check_in_saves import CheckInSaves
 from tests.support import HERS, SAME_ORIGIN, THEIRS, fixture_settings, state_of
 
 PAGE = {"Accept": "text/html"}
@@ -219,14 +220,13 @@ def test_under_the_flag_a_start_sweeps_what_the_households_day_keeps_no_more() -
     with sqlite3.connect(settings.database_path) as raw:
         for day in (kept, swept):
             raw.execute(
-                "INSERT INTO check_in_acknowledgments VALUES (?, 'a', '', ?)",
+                "INSERT INTO check_in_records VALUES (?, ?, 'all_good')",
                 (day.isoformat(), datetime.now(UTC).isoformat()),
             )
     with secure_client(settings) as client:
-        store = state_of(client).check_in
-        assert store is not None
-        assert store.acknowledged(kept) == frozenset({("a", None)})
-        assert store.acknowledged(swept) == frozenset()
+        saves = CheckInSaves(state_of(client).project_state)
+        assert saves.record(kept) is not None
+        assert saves.record(swept) is None
 
 
 def test_under_the_flag_a_cookie_under_the_households_name_is_no_sign_in() -> None:

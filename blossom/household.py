@@ -601,6 +601,19 @@ class HouseholdGate(BaseHTTPMiddleware):
         earliest = None if read is None else read()
         return None if earliest is None else {Principal.STUDENT: earliest}
 
+    async def check_in_press_kept(self, request: Request) -> Response | None:
+        """On a check-in trial copy, the sign-in page that keeps what a press of the
+        check-in's own form carried, for a browser's press that met no sign-in; ``None``
+        for every other press, and always with the trial off, when nothing is read and the
+        check-in's routes are not looked at. The press is not carried out: the answer is
+        made here, before any route, so nothing was written."""
+        if not self.settings.check_in_trial:
+            return None
+        # Read here and not at the top: the check-in's routes read this module.
+        from blossom.routes.check_in import sign_in_keeping
+
+        return await sign_in_keeping(request)
+
     async def answer(
         self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
@@ -620,8 +633,13 @@ class HouseholdGate(BaseHTTPMiddleware):
             if wants_a_page(request):
                 # A page asked for is brought back afterward, the whole address,
                 # query included. A form cannot be sent again by a sign-in, so
-                # it leads to the sign-in page alone.
+                # it leads to the sign-in page alone. On a check-in trial copy a
+                # press of the check-in's own form is answered with the sign-in
+                # page that keeps its fields.
                 if request.method != "GET":
+                    kept = await self.check_in_press_kept(request)
+                    if kept is not None:
+                        return kept
                     return RedirectResponse("/sign-in", status_code=303)
                 wanted = way_back(request.scope["path"], request.scope["query_string"])
                 return RedirectResponse(f"/sign-in?next={quote(wanted, safe='')}", status_code=303)

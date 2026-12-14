@@ -4,15 +4,17 @@
 
 The trial runs on a sample week with ``BLOSSOM_CHECK_IN_TRIAL`` on, and only then is this
 store opened, on the sample's database file. It keeps the key reminders are signed with, the
-one device she enrolled, the rows she reviewed each day, each day's reminder and completion,
-the last sends and their answers, and the time before which her sign-ins have ended. Every
-table's name starts ``check_in_``, and nothing here reads or writes any other table: a
-review is an acknowledgment kept beside her reports, never a report of hers.
+one device she enrolled, each day's reminder mark and check-in version, the day's check-in
+record, each save's key and the rows it wrote, the last sends and their answers, and the
+time before which her sign-ins have ended. Every table's name starts ``check_in_``, and
+nothing here reads or writes any other table.
 
-An acknowledgment names a day, an assignment and the report whose words stood when she
-reviewed it, with the empty text for work she has never reported. Acknowledgments are only
-added: a second review the same day adds what is new, and the same rows sent twice add
-nothing. Acknowledgments and days are kept for seven days.
+The store makes all its tables when it opens. The four a check-in is kept in, the days,
+the records, the saves and the saved rows, are written through the record store's
+connection by ``blossom.stores.check_in_saves``, so a save's rows land in the transaction
+that writes her homework reports. Through its own connection this store writes them in
+three ways only: a day's reminder mark, the trial page's clearing of one day, and the sweep.
+None of the four holds a title, a note or an answer, and all are kept for seven days.
 
 Times are handed in by the caller as aware datetimes and kept as ISO text in UTC; days are
 the household's, handed in as dates. Which devices asked for the check-in's status, and the
@@ -20,10 +22,9 @@ switch that drops one response, are held in memory and are empty at every start.
 """
 
 import hashlib
-import json
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -33,8 +34,8 @@ from blossom.clock import Clock, require_aware
 from blossom.stores.paths import refuse_unsafe_path
 
 KEPT_DAYS: Final = 7
-"""How many days back an acknowledgment or a day's marks are kept: a row for a day is
-removed once the household's day is more than this many days past it."""
+"""How many days back a day's marks, its check-in record, its saves and their rows are kept:
+a row for a day is removed once the household's day is more than this many days past it."""
 SENDS_KEPT: Final = 20
 """How many sends are kept, the newest."""
 REFRESHES_KEPT: Final = 8
@@ -43,8 +44,14 @@ TEST_EVERY: Final = timedelta(minutes=1)
 """The least time between two test messages."""
 UNKNOWN: Final = "unknown"
 """A send's answer before the push service has given one, and when it never does."""
-NEVER_REPORTED: Final = ""
-"""What an acknowledgment holds in place of a report id for work she has never reported."""
+SAVED: Final = "saved"
+"""The state of a save key whose save was written."""
+STOPPED: Final = "stopped"
+"""The state of a save key that was stopped before any save under it was written."""
+ALL_GOOD: Final = "all_good"
+"""How a check-in or a save was made: by All good!."""
+SAVE: Final = "save"
+"""How a check-in or a save was made: by Save."""
 ENDED_BEFORE: Final = "her_sign_ins_end_before"
 """The switch that holds the time before which her sign-ins have ended."""
 
@@ -67,20 +74,36 @@ TABLES: Final = (
     )
     """,
     """
-    CREATE TABLE IF NOT EXISTS check_in_acknowledgments (
-        day TEXT NOT NULL,
-        assignment_id TEXT NOT NULL,
-        report_id TEXT NOT NULL,
-        acknowledged_at TEXT NOT NULL,
-        PRIMARY KEY (day, assignment_id, report_id)
-    )
-    """,
-    """
     CREATE TABLE IF NOT EXISTS check_in_days (
         day TEXT PRIMARY KEY,
         reminded_at TEXT,
-        completed_at TEXT,
-        listed TEXT
+        version INTEGER NOT NULL DEFAULT 0
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS check_in_records (
+        day TEXT PRIMARY KEY,
+        checked_in_at TEXT NOT NULL,
+        how TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS check_in_saves (
+        save_key TEXT PRIMARY KEY,
+        state TEXT NOT NULL,
+        day TEXT NOT NULL,
+        at TEXT NOT NULL,
+        how TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS check_in_saved_rows (
+        save_key TEXT NOT NULL,
+        assignment_id TEXT NOT NULL,
+        work_report_id TEXT,
+        hand_in_event_id TEXT,
+        undone_at TEXT,
+        PRIMARY KEY (save_key, assignment_id)
     )
     """,
     """
@@ -126,10 +149,9 @@ class DayRecord:
 
     reminded_at: datetime | None = None
     """When the day's reminder was sent, or ``None`` when none has been."""
-    completed_at: datetime | None = None
-    """When the day's check-in was first found complete, or ``None``."""
-    listed_at_completion: frozenset[str] | None = None
-    """The ids of the assignments on the list when it was completed, or ``None``."""
+    version: int = 0
+    """The day's check-in version: 0 with nothing kept, raised by one by every accepted
+    Save, All good! and Undo of the day."""
 
 
 @dataclass(frozen=True)
@@ -171,9 +193,10 @@ class CheckInStore:
 
     name = "check_in"
     retention_policy = (
-        "Keep each day's acknowledgments, reminder mark and completion for seven days, the "
-        "newest twenty sends, and the one enrolled device until she stops reminders or "
-        "enrolls another. Nothing kept holds an assignment's words."
+        "Keep each day's reminder mark, check-in version and check-in record, and each "
+        "save's key with the ids of the reports it wrote, for seven days, the newest twenty "
+        "sends, and the one enrolled device until she stops reminders or enrolls another. "
+        "Nothing kept holds an assignment's words, a note or an answer."
     )
 
     def __init__(self, connection: sqlite3.Connection, clock: Clock) -> None:
@@ -308,50 +331,20 @@ class CheckInStore:
             )
         )
 
-    def acknowledge(self, day: date, rows: Iterable[tuple[str, str | None]], now: datetime) -> int:
-        """Add the rows she reviewed on ``day``, each an assignment id and the id of the report
-        that stood, ``None`` for never reported. Returns how many were not already kept. No
-        acknowledgment is removed or rewritten, but those older than ``day`` keeps are swept."""
-        given = [(name, NEVER_REPORTED if report is None else report) for name, report in rows]
-        when = kept_time(now)
-
-        def work() -> int:
-            self._sweep(day)
-            return sum(
-                self._connection.execute(
-                    "INSERT OR IGNORE INTO check_in_acknowledgments VALUES (?, ?, ?, ?)",
-                    (day.isoformat(), name, report, when),
-                ).rowcount
-                for name, report in given
-            )
-
-        return self._write(work)
-
-    def acknowledged(self, day: date) -> frozenset[tuple[str, str | None]]:
-        """Every row acknowledged on ``day``: the assignment's id and the id of the report
-        that stood, ``None`` for never reported."""
-        with self._lock:
-            rows = self._connection.execute(
-                "SELECT assignment_id, report_id FROM check_in_acknowledgments WHERE day=?",
-                (day.isoformat(),),
-            ).fetchall()
-        return frozenset(
-            (
-                str(row["assignment_id"]),
-                None if row["report_id"] == NEVER_REPORTED else str(row["report_id"]),
-            )
-            for row in rows
-        )
-
     def clear_day(self, day: date) -> None:
-        """Remove one day's acknowledgments, its reminder mark and its completion: the
-        trial page's press, never hers."""
+        """Remove one day's row, its check-in record, its saves and their rows: the trial
+        page's press, never hers."""
+        named = (day.isoformat(),)
 
         def work() -> None:
             self._connection.execute(
-                "DELETE FROM check_in_acknowledgments WHERE day=?", (day.isoformat(),)
+                "DELETE FROM check_in_saved_rows WHERE save_key IN "
+                "(SELECT save_key FROM check_in_saves WHERE day=?)",
+                named,
             )
-            self._connection.execute("DELETE FROM check_in_days WHERE day=?", (day.isoformat(),))
+            self._connection.execute("DELETE FROM check_in_saves WHERE day=?", named)
+            self._connection.execute("DELETE FROM check_in_records WHERE day=?", named)
+            self._connection.execute("DELETE FROM check_in_days WHERE day=?", named)
 
         self._write(work)
 
@@ -363,14 +356,7 @@ class CheckInStore:
             ).fetchone()
         if row is None:
             return DayRecord()
-        listed = row["listed"]
-        return DayRecord(
-            reminded_at=read_time(row["reminded_at"]),
-            completed_at=read_time(row["completed_at"]),
-            listed_at_completion=(
-                None if listed is None else frozenset(str(name) for name in json.loads(listed))
-            ),
-        )
+        return DayRecord(reminded_at=read_time(row["reminded_at"]), version=int(row["version"]))
 
     def mark_reminded(self, day: date, now: datetime) -> bool:
         """Mark ``day`` reminded at ``now``. False, with nothing changed, when it already is."""
@@ -396,26 +382,6 @@ class CheckInStore:
                 "UPDATE check_in_days SET reminded_at=NULL WHERE day=?", (day.isoformat(),)
             )
         )
-
-    def mark_completed(self, day: date, now: datetime, listed: Iterable[str]) -> bool:
-        """Mark ``day`` completed at ``now``, with the ids on the list at that moment. Only
-        the first call for a day writes; a later one changes nothing and returns False."""
-        names = json.dumps(sorted(set(listed)))
-
-        def work() -> bool:
-            self._connection.execute(
-                "INSERT OR IGNORE INTO check_in_days (day) VALUES (?)", (day.isoformat(),)
-            )
-            return (
-                self._connection.execute(
-                    "UPDATE check_in_days SET completed_at=?, listed=? "
-                    "WHERE day=? AND completed_at IS NULL",
-                    (kept_time(now), names, day.isoformat()),
-                ).rowcount
-                > 0
-            )
-
-        return self._write(work)
 
     def record_send(self, kind: str, via: str, now: datetime, expires_at: datetime) -> int:
         """Keep one send and what carries it, its answer ``unknown`` until one is recorded,
@@ -487,7 +453,7 @@ class CheckInStore:
             return list(self._refreshes)
 
     def drop_next_response(self) -> None:
-        """Arm the switch that drops the response to her next review press, once."""
+        """Arm the switch that drops the response to her next Save or All good!, once."""
         with self._lock:
             self._drop = True
 
@@ -498,14 +464,22 @@ class CheckInStore:
         return armed
 
     def sweep(self, today: date) -> None:
-        """Remove every acknowledgment and day more than ``KEPT_DAYS`` days before ``today``."""
+        """Remove every day, check-in record and save, with its rows, more than ``KEPT_DAYS``
+        days before ``today``."""
         self._write(lambda: self._sweep(today))
 
     def _sweep(self, today: date) -> None:
-        """The sweep's two statements, inside the caller's transaction."""
-        oldest = (today - timedelta(days=KEPT_DAYS)).isoformat()
-        self._connection.execute("DELETE FROM check_in_acknowledgments WHERE day < ?", (oldest,))
-        self._connection.execute("DELETE FROM check_in_days WHERE day < ?", (oldest,))
+        """The sweep's statements, inside the caller's transaction: a save's rows go with
+        the save."""
+        oldest = ((today - timedelta(days=KEPT_DAYS)).isoformat(),)
+        self._connection.execute(
+            "DELETE FROM check_in_saved_rows WHERE save_key IN "
+            "(SELECT save_key FROM check_in_saves WHERE day < ?)",
+            oldest,
+        )
+        self._connection.execute("DELETE FROM check_in_saves WHERE day < ?", oldest)
+        self._connection.execute("DELETE FROM check_in_records WHERE day < ?", oldest)
+        self._connection.execute("DELETE FROM check_in_days WHERE day < ?", oldest)
 
 
 def send_from(row: sqlite3.Row) -> Send:

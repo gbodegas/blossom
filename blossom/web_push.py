@@ -47,9 +47,9 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-TITLE: Final = "Blossom"
-"""The notification's title."""
-BODY: Final = "Time for your check-in."
+TITLE: Final = "Time for your check-in"
+"""The notification's title: the words of the check-in card on her week."""
+BODY: Final = "Check your homework list."
 """The notification's one line. It names no homework, so nothing of hers is in a message."""
 CHECK_IN_PATH: Final = "/student/due-this-week?check_in=open#check-in"
 """Where a pressed reminder opens: her week, with the check-in unfolded."""

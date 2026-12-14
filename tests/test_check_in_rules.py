@@ -1,22 +1,28 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
-"""Tests for the check-in rules: which work is on today's list, when an item is settled,
-what a review press may acknowledge, and the sentences the pages say."""
+"""Tests for the check-in rules: which work is on today's list and by which rule, what a row
+shows, what a card says, how a page is compared with the record, and when a reminder goes."""
 
+import itertools
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
 from blossom import check_in
 from blossom.assignment_status import AssignmentStatus
+from blossom.check_in import CardInputs, Intent, Refused, Untouched
+from blossom.hand_in import HandInEvent, HandInProjection, HandInState, project
 from blossom.noticing import Everything
 from blossom.stores.project_state import Assignment, StudentReport, StudentStatus
 
-TODAY = date(2026, 12, 10)
-"""A Thursday."""
-EARLIER = TODAY - timedelta(days=1)
+TODAY = date(2026, 12, 14)
+"""A Monday."""
+FRIDAY = date(2026, 12, 11)
+THURSDAY = date(2026, 12, 10)
 SATURDAY = date(2026, 12, 12)
-Acknowledged = frozenset[tuple[str, str | None]]
+LONG_AGO = date(2026, 10, 1)
+STATES: tuple[HandInState, ...] = ("turned_in", "needs_hand_in", "not_required", "unknown")
+Item = tuple[Assignment, StudentReport | None, HandInState | None]
 
 
 def work(
@@ -33,560 +39,808 @@ def work(
     )
 
 
-def said(name: str, report_id: str, status: StudentStatus, day: date) -> StudentReport:
+def said(
+    name: str, report_id: str, status: StudentStatus, day: date, note: str | None = None
+) -> StudentReport:
     """A report of hers."""
     return StudentReport(
         report_id=report_id,
         assignment_id=name,
         operation="report",
         status=status,
+        note=note,
         reported_at=datetime(day.year, day.month, day.day, 20, tzinfo=UTC),
         reported_on=day,
     )
 
 
-def took_back(
-    name: str, report_id: str, undone: str, restored: StudentReport | None
-) -> StudentReport:
-    """An undo of hers, made today, that restores ``restored``."""
-    return StudentReport(
-        report_id=report_id,
-        assignment_id=name,
-        operation="undo",
-        status=None if restored is None else restored.status,
-        reported_at=datetime(TODAY.year, TODAY.month, TODAY.day, 21, tzinfo=UTC),
-        reported_on=TODAY,
-        previous_report_id=undone,
-        undoes_report_id=undone,
+def standing(
+    name: str, head: StudentReport | None = None, *, unreadable: bool = False
+) -> AssignmentStatus:
+    """What stands about one assignment's work."""
+    return AssignmentStatus(
+        assignment_id=name, head=head, asserted=head, school={}, updates_unavailable=unreadable
     )
 
 
-def standing(
+def turn_in(
     name: str,
-    head: StudentReport | None = None,
-    asserted: StudentReport | None = None,
-    *,
-    unreadable: bool = False,
-) -> AssignmentStatus:
-    """What stands about one assignment: ``asserted`` is the head when none is given and the
-    head is a report."""
-    if asserted is None and head is not None and head.operation == "report":
-        asserted = head
-    return AssignmentStatus(
-        assignment_id=name, head=head, asserted=asserted, school={}, updates_unavailable=unreadable
+    state: HandInState,
+    day: date = FRIDAY,
+    action: str | None = None,
+    event_id: str | None = None,
+) -> HandInProjection:
+    """What stands about turning one assignment in, from one report of hers."""
+    return project(
+        name,
+        [
+            HandInEvent(
+                event_id=event_id or f"h-{name}",
+                assignment_id=name,
+                operation="report",
+                state=state,
+                next_action=action,
+                reported_at=datetime(day.year, day.month, day.day, 20, tzinfo=UTC),
+                reported_on=day,
+            )
+        ],
     )
 
 
 def record(
-    *items: tuple[Assignment, AssignmentStatus | None],
+    *items: Item,
     chosen: dict[date, frozenset[str]] | None = None,
+    work_unreadable: frozenset[str] = frozenset(),
+    hand_in_unreadable: frozenset[str] = frozenset(),
 ) -> Everything:
-    """The record at one reading, from assignments and what stands about each."""
+    """The record at one reading: each assignment, her standing report and hand-in state."""
     return Everything(
-        assignments=[item for item, _ in items],
-        records={item.assignment_id: [] for item, _ in items},
+        assignments=[item for item, _, _ in items],
+        records={item.assignment_id: [] for item, _, _ in items},
         statuses={
-            item.assignment_id: status or standing(item.assignment_id) for item, status in items
+            item.assignment_id: standing(
+                item.assignment_id, head, unreadable=item.assignment_id in work_unreadable
+            )
+            for item, head, _ in items
         },
+        hand_ins={
+            item.assignment_id: (
+                project(item.assignment_id, [])
+                if state is None
+                else turn_in(item.assignment_id, state)
+            )
+            for item, _, state in items
+            if item.assignment_id not in hand_in_unreadable
+        },
+        hand_ins_unavailable=hand_in_unreadable,
         catch_up=chosen or {},
     )
 
 
-def one(status: AssignmentStatus | None, acknowledged: Acknowledged = frozenset()) -> check_in.Row:
-    """The row of the one assignment ``a`` on today's list."""
-    result = check_in.todays_check_in(record((work("a"), status)), TODAY, acknowledged)
-    assert [row.assignment.assignment_id for row in result.rows] == ["a"]
-    return result.rows[0]
+def listed(everything: Everything, day: date = TODAY) -> list[tuple[str, str | None]]:
+    """Each row of the day's list: the assignment and the rule that put it there."""
+    return [(row.assignment_id, row.rule) for row in check_in.todays_check_in(everything, day).rows]
 
 
-NOT_YET_EARLIER = said("a", "r1", "not_yet", EARLIER)
-DONE_TODAY = said("a", "r2", "done", TODAY)
-UNDO_TO_NOT_YET = took_back("a", "r3", "r2", NOT_YET_EARLIER)
-UNDO_TO_NOTHING = took_back("a", "r2", "r1", None)
+OLD = work("old", due=LONG_AGO)
+"""Work due long before the planning week."""
 
-DECISIONS = [
-    pytest.param(None, frozenset(), None, None, id="never reported stays open and unreported"),
-    pytest.param(
-        standing("a", NOT_YET_EARLIER),
-        frozenset(),
+LIST_RULES = [
+    ("in the plan with no update", work("a"), None, None, TODAY, check_in.IN_THE_PLAN),
+    (
+        "in the plan, not yet",
+        work("a"),
+        said("a", "r", "not_yet", FRIDAY),
         None,
-        "r1",
-        id="not yet from an earlier day, as after a change today that saved the same words",
+        TODAY,
+        check_in.IN_THE_PLAN,
     ),
-    pytest.param(
-        standing("a", said("a", "r1", "not_yet", TODAY)),
-        frozenset(),
-        "updated",
-        "r1",
-        id="a report dated today",
-    ),
-    pytest.param(standing("a", DONE_TODAY), frozenset(), "done", "r2", id="done today"),
-    pytest.param(
-        standing("a", said("a", "r1", "done", EARLIER)),
-        frozenset(),
-        "done",
-        "r1",
-        id="done on an earlier day",
-    ),
-    pytest.param(
-        standing("a", NOT_YET_EARLIER),
-        frozenset({("a", "r1")}),
-        "reviewed",
-        "r1",
-        id="the standing report acknowledged",
-    ),
-    pytest.param(
-        standing("a", said("a", "r2", "not_yet", EARLIER)),
-        frozenset({("a", "r1")}),
+    (
+        "in the plan and not done comes before still to turn in",
+        work("a"),
         None,
-        "r2",
-        id="an older report acknowledged",
+        "needs_hand_in",
+        TODAY,
+        check_in.IN_THE_PLAN,
     ),
-    pytest.param(
-        standing("a", NOT_YET_EARLIER),
-        frozenset({("b", "r1"), ("a", None)}),
+    ("undated and not done", work("a", due=None), None, None, TODAY, check_in.IN_THE_PLAN),
+    (
+        "done and still to turn in",
+        work("a"),
+        said("a", "r", "done", THURSDAY),
+        "needs_hand_in",
+        TODAY,
+        check_in.STILL_TO_TURN_IN,
+    ),
+    ("old and still to turn in", OLD, None, "needs_hand_in", TODAY, check_in.STILL_TO_TURN_IN),
+    (
+        "done on Friday with no turn-in answer, on Monday",
+        work("a"),
+        said("a", "r", "done", FRIDAY),
         None,
-        "r1",
-        id="another row acknowledged",
+        TODAY,
+        check_in.FINISHED,
     ),
-    pytest.param(
-        standing("a", UNDO_TO_NOT_YET, NOT_YET_EARLIER),
-        frozenset({("a", "r1")}),
-        "reviewed",
-        "r1",
-        id="done then undo back to the acknowledged not yet",
+    (
+        "done on Friday with not sure, on Monday",
+        work("a"),
+        said("a", "r", "done", FRIDAY),
+        "unknown",
+        TODAY,
+        check_in.FINISHED,
     ),
-    pytest.param(
-        standing("a", UNDO_TO_NOT_YET, NOT_YET_EARLIER),
-        frozenset({("a", "r0")}),
+    (
+        "done on Friday with no turn-in answer, on Tuesday",
+        work("a"),
+        said("a", "r", "done", FRIDAY),
         None,
-        "r1",
-        id="undo to a report not acknowledged",
-    ),
-    pytest.param(standing("a", UNDO_TO_NOTHING), frozenset(), None, None, id="undo to nothing"),
-    pytest.param(
-        standing("a", UNDO_TO_NOTHING),
-        frozenset({("a", "r1")}),
+        TODAY + timedelta(days=1),
         None,
-        None,
-        id="undo to nothing with the undone report acknowledged",
     ),
-    pytest.param(
-        standing("a", UNDO_TO_NOTHING),
-        frozenset({("a", None)}),
-        "reviewed",
+    (
+        "done on Thursday with no turn-in answer, on Monday",
+        work("a"),
+        said("a", "r", "done", THURSDAY),
         None,
-        id="undo to nothing with never reported acknowledged",
-    ),
-    pytest.param(
-        None, frozenset({("a", None)}), "reviewed", None, id="never reported acknowledged"
-    ),
-    pytest.param(
-        standing("a", unreadable=True),
-        frozenset({("a", None)}),
+        TODAY,
         None,
-        None,
-        id="an unreadable chain is open whatever was acknowledged",
     ),
+    (
+        "undated, done today with no turn-in answer",
+        work("a", due=None),
+        said("a", "r", "done", TODAY),
+        None,
+        TODAY,
+        check_in.FINISHED,
+    ),
+    (
+        "old work done today with no turn-in answer",
+        OLD,
+        said("old", "r", "done", TODAY),
+        None,
+        TODAY,
+        check_in.FINISHED,
+    ),
+    ("done and turned in", work("a"), said("a", "r", "done", TODAY), "turned_in", TODAY, None),
+    (
+        "done with nothing to turn in",
+        work("a"),
+        said("a", "r", "done", TODAY),
+        "not_required",
+        TODAY,
+        None,
+    ),
+    ("old work with no update, outside the plan", OLD, None, None, TODAY, None),
+    ("old work, not sure and not done", OLD, None, "unknown", TODAY, None),
 ]
 
 
-@pytest.mark.parametrize(("status", "acknowledged", "settled", "standing_id"), DECISIONS)
-def test_when_an_item_is_settled(
-    status: AssignmentStatus | None,
-    acknowledged: Acknowledged,
-    settled: str | None,
-    standing_id: str | None,
+@pytest.mark.parametrize(
+    ("item", "head", "state", "day", "rule"),
+    [case[1:] for case in LIST_RULES],
+    ids=[str(case[0]) for case in LIST_RULES],
+)
+def test_which_rule_puts_work_on_the_list(
+    item: Assignment,
+    head: StudentReport | None,
+    state: HandInState | None,
+    day: date,
+    rule: str | None,
 ) -> None:
-    row = one(status, acknowledged)
-    assert (row.settled, row.standing_id) == (settled, standing_id)
+    expected = [] if rule is None else [(item.assignment_id, rule)]
+
+    assert listed(record((item, head, state)), day) == expected
 
 
-def test_a_row_carries_the_head_for_her_update_and_the_standing_report_for_her_review() -> None:
-    row = one(standing("a", UNDO_TO_NOT_YET, NOT_YET_EARLIER))
-    assert (row.head_id, row.standing_id, row.status, row.reported_on) == (
-        "r3",
-        "r1",
-        "not_yet",
-        EARLIER,
+def test_only_rules_one_and_two_can_cause_a_reminder() -> None:
+    everything = record(
+        (work("plan"), None, None),
+        (work("turn"), said("turn", "r1", "done", THURSDAY), "needs_hand_in"),
+        (work("fin"), said("fin", "r2", "done", TODAY), None),
     )
-    assert row.unreadable is False
-    never = one(None)
-    assert (never.head_id, never.standing_id, never.status, never.reported_on) == (
-        None,
-        None,
-        None,
-        None,
-    )
-    assert one(standing("a", unreadable=True)).unreadable is True
 
+    rows = check_in.todays_check_in(everything, TODAY).rows
 
-def test_the_counts_tell_updated_from_reviewed_from_open() -> None:
-    result = check_in.todays_check_in(
-        record(
-            (work("a"), standing("a", said("a", "r1", "not_yet", TODAY))),
-            (work("b"), standing("b", said("b", "r2", "done", TODAY))),
-            (work("c"), standing("c", said("c", "r3", "done", EARLIER))),
-            (work("d"), standing("d", said("d", "r4", "not_yet", EARLIER))),
-            (work("e"), None),
-            (work("f"), standing("f", unreadable=True)),
-        ),
-        TODAY,
-        frozenset({("d", "r4"), ("f", None)}),
-    )
-    assert result.school_day is True
-    assert [row.settled for row in result.rows] == [
-        "updated",
-        "done",
-        "done",
-        "reviewed",
-        None,
-        None,
+    assert [(row.assignment_id, row.reminds) for row in rows] == [
+        ("plan", True),
+        ("turn", True),
+        ("fin", False),
     ]
-    assert [row.assignment.assignment_id for row in result.open] == ["e", "f"]
-    assert (result.updated, result.reviewed) == (2, 1)
+
+
+def test_the_list_is_in_the_records_order_whatever_rule_lists_a_row() -> None:
+    everything = record(
+        (OLD, None, "needs_hand_in"),
+        (work("b"), said("b", "r", "done", TODAY), None),
+        (work("c"), None, None),
+    )
+
+    assert listed(everything) == [
+        ("old", check_in.STILL_TO_TURN_IN),
+        ("b", check_in.FINISHED),
+        ("c", check_in.IN_THE_PLAN),
+    ]
+
+
+def test_earlier_work_is_listed_by_the_plan_only_when_chosen_for_today() -> None:
+    assert listed(record((OLD, None, None))) == []
+    assert listed(record((OLD, None, None), chosen={TODAY: frozenset({"old"})})) == [
+        ("old", check_in.IN_THE_PLAN)
+    ]
 
 
 @pytest.mark.parametrize("day", [SATURDAY, SATURDAY + timedelta(days=1)])
-def test_a_weekend_has_no_check_in(day: date) -> None:
-    result = check_in.todays_check_in(record((work("a", due=day), None)), day, frozenset())
-    assert (result.school_day, result.rows, result.open) == (False, (), ())
-    assert (result.updated, result.reviewed) == (0, 0)
+def test_a_weekend_has_no_list(day: date) -> None:
+    result = check_in.todays_check_in(record((work("a", due=day), None, None)), day)
+
+    assert (result.school_day, result.rows, result.unreadable) == (False, (), ())
 
 
-def test_earlier_work_is_on_the_list_only_when_chosen_for_today() -> None:
-    overdue = TODAY - timedelta(days=3)
-    items = (
-        (work("a"), None),
-        (work("late", due=overdue), None),
-        (work("other", due=overdue), None),
-        (work("far", due=TODAY + timedelta(days=30)), None),
+@pytest.mark.parametrize(
+    ("day", "following"),
+    [
+        (TODAY, TODAY + timedelta(days=1)),
+        (THURSDAY, FRIDAY),
+        (FRIDAY, TODAY),
+        (SATURDAY, TODAY),
+        (SATURDAY + timedelta(days=1), TODAY),
+    ],
+)
+def test_the_next_school_day_skips_the_weekend(day: date, following: date) -> None:
+    assert check_in.next_school_day(day) == following
+
+
+def test_work_that_cannot_be_read_is_left_out_and_named_apart() -> None:
+    everything = record(
+        (work("a"), None, None),
+        (work("b"), None, None),
+        (work("c"), None, None),
+        work_unreadable=frozenset({"b"}),
+        hand_in_unreadable=frozenset({"c"}),
     )
 
-    def listed(chosen: dict[date, frozenset[str]]) -> list[str]:
-        result = check_in.todays_check_in(record(*items, chosen=chosen), TODAY, frozenset())
-        return [row.assignment.assignment_id for row in result.rows]
+    result = check_in.todays_check_in(everything, TODAY)
 
-    assert listed({}) == ["a"]
-    assert listed({TODAY: frozenset({"late"})}) == ["a", "late"]
-    assert listed({EARLIER: frozenset({"late"})}) == ["a"]
-    assert listed({TODAY: frozenset({"late", "gone"})}) == ["a", "late"]
+    assert [row.assignment_id for row in result.rows] == ["a"]
+    assert [item.assignment_id for item in result.unreadable] == ["b", "c"]
+    assert check_in.row_of(everything, "b", TODAY) is None
+    assert check_in.row_of(everything, "c", TODAY) is None
+    assert check_in.row_of(everything, "missing", TODAY) is None
 
 
-def test_chosen_earlier_work_made_done_today_stays_on_the_list_as_done() -> None:
-    overdue = TODAY - timedelta(days=3)
-    result = check_in.todays_check_in(
-        record(
-            (work("late", due=overdue), standing("late", said("late", "r1", "done", TODAY))),
-            (work("a"), None),
-            chosen={TODAY: frozenset({"late"})},
-        ),
-        TODAY,
-        frozenset(),
+def test_old_work_whose_turn_in_record_cannot_be_read_is_named_and_settled_work_is_not() -> None:
+    everything = record(
+        (OLD, None, None),
+        (work("gone", due=LONG_AGO), None, "turned_in"),
+        hand_in_unreadable=frozenset({"old"}),
+        work_unreadable=frozenset({"gone"}),
     )
-    assert [(row.assignment.assignment_id, row.settled) for row in result.rows] == [
-        ("a", None),
-        ("late", "done"),
-    ]
-    assert result.updated == 1
+
+    result = check_in.todays_check_in(everything, TODAY)
+
+    assert [item.assignment_id for item in result.unreadable] == ["old"]
+    assert result.rows == ()
+    assert check_in.not_possible(result)
 
 
-WORDS = [
-    pytest.param(TODAY, None, "Due today", "No update yet.", id="today, no update"),
-    pytest.param(
-        TODAY + timedelta(days=1),
-        standing("a", NOT_YET_EARLIER),
-        "Due tomorrow",
-        "Not yet, from Wednesday.",
-        id="tomorrow, not yet yesterday",
-    ),
-    pytest.param(
-        date(2026, 12, 14),
-        standing("a", said("a", "r1", "not_yet", TODAY - timedelta(days=6))),
-        "Due Monday, December 14",
-        "Not yet, from Friday.",
-        id="a later day, six days back",
-    ),
-    pytest.param(
-        date(2026, 12, 9),
-        standing("a", said("a", "r1", "not_yet", date(2026, 12, 3))),
-        "Was due Wednesday, December 9",
-        "Not yet, from December 3.",
-        id="an earlier day, a week back",
-    ),
-    pytest.param(
+def test_a_row_carries_both_heads_the_note_and_the_next_step() -> None:
+    head = said("a", "r9", "done", THURSDAY, note="pages 3 to 5")
+    everything = record((work("a"), head, None))
+    everything.hand_ins["a"] = turn_in("a", "needs_hand_in", action="Put it in the tray")
+
+    row = check_in.row_of(everything, "a", TODAY)
+
+    assert row is not None
+    assert (row.work, row.work_head, row.note) == ("done", "r9", "pages 3 to 5")
+    assert (row.hand_in, row.hand_in_head, row.next_step) == (
+        "needs_hand_in",
+        "h-a",
+        "Put it in the tray",
+    )
+    blank = check_in.row_of(record((work("b"), None, None)), "b", TODAY)
+    assert blank is not None
+    assert (blank.work, blank.work_head, blank.hand_in, blank.hand_in_head) == (
         None,
-        standing("a", said("a", "r1", "not_yet", TODAY)),
-        "No due date",
-        "Not yet, from today.",
-        id="undated, today",
-    ),
-    pytest.param(
         None,
-        standing("a", DONE_TODAY),
-        "No due date",
-        "Done, from today.",
-        id="undated, done",
-    ),
-    pytest.param(
         None,
-        standing("a", unreadable=True),
-        "No due date",
-        "Your updates on this can't be read right now.",
-        id="unreadable",
+        None,
+    )
+
+
+def test_a_row_off_the_list_is_read_with_no_rule() -> None:
+    everything = record((OLD, said("old", "r", "done", LONG_AGO), "turned_in"))
+
+    row = check_in.row_of(everything, "old", TODAY)
+
+    assert row is not None
+    assert (row.rule, row.reminds, row.work, row.hand_in) == (None, False, "done", "turned_in")
+
+
+def test_what_a_row_shows() -> None:
+    everything = record(
+        (work("a", due=TODAY, course="Science"), said("a", "r", "done", FRIDAY), "needs_hand_in"),
+        (work("b", due=None), None, None),
+        (work("c", due=TODAY + timedelta(days=2)), said("c", "r2", "not_yet", FRIDAY), "unknown"),
+    )
+    rows = {row.assignment_id: row for row in check_in.todays_check_in(everything, TODAY).rows}
+
+    first = check_in.row_words(rows["a"], TODAY)
+    second = check_in.row_words(rows["b"], TODAY)
+    third = check_in.row_words(rows["c"], TODAY)
+
+    assert (first.title, first.course, first.due, first.work, first.hand_in) == (
+        "Sheet a",
+        "Science",
+        "Due today",
+        "Done",
+        "Still to turn in",
+    )
+    assert (second.due, second.work, second.hand_in) == ("No due date", "No update yet", None)
+    assert (third.due, third.work, third.hand_in) == (
+        "Due Wednesday, December 16",
+        "Not yet",
+        "Not sure",
+    )
+    assert check_in.HAND_IN_WORDS == {
+        "turned_in": "Turned in",
+        "needs_hand_in": "Still to turn in",
+        "not_required": "Nothing to turn in",
+        "unknown": "Not sure",
+    }
+
+
+def test_the_digest_changes_with_each_of_the_five_things_a_row_shows() -> None:
+    def seen(item: Assignment, head: StudentReport | None, state: HandInState | None) -> str:
+        row = check_in.row_of(record((item, head, state)), "a", TODAY)
+        assert row is not None
+        return check_in.row_words(row, TODAY).seen
+
+    plain = work("a")
+    base = seen(plain, None, None)
+    retitled = plain.model_copy(update={"title": "Sheet a, part two"})
+
+    different = {
+        base,
+        seen(retitled, None, None),
+        seen(work("a", course="Art"), None, None),
+        seen(work("a", due=TODAY), None, None),
+        seen(plain, said("a", "r", "not_yet", FRIDAY), None),
+        seen(plain, None, "unknown"),
+    }
+
+    assert len(different) == 6
+    assert seen(plain, None, None) == base
+    assert seen(plain, said("a", "r", "not_yet", THURSDAY), None) == seen(
+        plain, said("a", "other", "not_yet", FRIDAY), None
+    )
+    swapped = work("a", course="Sheet a").model_copy(update={"title": "Math"})
+    assert seen(swapped, None, None) != base
+
+
+# ------------------------------------------------------------------- what a card says
+
+
+def card(
+    *,
+    drawn: bool = True,
+    finished: bool = False,
+    not_finished: bool = False,
+    quick: str | None = None,
+    more: str | None = None,
+    next_step: str | None = None,
+) -> CardInputs:
+    """What one card of a form carried."""
+    return CardInputs(
+        drawn=drawn,
+        finished=finished,
+        not_finished=not_finished,
+        quick=quick,
+        more=more,
+        next_step=next_step,
+    )
+
+
+def one_rule_at_a_time(
+    saved_work: str | None, saved_hand_in: str | None, inputs: CardInputs
+) -> Untouched | Intent | Refused:
+    """What a card says, worked out one rule at a time, as a table would read it."""
+    tick_answers = inputs.finished and saved_work != "done"
+    not_finished_answers = inputs.not_finished and saved_work != "not_yet"
+    if tick_answers and not_finished_answers:
+        return Refused(check_in.TWO_FINISHED)
+    said_work: str | None = None
+    if tick_answers:
+        said_work = "done"
+    elif not_finished_answers or (saved_work == "done" and not inputs.finished):
+        said_work = "not_yet"
+    quick = inputs.quick if inputs.quick != saved_hand_in else None
+    if not (said_work == "done" or saved_work == "done"):
+        quick = None
+    more = inputs.more if inputs.more != saved_hand_in else None
+    if quick is not None and more is not None and quick != more:
+        return Refused(check_in.TWO_TURN_INS)
+    said_hand_in = quick if quick is not None else more
+    if said_work is None and said_hand_in is None:
+        return Untouched()
+    return Intent(work=said_work, hand_in=said_hand_in, next_step=None)
+
+
+EVERY_CARD = list(
+    itertools.product(
+        (None, "not_yet", "done"),
+        (None, *STATES),
+        (False, True),
+        (False, True),
+        (None, *STATES),
+        (None, *STATES),
+    )
+)
+
+
+def test_what_a_card_says_for_every_saved_state_and_every_input_the_rules_tell_apart() -> None:
+    assert len(EVERY_CARD) == 3 * 5 * 2 * 2 * 5 * 5
+    for saved_work, saved_hand_in, finished, not_finished, quick, more in EVERY_CARD:
+        inputs = card(finished=finished, not_finished=not_finished, quick=quick, more=more)
+
+        answer = check_in.card_says(saved_work, saved_hand_in, inputs)
+
+        assert answer == one_rule_at_a_time(saved_work, saved_hand_in, inputs), (
+            saved_work,
+            saved_hand_in,
+            inputs,
+        )
+
+
+NAMED_CARDS: list[tuple[str, str | None, str | None, CardInputs, Untouched | Intent | Refused]] = [
+    ("nothing touched", None, None, card(), Untouched()),
+    ("a tick on work not done", None, None, card(finished=True), Intent("done", None, None)),
+    (
+        "a tick on work saved not yet",
+        "not_yet",
+        None,
+        card(finished=True),
+        Intent("done", None, None),
+    ),
+    ("tick, Yes, untick", None, None, card(quick="turned_in"), Untouched()),
+    (
+        "a tick and Yes",
+        None,
+        None,
+        card(finished=True, quick="turned_in"),
+        Intent("done", "turned_in", None),
+    ),
+    ("a saved Done left ticked", "done", None, card(finished=True), Untouched()),
+    ("a saved Done unticked", "done", "needs_hand_in", card(), Intent("not_yet", None, None)),
+    (
+        "a saved Done unticked with a quick answer",
+        "done",
+        None,
+        card(quick="not_required"),
+        Intent("not_yet", "not_required", None),
+    ),
+    (
+        "a quick answer on a saved Done",
+        "done",
+        None,
+        card(finished=True, quick="needs_hand_in"),
+        Intent(None, "needs_hand_in", None),
+    ),
+    (
+        "the saved turn-in answer again",
+        "done",
+        "unknown",
+        card(finished=True, quick="unknown", more="unknown"),
+        Untouched(),
+    ),
+    (
+        "a deliberate Yes on unfinished work",
+        None,
+        None,
+        card(more="turned_in"),
+        Intent(None, "turned_in", None),
+    ),
+    (
+        "not finished yet on no update",
+        None,
+        None,
+        card(not_finished=True),
+        Intent("not_yet", None, None),
+    ),
+    ("not finished yet on a saved Not yet", "not_yet", None, card(not_finished=True), Untouched()),
+    (
+        "not finished yet on a saved Done",
+        "done",
+        None,
+        card(finished=True, not_finished=True),
+        Intent("not_yet", None, None),
+    ),
+    (
+        "finished and not finished",
+        None,
+        None,
+        card(finished=True, not_finished=True, more="turned_in"),
+        Refused(check_in.TWO_FINISHED),
+    ),
+    (
+        "two turn-in answers",
+        "done",
+        None,
+        card(finished=True, quick="turned_in", more="unknown"),
+        Refused(check_in.TWO_TURN_INS),
+    ),
+    (
+        "the same turn-in answer twice",
+        "done",
+        None,
+        card(finished=True, quick="turned_in", more="turned_in"),
+        Intent(None, "turned_in", None),
+    ),
+    (
+        "a dropped quick answer beside a deliberate one",
+        None,
+        None,
+        card(quick="turned_in", more="unknown"),
+        Intent(None, "unknown", None),
+    ),
+    (
+        "from still to turn in to not sure",
+        "done",
+        "needs_hand_in",
+        card(finished=True, more="unknown"),
+        Intent(None, "unknown", None),
     ),
 ]
 
 
-@pytest.mark.parametrize(("due", "status", "due_line", "update_line"), WORDS)
-def test_the_three_lines_a_row_shows(
-    due: date | None, status: AssignmentStatus | None, due_line: str, update_line: str
+@pytest.mark.parametrize(
+    ("saved_work", "saved_hand_in", "inputs", "expected"),
+    [case[1:] for case in NAMED_CARDS],
+    ids=[case[0] for case in NAMED_CARDS],
+)
+def test_what_each_named_card_says(
+    saved_work: str | None,
+    saved_hand_in: str | None,
+    inputs: CardInputs,
+    expected: Untouched | Intent | Refused,
 ) -> None:
-    result = check_in.todays_check_in(
-        record((work("a", due=due, course="Science"), status), chosen={TODAY: frozenset({"a"})}),
-        TODAY,
-        frozenset(),
+    assert check_in.card_says(saved_work, saved_hand_in, inputs) == expected
+
+
+def test_a_square_that_was_not_drawn_is_never_read_as_unticked() -> None:
+    assert check_in.card_says("done", None, card(drawn=False)) == Untouched()
+    assert check_in.card_says("done", None, card(drawn=False, more="turned_in")) == Intent(
+        None, "turned_in", None
     )
-    words = check_in.row_words(result.rows[0], TODAY)
-    assert (words.title, words.due, words.update) == ("Science: Sheet a", due_line, update_line)
-    assert len(words.seen) == 16
-    assert set(words.seen) <= set("0123456789abcdef")
 
 
-def test_what_a_row_showed_changes_with_any_of_its_lines() -> None:
-    def seen(item: Assignment, status: AssignmentStatus | None = None) -> str:
-        result = check_in.todays_check_in(record((item, status)), TODAY, frozenset())
-        return check_in.row_words(result.rows[0], TODAY).seen
+def test_a_next_step_goes_only_with_a_still_to_turn_in_answer() -> None:
+    step = "Put it in the tray"
 
-    base = seen(work("a"))
-    assert seen(work("a")) == base
-    assert seen(work("a", course="Art")) != base
-    assert seen(work("a", due=TODAY)) != base
-    assert seen(work("a").model_copy(update={"title": "Sheet a, both sides"})) != base
-    assert seen(work("a"), standing("a", NOT_YET_EARLIER)) != base
-
-
-def shown_of(result: check_in.CheckIn, *names: str) -> list[tuple[str, str | None, str]]:
-    """What a form carries for the named rows of ``result``."""
-    return [
-        (row.assignment.assignment_id, row.standing_id, check_in.row_words(row, TODAY).seen)
-        for row in result.rows
-        if row.assignment.assignment_id in names
-    ]
-
-
-def test_a_review_acknowledges_the_open_rows_it_showed_unchanged() -> None:
-    result = check_in.todays_check_in(
-        record(
-            (work("a"), standing("a", NOT_YET_EARLIER)),
-            (work("b"), None),
-            (work("c"), standing("c", said("c", "r9", "done", TODAY))),
-        ),
-        TODAY,
-        frozenset(),
+    assert check_in.card_says(
+        "done", None, card(finished=True, quick="needs_hand_in", next_step=step)
+    ) == Intent(None, "needs_hand_in", step)
+    assert check_in.card_says(
+        "done", None, card(finished=True, quick="turned_in", next_step=step)
+    ) == Intent(None, "turned_in", None)
+    assert check_in.card_says("done", None, card(finished=True, next_step=step)) == Untouched()
+    assert (
+        check_in.card_says(
+            "done", "needs_hand_in", card(finished=True, more="needs_hand_in", next_step=step)
+        )
+        == Untouched()
     )
-    reviewed = check_in.reviewed_rows(
-        result, form_day=TODAY, today=TODAY, shown=shown_of(result, "a", "b", "c")
-    )
-    assert reviewed.stale is None
-    assert reviewed.acknowledge == (("a", "r1"), ("b", None))
-    assert (reviewed.changed, reviewed.added) == ((), ())
 
 
-def test_an_old_page_cannot_acknowledge_a_changed_or_an_added_item() -> None:
-    before = check_in.todays_check_in(
-        record(
-            (work("a"), standing("a", NOT_YET_EARLIER)),
-            (work("b"), None),
-            (work("c"), None),
-            (work("d"), None),
-            (work("gone"), None),
-            (work("settled"), None),
-        ),
-        TODAY,
-        frozenset(),
+def test_an_answer_that_is_no_state_is_refused_as_no_form_of_this_page() -> None:
+    with pytest.raises(ValueError, match="turn-in answer"):
+        check_in.card_says(None, None, card(more="maybe"))
+
+
+# ------------------------------------------------------------- a page against the record
+
+
+def page_of(everything: Everything, version: int = 0, *off: str) -> check_in.Page:
+    """The page a reading of the record draws, with these rows picked off the list."""
+    result = check_in.todays_check_in(everything, TODAY)
+    off_list = []
+    for name in off:
+        row = check_in.row_of(everything, name, TODAY)
+        assert row is not None
+        off_list.append(check_in.shown_row(row, TODAY))
+    return check_in.Page(
+        day=TODAY,
+        version=version,
+        rows=tuple(check_in.shown_row(row, TODAY) for row in result.rows),
+        picked=tuple(off),
+        off_list=tuple(off_list),
     )
-    shown = shown_of(before, "a", "b", "c", "d", "gone", "settled")
-    now = check_in.todays_check_in(
-        record(
-            (work("a"), standing("a", said("a", "r2", "not_yet", EARLIER))),
-            (work("b").model_copy(update={"title": "Sheet b, both sides"}), None),
-            (work("c", due=TODAY), None),
-            (work("d"), None),
-            (work("settled"), standing("settled", said("settled", "r7", "done", TODAY))),
-            (work("new"), None),
-        ),
-        TODAY,
-        frozenset(),
+
+
+def difference(
+    page: check_in.Page, everything: Everything, version: int = 0
+) -> check_in.Difference:
+    """What differs between a page and a reading of the record."""
+    return check_in.compare(
+        page, check_in.todays_check_in(everything, TODAY), everything, version=version
     )
-    reviewed = check_in.reviewed_rows(now, form_day=TODAY, today=TODAY, shown=[*shown, *shown])
-    assert reviewed.stale is None
-    assert reviewed.acknowledge == (("d", None),)
-    assert reviewed.changed == ("a", "b", "c")
-    assert reviewed.added == ("new",)
+
+
+def test_a_page_of_the_record_as_it_is_differs_in_nothing() -> None:
+    everything = record((work("a"), None, None), (work("b"), None, None), (OLD, None, "turned_in"))
+
+    result = difference(page_of(everything, 3, "old"), everything, 3)
+
+    assert result == check_in.Difference()
+    assert result.same
+
+
+def test_a_page_differs_by_row_changed_new_and_gone() -> None:
+    before = record(
+        (work("a"), None, None),
+        (work("b"), None, None),
+        (work("c"), None, None),
+        (work("d"), None, None),
+        (OLD, None, "turned_in"),
+        (work("off", due=LONG_AGO), None, "turned_in"),
+    )
+    after = record(
+        (work("a"), None, None),
+        (work("b"), said("b", "r", "not_yet", TODAY), None),
+        (work("c", due=TODAY + timedelta(days=3)), None, None),
+        (work("d"), said("d", "r2", "done", TODAY), "turned_in"),
+        (work("e"), None, None),
+        (OLD, None, "not_required"),
+    )
+
+    result = difference(page_of(before, 0, "old", "off"), after)
+
+    assert (result.day, result.version) == (False, False)
+    assert result.changed == ("b", "c", "old")
+    assert result.new == ("e",)
+    assert result.gone == ("d", "off")
+    assert not result.same
+
+
+def test_a_head_that_moved_under_the_same_words_is_a_changed_row() -> None:
+    before = record((work("a"), said("a", "r1", "not_yet", FRIDAY), "unknown"))
+    reworded = record((work("a"), said("a", "r3", "not_yet", FRIDAY), "unknown"))
+    turned = record((work("a"), said("a", "r1", "not_yet", FRIDAY), "unknown"))
+    turned.hand_ins["a"] = turn_in("a", "unknown", event_id="h-later")
+
+    assert difference(page_of(before), before).same
+    assert difference(page_of(before), reworded).changed == ("a",)
+    assert difference(page_of(before), turned).changed == ("a",)
+
+
+def test_a_picked_row_that_came_onto_the_list_is_new() -> None:
+    before = record((work("a"), None, None), (OLD, None, None))
+    after = record((work("a"), None, None), (OLD, None, "needs_hand_in"))
+
+    assert difference(page_of(before, 0, "old"), after).new == ("old",)
+
+
+def test_a_page_of_another_day_or_version_differs_whatever_its_rows() -> None:
+    everything = record((work("a"), None, None))
+    page = page_of(everything, 2)
+    tomorrow = TODAY + timedelta(days=1)
+
+    later = check_in.compare(
+        page, check_in.todays_check_in(everything, tomorrow), everything, version=2
+    )
+
+    assert (later.day, later.same) == (True, False)
+    assert difference(page, everything, 3) == check_in.Difference(version=True)
+    assert not difference(page, everything, 3).same
+
+
+# ------------------------------------------------------ pending, the reminder and the badge
+
+
+def day_of(*rules: str, unreadable: int = 0, day: date = TODAY) -> check_in.CheckIn:
+    """A day whose list has one row for each rule named, and so many unreadable ones."""
+    items: list[Item] = []
+    for index, rule in enumerate(rules):
+        name = f"w{index}"
+        if rule == check_in.IN_THE_PLAN:
+            items.append((work(name, due=day + timedelta(days=1)), None, None))
+        elif rule == check_in.STILL_TO_TURN_IN:
+            items.append((work(name, due=LONG_AGO), None, "needs_hand_in"))
+        else:
+            items.append((work(name), said(name, f"r-{name}", "done", day), None))
+    broken = [f"u{index}" for index in range(unreadable)]
+    items.extend((work(name, due=day + timedelta(days=1)), None, None) for name in broken)
+    return check_in.todays_check_in(record(*items, work_unreadable=frozenset(broken)), day)
+
+
+def test_when_a_check_in_is_pending_and_when_it_is_not_possible() -> None:
+    plan = day_of(check_in.IN_THE_PLAN)
+    finished = day_of(check_in.FINISHED)
+    unreadable = day_of(unreadable=2)
+    empty = day_of()
+    weekend = day_of(check_in.IN_THE_PLAN, day=SATURDAY)
+
+    assert check_in.pending(plan, checked_in=False)
+    assert check_in.pending(finished, checked_in=False)
+    assert check_in.pending(day_of(check_in.IN_THE_PLAN, unreadable=1), checked_in=False)
+    assert not check_in.pending(plan, checked_in=True)
+    assert not check_in.pending(unreadable, checked_in=False)
+    assert not check_in.pending(empty, checked_in=False)
+    assert not check_in.pending(weekend, checked_in=False)
+    assert check_in.not_possible(unreadable)
+    assert not check_in.not_possible(plan)
+    assert not check_in.not_possible(empty)
+    assert not check_in.not_possible(weekend)
+
+
+PLAN = (check_in.IN_THE_PLAN,)
+DECISIONS: list[tuple[str, tuple[str, ...], bool, bool, bool, str, int]] = [
+    ("no device", PLAN, False, False, False, check_in.NO_DEVICE, 0),
+    ("a plan row", PLAN, True, False, False, check_in.SEND, 0),
+    ("a turn-in row", (check_in.STILL_TO_TURN_IN,), True, False, False, check_in.SEND, 0),
+    ("only a finished row", (check_in.FINISHED,), True, False, False, check_in.UP_TO_DATE, 0),
+    ("nothing listed", (), True, False, False, check_in.UP_TO_DATE, 0),
+    ("checked in", PLAN, True, False, True, check_in.CHECKED_IN, 0),
+    ("reminded", PLAN, True, True, False, check_in.ALREADY_REMINDED, 1),
+    ("reminded, then checked in", PLAN, True, True, True, check_in.CHECKED_IN, 0),
+    ("reminded, no device", PLAN, False, True, False, check_in.NO_DEVICE, 0),
+]
 
 
 @pytest.mark.parametrize(
-    ("form_day", "stale"),
-    [
-        (EARLIER, "yesterday"),
-        (TODAY - timedelta(days=2), "earlier"),
-        (TODAY - timedelta(days=30), "earlier"),
-        (TODAY + timedelta(days=1), "earlier"),
-    ],
+    ("rules", "enrolled", "reminded", "checked_in", "decision", "badge"),
+    [case[1:] for case in DECISIONS],
+    ids=[case[0] for case in DECISIONS],
 )
-def test_a_page_from_another_day_acknowledges_nothing(form_day: date, stale: str) -> None:
-    result = check_in.todays_check_in(record((work("a"), None)), TODAY, frozenset())
-    reviewed = check_in.reviewed_rows(
-        result, form_day=form_day, today=TODAY, shown=shown_of(result, "a")
-    )
-    assert reviewed.stale == stale
-    assert (reviewed.acknowledge, reviewed.changed, reviewed.added) == ((), (), ())
-
-
-def test_a_row_shown_twice_counts_once_and_an_unreadable_row_is_never_acknowledged() -> None:
-    result = check_in.todays_check_in(
-        record((work("a"), None), (work("b"), standing("b", unreadable=True))),
-        TODAY,
-        frozenset(),
-    )
-    shown = shown_of(result, "a", "b")
-    reviewed = check_in.reviewed_rows(
-        result, form_day=TODAY, today=TODAY, shown=[*shown, ("a", "r-other", "0" * 16), *shown]
-    )
-    assert reviewed.acknowledge == (("a", None),)
-    assert (reviewed.changed, reviewed.added) == ((), ())
-
-
-def day_of(*settled: str | None, day: date = TODAY) -> check_in.CheckIn:
-    """A check-in whose rows are settled as named: ``None`` is an open row."""
-    items = []
-    acknowledged: set[tuple[str, str | None]] = set()
-    for count, how in enumerate(settled):
-        name = f"w{count}"
-        status = None
-        if how == "updated":
-            status = standing(name, said(name, f"r{count}", "not_yet", day))
-        elif how == "done":
-            status = standing(name, said(name, f"r{count}", "done", day - timedelta(days=1)))
-        elif how == "reviewed":
-            acknowledged.add((name, None))
-        items.append((work(name, due=day + timedelta(days=1)), status))
-    result = check_in.todays_check_in(record(*items), day, frozenset(acknowledged))
-    assert [row.settled for row in result.rows] == (list(settled) if result.school_day else [])
-    return result
-
-
-@pytest.mark.parametrize(
-    ("result", "enrolled", "already", "expected"),
-    [
-        (day_of("updated", "reviewed"), True, False, True),
-        (day_of("reviewed"), True, False, True),
-        (day_of("updated"), True, False, True),
-        (day_of("updated", "reviewed"), False, False, False),
-        (day_of("updated", "reviewed"), True, True, False),
-        (day_of("updated", None), True, False, False),
-        (day_of("done"), True, False, False),
-        (day_of(), True, False, False),
-        (day_of("updated", day=SATURDAY), True, False, False),
-    ],
-)
-def test_when_a_day_completes(
-    result: check_in.CheckIn, enrolled: bool, already: bool, expected: bool
-) -> None:
-    assert check_in.completes(result, enrolled=enrolled, already_completed=already) is expected
-
-
-def test_what_came_onto_the_list_after_completion_is_told_from_what_changed() -> None:
-    result = day_of("updated", None, None, "reviewed")
-    assert check_in.since_completion(result, frozenset({"w0", "w1", "w3"})) == (1, 1)
-    assert check_in.since_completion(result, frozenset({"w0", "w3"})) == (2, 0)
-    assert check_in.since_completion(result, frozenset({"w0", "w1", "w2", "w3"})) == (0, 2)
-    assert check_in.since_completion(result, None) == (0, 0)
-    assert check_in.since_completion(day_of("updated"), frozenset()) == (0, 0)
-
-
-@pytest.mark.parametrize(
-    ("result", "enrolled", "reminded", "completed", "badge", "decision"),
-    [
-        (day_of(None), True, False, False, 0, check_in.SEND),
-        (day_of(None), True, True, False, 1, check_in.ALREADY_REMINDED),
-        (day_of(None), False, True, False, 0, check_in.NO_DEVICE),
-        (day_of(None, day=SATURDAY), False, False, False, 0, check_in.NO_DEVICE),
-        (day_of(None, day=SATURDAY), True, True, False, 0, check_in.WEEKEND),
-        (day_of("updated", None), True, True, True, 0, check_in.COMPLETED),
-        (day_of("updated", None), True, False, True, 0, check_in.COMPLETED),
-        (day_of("updated"), True, True, False, 0, check_in.ALREADY_REMINDED),
-        (day_of("updated"), True, False, False, 0, check_in.UP_TO_DATE),
-        (day_of(), True, False, False, 0, check_in.UP_TO_DATE),
-        (day_of("done"), True, False, False, 0, check_in.UP_TO_DATE),
-    ],
-)
-def test_the_badge_and_the_reminder_decision(
-    result: check_in.CheckIn,
+def test_the_reminder_decision_and_the_badge(
+    rules: tuple[str, ...],
     enrolled: bool,
     reminded: bool,
-    completed: bool,
-    badge: int,
+    checked_in: bool,
     decision: str,
+    badge: int,
 ) -> None:
+    day = day_of(*rules)
+
     assert (
-        check_in.badge(result, enrolled=enrolled, reminded=reminded, completed=completed) == badge
+        check_in.reminder_decision(day, enrolled=enrolled, reminded=reminded, checked_in=checked_in)
+        == decision
+    )
+    assert check_in.badge(day, enrolled=enrolled, reminded=reminded, checked_in=checked_in) == badge
+
+
+def test_a_weekend_and_a_day_of_only_unreadable_rows_send_nothing() -> None:
+    weekend = day_of(check_in.IN_THE_PLAN, day=SATURDAY)
+    unreadable = day_of(unreadable=1)
+
+    assert (
+        check_in.reminder_decision(weekend, enrolled=True, reminded=False, checked_in=False)
+        == check_in.WEEKEND
     )
     assert (
-        check_in.reminder_decision(
-            result, enrolled=enrolled, reminded=reminded, completed=completed
-        )
-        == decision
+        check_in.reminder_decision(unreadable, enrolled=True, reminded=False, checked_in=False)
+        == check_in.UP_TO_DATE
     )
 
 
 def test_the_decisions_are_six_plain_words() -> None:
-    assert (
+    assert {
         check_in.SEND,
         check_in.NO_DEVICE,
         check_in.WEEKEND,
         check_in.UP_TO_DATE,
-        check_in.COMPLETED,
+        check_in.CHECKED_IN,
         check_in.ALREADY_REMINDED,
-    ) == ("send", "no_device", "weekend", "up_to_date", "completed", "already_reminded")
+    } == {"send", "no_device", "weekend", "up_to_date", "checked_in", "already_reminded"}
 
 
-def test_the_folded_line() -> None:
-    def line(result: check_in.CheckIn, listed: frozenset[str] | None = None) -> str:
-        return check_in.folded_line(
-            result, completed=listed is not None, listed_at_completion=listed
-        )
-
-    assert line(day_of(None, None, None, None, None, None)) == "Today's check-in: 6 to look at."
-    assert line(day_of("updated", None)) == "Today's check-in: 1 to look at."
-    assert line(day_of()) == "Today's check-in: nothing to look at."
-    assert line(day_of("done")) == "Today's check-in: nothing to look at."
-    assert line(day_of("updated", "reviewed")) == "Today's check-in: done."
-    assert line(day_of("updated"), frozenset({"w0"})) == "Today's check-in: done."
-    after = day_of("updated", None, None, None)
-    assert line(after, frozenset({"w0"})) == "Today's check-in: done. 3 added since your check-in."
-    assert (
-        line(after, frozenset({"w0", "w1"}))
-        == "Today's check-in: done. 2 added since your check-in. 1 changed since your check-in."
-    )
-    assert (
-        line(after, frozenset({"w0", "w1", "w2", "w3"}))
-        == "Today's check-in: done. 3 changed since your check-in."
-    )
-
-
-def test_the_sentences_of_a_finished_and_an_answered_check_in() -> None:
-    assert check_in.done_line(1, 5) == "Check-in done for today. You updated 1 and reviewed 5."
-    assert check_in.stale_line("yesterday") == (
-        "That page was from yesterday. Here is today's check-in."
-    )
-    assert check_in.stale_line("earlier") == (
-        "That page was from an earlier day. Here is today's check-in."
-    )
-    assert check_in.changed_line(1) == "1 changed while you were looking."
-    assert check_in.added_line(1) == "1 was added while you were looking."
-    assert check_in.added_line(2) == "2 were added while you were looking."
-    assert check_in.STILL_OPEN == "Your check-in is still open."
-    assert check_in.NO_UPDATE == "No update yet."
-    assert check_in.UNREADABLE == "Your updates on this can't be read right now."
+def test_counts_are_words_from_zero_to_twelve_and_digits_after() -> None:
+    assert [check_in.count_words(count) for count in (0, 1, 2, 3, 11, 12, 13, 40)] == [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "eleven",
+        "twelve",
+        "13",
+        "40",
+    ]

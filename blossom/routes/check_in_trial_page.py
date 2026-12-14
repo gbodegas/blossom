@@ -8,8 +8,9 @@ These routes are mounted only on a check-in trial copy, a sample week started wi
 the family's tree, so the gate keeps them to a parent and refuses a press from another
 origin.
 
-The page is one reading, under the application's decision lock: the record once, one
-evaluation by the rules her week uses, and what the check-in store keeps. It names the
+The page is read under the application's decision lock: one evaluation by the rules her
+pages use, the day's check-in and saved homework as her pages record them, and what the
+check-in store keeps. It names the
 enrolled device by its push service's host, the first characters of its id and when it was
 enrolled; the address, the key and the secret of a device are never handed to the template.
 Titles of assignments are shown, as any family page shows them, and nothing here logs.
@@ -30,15 +31,7 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from blossom.agent.runs import worker_to_the_end
-from blossom.check_in import (
-    SEND,
-    SETTLED_DONE,
-    SETTLED_REVIEWED,
-    SETTLED_UPDATED,
-    Row,
-    badge,
-    row_words,
-)
+from blossom.check_in import SEND, Row, badge, row_words
 from blossom.clock import spoken_day, spoken_time
 from blossom.dependencies import ApplicationState, get_application_state
 from blossom.routes.check_in import (
@@ -51,10 +44,12 @@ from blossom.routes.check_in import (
     kept,
     read_record,
     said_of,
+    saves_of,
     send_reminder,
 )
 from blossom.routes.navigation import address
-from blossom.stores.check_in import UNKNOWN, Device, Send
+from blossom.stores.check_in import ALL_GOOD, SAVE, UNKNOWN, Device, Send
+from blossom.stores.check_in_saves import SavedRow
 from blossom.stores.project_state import Assignment
 from blossom.templating import page_templates
 from blossom.web_push import APPLE
@@ -81,15 +76,20 @@ ADDED_TITLE: Final = "Added assignment {count}"
 
 NO_DEVICE: Final = "No device is enrolled."
 NO_HOST: Final = "The kept address has no host that can be shown."
-ROW_OPEN: Final = "open: no update today and not reviewed"
-ROW_UNREADABLE: Final = "open: her updates can't be read"
-ROW_SETTLED: Final = {
-    SETTLED_DONE: "settled: done",
-    SETTLED_UPDATED: "settled: updated today",
-    SETTLED_REVIEWED: "settled: reviewed today",
-}
-"""How a settled row is said, by the way the rule settled it."""
-NEVER_REPORTED: Final = "never reported"
+ROW_SAYS: Final = "Work: {work}. Turn-in: {hand_in}."
+"""Both statuses of a row of today's list, in the words her pages show them with."""
+NO_ANSWER: Final = "no answer"
+"""The turn-in status of work she has given no turn-in answer about."""
+ROW_UNREADABLE: Final = "Blossom can't read this one, so it is not part of the check-in."
+"""What the page says of work left out of today's list because it cannot be read."""
+HOW_SAID: Final = {ALL_GOOD: "All good!", SAVE: "Save."}
+"""How she checked in, by the word the record keeps, as the page ends its sentence."""
+SAVED_SAYS: Final = "saved {when}: {parts}."
+"""One assignment saved in today's check-in and not taken back: when, and which reports."""
+WORK_PART: Final = "work"
+TURN_IN_PART: Final = "turn-in"
+BOTH_PARTS: Final = "work and turn-in"
+"""The reports one save wrote about an assignment."""
 NO_SUBSCRIPTION: Final = "no subscription"
 """A status refresh from a device that named no subscription."""
 ACCEPTED: Final = "accepted"
@@ -111,8 +111,8 @@ DROP_SET: Final = "drop-set"
 ADDED: Final = "added"
 TESTER_SAID: Final = {
     ENDED: "Every student sign-in made before this press has ended.",
-    CLEARED: "Today's acknowledgments, completion and reminder mark are cleared.",
-    DROP_SET: "Her next review press will be saved and answered with an error on purpose.",
+    CLEARED: "Today's check-in, its saves and its reminder mark are cleared.",
+    DROP_SET: "Her next Save or All good! will be saved and answered with an error on purpose.",
     ADDED: "One made-up assignment was added, due today.",
 }
 """What the page says a tester's press did, by the word its redirect carried."""
@@ -153,13 +153,27 @@ def device_shown(device: Device | None, zone: ZoneInfo, today: date) -> dict[str
     }
 
 
-def row_state(row: Row) -> str:
-    """Whether a row of today's list is open or settled, and why."""
-    if row.unreadable:
-        return ROW_UNREADABLE
-    if row.settled is None:
-        return ROW_OPEN
-    return ROW_SETTLED[row.settled]
+def named(assignment: Assignment) -> str:
+    """An assignment as the page names it: its class, then its title."""
+    return f"{assignment.course}: {assignment.title}"
+
+
+def row_says(row: Row, today: date) -> str:
+    """Both statuses of a row of today's list, in the words her pages show."""
+    shown = row_words(row, today)
+    return ROW_SAYS.format(work=shown.work, hand_in=shown.hand_in or NO_ANSWER)
+
+
+def saved_says(saved: SavedRow, zone: ZoneInfo, today: date) -> str:
+    """One saved assignment of today's check-in: when it was saved, and whether the save
+    wrote a work report, a turn-in report or both."""
+    if saved.work_report_id is None:
+        parts = TURN_IN_PART
+    elif saved.hand_in_event_id is None:
+        parts = WORK_PART
+    else:
+        parts = BOTH_PARTS
+    return SAVED_SAYS.format(when=when(saved.saved_at, zone, today), parts=parts)
 
 
 def answer_words(send: Send) -> str:
@@ -199,12 +213,15 @@ def send_said(word: str | None, sends: list[Send]) -> str | None:
 
 
 def page_now(state: ApplicationState, did: str | None, sent: str | None) -> dict[str, object]:
-    """Everything the page shows, at one reading under the decision lock: the record once,
-    one evaluation that writes nothing, and what the check-in store keeps."""
+    """Everything the page shows, read under the decision lock and writing nothing: one
+    evaluation, the homework saved in today's check-in with the titles the record has for
+    it, and what the check-in store keeps."""
     store = kept(state)
     today = state.clock.today()
     zone = state.clock.zone
-    found = evaluate(state, today, record=False)
+    found = evaluate(state, today)
+    saved = saves_of(state).saved_on(today)
+    titles = {item.assignment_id: named(item) for item in read_record(state).assignments}
     transport = state.push_transport
     sends = store.sends()
     said = [
@@ -212,7 +229,8 @@ def page_now(state: ApplicationState, did: str | None, sent: str | None) -> dict
         for line in (TESTER_SAID.get(did) if did is not None else None, send_said(sent, sends))
         if line is not None
     ]
-    completed, reminded = found.day.completed_at, found.day.reminded_at
+    record = found.record
+    reminded = found.day.reminded_at
     return {
         "said": said,
         "device": device_shown(found.device, zone, today),
@@ -221,23 +239,32 @@ def page_now(state: ApplicationState, did: str | None, sent: str | None) -> dict
         "today": spoken_day(today, today),
         "school_day": found.check_in.school_day,
         "rows": [
-            {"title": row_words(row, today).title, "state": row_state(row)}
-            for row in found.check_in.rows
+            *(
+                {"title": named(row.assignment), "state": row_says(row, today)}
+                for row in found.check_in.rows
+            ),
+            *(
+                {"title": named(item), "state": ROW_UNREADABLE}
+                for item in found.check_in.unreadable
+            ),
         ],
-        "completed": None if completed is None else when(completed, zone, today),
+        "checked_in": None if record is None else when(record.checked_in_at, zone, today),
+        "how": None if record is None else HOW_SAID.get(record.how, record.how),
+        "version": found.day.version,
+        "saved": [
+            {
+                "title": titles.get(row.assignment_id, row.assignment_id),
+                "state": saved_says(row, zone, today),
+            }
+            for row in saved
+        ],
         "reminded": None if reminded is None else when(reminded, zone, today),
         "badge": badge(
             found.check_in,
             enrolled=found.device is not None,
             reminded=reminded is not None,
-            completed=found.completed,
+            checked_in=found.checked_in,
         ),
-        "acknowledged": [
-            f"{name}, {NEVER_REPORTED if report is None else f'report {report}'}"
-            for name, report in sorted(
-                store.acknowledged(today), key=lambda pair: (pair[0], pair[1] or "")
-            )
-        ],
         "sending": SENDS_ARE_REAL
         if transport is not None and transport.via == APPLE
         else SENDS_ARE_SIMULATED,
@@ -258,12 +285,12 @@ def page_now(state: ApplicationState, did: str | None, sent: str | None) -> dict
 async def check_in_trial(
     request: Request, state: State, did: str | None = None, sent: str | None = None
 ) -> Response:
-    """The trial page, as things stand: the enrolled device, today's list and why each row
-    is open or settled, today's acknowledgments, the last sends and their answers, the
-    status refreshes remembered, and the tester's buttons. ``did`` and ``sent`` are the
+    """The trial page, as things stand: the enrolled device, today's list with both
+    statuses of each row, the reminder mark, the day's check-in with its time, how it was
+    made and the day's version, the homework saved in it, the last sends and their answers,
+    the status refreshes remembered, and the tester's buttons. ``did`` and ``sent`` are the
     words a press's redirect carried; a word outside the closed sets says nothing. A view
-    of this page records nothing: the day's completion is recorded only by an evaluation
-    made for her or for a send."""
+    of this page records nothing: only her own Save or All good! checks her in."""
     async with state.decision_lock:
         shown = await worker_to_the_end(lambda: page_now(state, did, sent))
     return templates.TemplateResponse(
@@ -286,8 +313,9 @@ async def tester_press(state: ApplicationState, work: Callable[[], None], word: 
 @router.post("/send", response_class=HTMLResponse, include_in_schema=False)
 async def send_now(state: State) -> Response:
     """The "Send today's reminder now" press: the send her own routes use, which applies
-    the rule first. With no device, on a weekend, with nothing open, on a completed day, or
-    on a day already reminded, nothing is sent and the page says so; otherwise the page says
+    the rule first. With no device, on a weekend, with nothing on the list that can cause a
+    reminder, on a day she has checked in, or on a day already reminded, nothing is sent and
+    the page says so; otherwise the page says
     whether Apple accepted or refused the reminder, that no answer came, or that the
     reminder was simulated."""
     sent = await send_reminder(state, test=False)
@@ -304,17 +332,24 @@ async def end_sign_ins(state: State) -> Response:
 
 @router.post("/clear-today", response_class=HTMLResponse, include_in_schema=False)
 async def clear_today(state: State) -> Response:
-    """The "Clear today's acknowledgments and completion" press: today's acknowledgments
-    and the day's row, so its completion and its reminder mark, are removed. Her reports are
-    not touched."""
+    """The "Clear today's check-in" press: the day's check-in, its saves and their rows,
+    and the day's row, so its version and its reminder mark, are removed. Her reports are
+    not touched. The record's own lock is held while it clears, after the decision lock, so
+    the clear cannot land between the readings of one evaluation, which holds that lock
+    across them."""
     store = kept(state)
-    return await tester_press(state, lambda: store.clear_day(state.clock.today()), CLEARED)
+
+    def clear() -> None:
+        with state.project_state.exclusively():
+            store.clear_day(state.clock.today())
+
+    return await tester_press(state, clear, CLEARED)
 
 
 @router.post("/drop-next", response_class=HTMLResponse, include_in_schema=False)
 async def drop_next(state: State) -> Response:
-    """The "Drop the next response once" press: her next review press is saved and then
-    answered with an error on purpose, once."""
+    """The "Drop the next response once" press: her next Save or All good! is saved and
+    then answered with an error on purpose, once."""
     return await tester_press(state, kept(state).drop_next_response, DROP_SET)
 
 

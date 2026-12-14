@@ -386,12 +386,14 @@ def test_the_reminder_is_these_exact_bytes_with_a_badge_and_without() -> None:
     without = web_push.reminder_message(ADDRESS, badge=False)
 
     assert with_badge == (
-        b'{"web_push":8030,"notification":{"title":"Blossom","body":"Time for your check-in.",'
+        b'{"web_push":8030,"notification":{"title":"Time for your check-in",'
+        b'"body":"Check your homework list.",'
         b'"navigate":"https://blossom.example.test/student/due-this-week?check_in=open#check-in"},'
         b'"app_badge":"1"}'
     )
     assert without == (
-        b'{"web_push":8030,"notification":{"title":"Blossom","body":"Time for your check-in.",'
+        b'{"web_push":8030,"notification":{"title":"Time for your check-in",'
+        b'"body":"Check your homework list.",'
         b'"navigate":"https://blossom.example.test/student/due-this-week?check_in=open#check-in"}}'
     )
     read: dict[str, Any] = json.loads(with_badge)
@@ -401,8 +403,8 @@ def test_the_reminder_is_these_exact_bytes_with_a_badge_and_without() -> None:
     plain: dict[str, Any] = json.loads(without)
     assert list(plain) == ["web_push", "notification"]
     assert plain["notification"] == read["notification"]
-    assert web_push.TITLE == "Blossom"
-    assert web_push.BODY == "Time for your check-in."
+    assert web_push.TITLE == "Time for your check-in"
+    assert web_push.BODY == "Check your homework list."
 
 
 @pytest.mark.parametrize(

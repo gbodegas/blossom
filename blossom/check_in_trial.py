@@ -3,12 +3,13 @@
 """The check-in trial's two commands, run as ``python -m blossom.check_in_trial``.
 
 ``setup --zone ZONE --address ADDRESS`` makes a trial copy's state for the day it runs, in
-the folder a sample week's state lands in: a made-up week for the student Wren written as a
-fixture set, the record seeded from that set the way a start seeds it, one earlier
-assignment chosen for today's plan, and a settings file only its owner can read that holds
-two new passphrases and the https address given, which every reminder opens. It refuses an
-address no reminder could open and a folder that holds anything, deletes nothing, and prints
-where the settings file is, never what is in it.
+the folder a sample week's state lands in: made-up homework for the student Wren written as
+a fixture set, the record seeded from that set the way a start seeds it, her one turn-in
+answer kept through the record's own writer, and a settings file only its owner can read
+that holds two new passphrases and the https address given, which every reminder opens.
+``--homework six`` or ``--homework twelve`` says how much homework; six unless told. It
+refuses an address no reminder could open and a folder that holds anything, deletes nothing,
+and prints where the settings file is, never what is in it.
 
 ``serve --cert PATH --key PATH`` serves the application over TLS from a certificate file and
 its key, on 127.0.0.1 port 8001 unless told otherwise. It refuses port 8000, a port outside
@@ -18,13 +19,15 @@ no forwarded address: the scheme and the address a request is read by are the on
 server was reached by.
 
 How setup chooses days. Today is the day in the zone given. Her updates are dated the school
-day before today. Every dated assignment that belongs on today's check-in is due on a
-school day within the six days a check-in looks ahead, so the list has the same six items
-whichever school day setup runs. Math is due today. History is due the Monday after today,
-or three days after today when today is a Monday. Science is due four days after today,
-moved to the following Monday when that is a Saturday or a Sunday. English is due six days
-after today, moved back to the Friday before when that is a Sunday. Art was due two school
-days before today and Music three. Spanish has no due date and no update.
+day before today. Every dated assignment is due today or one to four school days after
+today, which is never past the six days a check-in looks ahead, so the list has the same
+items whichever school day setup runs. Of the six, the Math sheet is due today and stands at
+Not yet, History is due the next school day, the chapter questions for English two school
+days after today, the Science notes three, and the spelling list four. The Science notes
+stand at Done and Still to turn in. The Art sketch has no due date. Run on a Monday, that is
+today, Tuesday, Wednesday, Thursday and Friday. The twelve are the six and six more with no
+update, among them a second Math sheet whose title is the first one's with a 2 after it and
+a History assignment with a long title.
 """
 
 import argparse
@@ -43,6 +46,7 @@ import uvicorn
 
 from blossom.check_in import is_school_day
 from blossom.clock import Clock, SystemClock
+from blossom.hand_in import NEEDS_HAND_IN, HandInSaved, HandInState
 from blossom.settings import (
     CHECK_IN_ADDRESS_VARIABLE,
     CHECK_IN_CONTACT_VARIABLE,
@@ -103,23 +107,29 @@ REPORTED_AT: Final = time(16, 30)
 """The time of day, in the household's zone, her made-up updates carry."""
 CLAIMED_AT: Final = time(8)
 """The time of day, in the household's zone, the made-up school claims carry."""
-MONDAY: Final = 0
-"""Monday, as a date numbers its weekday."""
-WEEK: Final = 7
-"""The days in a week."""
+SIX: Final = "six"
+"""The homework ``setup`` writes unless told otherwise: six assignments."""
+TWELVE: Final = "twelve"
+"""The larger homework ``setup`` writes when asked: the six and six more."""
+NOT_YET: Final = "not_yet"
+DONE: Final = "done"
+"""Her two work statuses, as a report holds them."""
 
 MATH: Final = "trial-math"
 HISTORY: Final = "trial-history"
-SCIENCE: Final = "trial-science"
 ENGLISH: Final = "trial-english"
-SPANISH: Final = "trial-spanish"
+SPELLING: Final = "trial-spelling"
+SCIENCE: Final = "trial-science"
 ART: Final = "trial-art"
-"""The overdue assignment ``setup`` chooses for today's plan."""
-MUSIC: Final = "trial-music"
 MATH_NOTE: Final = "The last page is left."
 """The note her Math update carries."""
-ART_NOTE: Final = "The colored pencils are at school."
-"""The note her Art update carries."""
+LONG_TITLE: Final = (
+    "Notes on how farming, trade and writing changed daily life in the first river valley cities"
+)
+"""The long title among the twelve."""
+COULD_NOT_KEEP: Final = "the record did not keep a turn-in answer of the trial's homework"
+"""What ``setup`` raises when the record answers a made-up turn-in answer with anything but
+a save: a fault of this module, not something the person can put right."""
 
 Runner = Callable[..., None]
 """What runs the server: ``uvicorn.run``, or a stand-in that records what it was given."""
@@ -141,10 +151,12 @@ class Work:
     title: str
     due: date | None
     assigned: date
-    reported: bool = True
-    """Whether she said Not yet about it the school day before; false for never reported."""
+    work: str | None = None
+    """What she said about the work the school day before, or ``None`` for no update."""
     note: str | None = None
     """The note her update carries, if any."""
+    turn_in: HandInState | None = None
+    """What she said about turning it in the school day before, or ``None`` for no answer."""
 
 
 def school_day_before(day: date) -> date:
@@ -155,57 +167,58 @@ def school_day_before(day: date) -> date:
     return earlier
 
 
-def on_a_school_day(day: date) -> date:
-    """``day``, or the following Monday when it is a Saturday or a Sunday."""
-    while not is_school_day(day):
+def school_days_after(day: date, count: int) -> date:
+    """The school day ``count`` school days after ``day``; ``day`` itself for none."""
+    for _ in range(count):
         day += timedelta(days=1)
+        while not is_school_day(day):
+            day += timedelta(days=1)
     return day
 
 
-def history_due(today: date) -> date:
-    """The first Monday after ``today``, or three days after ``today`` when it is a Monday:
-    the Monday a week later is past the days a check-in looks ahead."""
-    if today.weekday() == MONDAY:
-        return today + timedelta(days=3)
-    return today + timedelta(days=WEEK - (today.weekday() - MONDAY))
-
-
-def english_due(today: date) -> date:
-    """Six days after ``today``, or the Friday before that day when it is a Saturday or a
-    Sunday."""
-    due = today + timedelta(days=6)
-    while not is_school_day(due):
-        due -= timedelta(days=1)
-    return due
-
-
-def trial_week(today: date) -> list[Work]:
-    """The seven made-up assignments for a trial run on ``today``, a school day, with the
-    days chosen as the module says."""
+def trial_week(today: date, homework: str = SIX) -> list[Work]:
+    """The made-up assignments for a trial run on ``today``, a school day, with the days
+    chosen as the module says: the six, and six more after them when ``homework`` is
+    ``TWELVE``."""
     yesterday = school_day_before(today)
-    art_due = school_day_before(yesterday)
-    music_due = school_day_before(art_due)
-    return [
-        Work(MATH, "Math", "Fractions practice sheet", today, yesterday, note=MATH_NOTE),
-        Work(HISTORY, "History", "Timeline of the bronze age", history_due(today), yesterday),
+
+    def due(count: int) -> date:
+        return school_days_after(today, count)
+
+    six = [
+        Work(
+            MATH,
+            "Math",
+            "Fractions practice sheet",
+            today,
+            yesterday,
+            work=NOT_YET,
+            note=MATH_NOTE,
+        ),
+        Work(HISTORY, "History", "Bronze age timeline", due(1), yesterday),
+        Work(ENGLISH, "English", "Chapter four questions", due(2), yesterday),
+        Work(SPELLING, "English", "Spelling list", due(4), yesterday),
         Work(
             SCIENCE,
             "Science",
             "Plant growth notes",
-            on_a_school_day(today + timedelta(days=4)),
+            due(3),
             yesterday,
+            work=DONE,
+            turn_in=NEEDS_HAND_IN,
         ),
-        Work(ENGLISH, "English", "Chapter four reading questions", english_due(today), yesterday),
-        Work(SPANISH, "Spanish", "Vocabulary flash cards", None, yesterday, reported=False),
-        Work(
-            ART,
-            "Art",
-            "Color wheel sketch",
-            art_due,
-            art_due - timedelta(days=WEEK),
-            note=ART_NOTE,
-        ),
-        Work(MUSIC, "Music", "Rhythm clapping worksheet", music_due, music_due - timedelta(WEEK)),
+        Work(ART, "Art", "Color wheel sketch", None, yesterday),
+    ]
+    if homework != TWELVE:
+        return six
+    return [
+        *six,
+        Work("trial-math-2", "Math", "Fractions practice sheet 2", due(1), yesterday),
+        Work("trial-history-2", "History", LONG_TITLE, due(3), yesterday),
+        Work("trial-science-2", "Science", "Weather chart", due(2), yesterday),
+        Work("trial-spanish", "Spanish", "Vocabulary flash cards", None, yesterday),
+        Work("trial-music", "Music", "Rhythm clapping worksheet", due(1), yesterday),
+        Work("trial-art-2", "Art", "Clay tile design", due(4), yesterday),
     ]
 
 
@@ -244,13 +257,13 @@ def fixture_files(week: Sequence[Work], today: date, zone: ZoneInfo) -> dict[str
             "report_id": f"{work.assignment_id}-update",
             "assignment_id": work.assignment_id,
             "operation": "report",
-            "status": "not_yet",
+            "status": work.work,
             "note": work.note,
             "reported_at": reported_at.isoformat(),
             "reported_on": reported_on.isoformat(),
         }
         for work in week
-        if work.reported
+        if work.work is not None
     ]
     return {
         "assignments.json": assignments,
@@ -293,16 +306,17 @@ def write_owner_only(path: Path, text: str) -> None:
         handle.write(text)
 
 
-def set_up(zone_key: str, address: str, clock: ClockFor = SystemClock) -> Path:
+def set_up(zone_key: str, address: str, clock: ClockFor = SystemClock, homework: str = SIX) -> Path:
     """Make a trial copy's state for today in the zone named, and return the settings file.
 
     The zone and the ``address`` reminders open are the ones given, never read from a file.
     The settings are checked by the application's own rules before anything is written, and
     they say where a sample's state lands. The fixture set is written first, the record is
-    seeded from it by the function a start seeds a blank file with, Art is chosen for today's
-    plan through the record's own writer, and the settings file is written last. Everything
-    written is under the state folder. A weekend, a zone that is none, an address that is not
-    an https one, and a folder that holds anything are refused with nothing written.
+    seeded from it by the function a start seeds a blank file with, each turn-in answer of
+    the homework is kept through the record's own writer, dated like her updates, and the
+    settings file is written last. ``homework`` is ``SIX`` or ``TWELVE``. Everything written
+    is under the state folder. A weekend, a zone that is none, an address that is not an
+    https one, and a folder that holds anything are refused with nothing written.
     """
     zone = zone_named(zone_key)
     household = clock(zone)
@@ -331,14 +345,29 @@ def set_up(zone_key: str, address: str, clock: ClockFor = SystemClock) -> Path:
         raise Refused(ALREADY_SET_UP)
     fixtures = folder / FIXTURE_FOLDER
     fixtures.mkdir(parents=True)
-    for name, rows in fixture_files(trial_week(today), today, zone).items():
+    week = trial_week(today, homework)
+    for name, rows in fixture_files(week, today, zone).items():
         (fixtures / name).write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
     source = FixtureSource(fixtures)
     store = ProjectStateStore.initialize(
         settings.database_path, household, seed=lambda: read_whole(source)
     )
+    reported_on = school_day_before(today)
     try:
-        store.choose_catch_up(ART, today, include=True)
+        for work in week:
+            if work.turn_in is None:
+                continue
+            kept = store.record_hand_in(
+                work.assignment_id,
+                work.turn_in,
+                None,
+                None,
+                expected_head=None,
+                now=datetime.combine(reported_on, REPORTED_AT, tzinfo=zone),
+                today=reported_on,
+            )
+            if not isinstance(kept, HandInSaved):
+                raise RuntimeError(COULD_NOT_KEEP)
     finally:
         store.close()
     path = folder / SETTINGS_FILE
@@ -424,6 +453,12 @@ def command_line() -> argparse.ArgumentParser:
         required=True,
         help="the https address reminders open, such as https://blossom.example:8001",
     )
+    setting_up.add_argument(
+        "--homework",
+        choices=(SIX, TWELVE),
+        default=SIX,
+        help="how much made-up homework to write: six assignments, or twelve",
+    )
     return parser
 
 
@@ -442,7 +477,7 @@ def main(
         if given.command == "serve":
             serve(given.cert, given.key, given.host, given.port, runner=runner, environ=environ)
         else:
-            path = set_up(given.zone, given.address, clock)
+            path = set_up(given.zone, given.address, clock, given.homework)
             sys.stdout.write(f"{path}\n{IN_THAT_FILE}\n")
     except Refused as refused:
         sys.stderr.write(f"{refused}\n")

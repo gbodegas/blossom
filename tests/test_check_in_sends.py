@@ -69,7 +69,7 @@ AUTH = bytes(range(16))
 REMIND = "/student/check-in/remind"
 TEST = "/student/check-in/test"
 SCRIPT = "/student/check-in/script.js"
-SCRIPT_SHA256 = "739c7c111097e9f601c5ce4fdb0c997e95179e3ddd73093b3878a3396277f8a0"
+SCRIPT_SHA256 = "d7d4aae9cfb8e4abb9d85ddbde2d12d9dbe661a0a5573cc03726a158873f7e83"
 """The script as served. When it changes, run the browser journeys of the check-in again,
 then pin the new value."""
 MURAL = Assignment(
@@ -239,7 +239,8 @@ def test_the_reminder_is_the_declarative_message_with_a_badge_sent_once(
     (request,) = stand_in(hers).sent
     assert request.endpoint == ENDPOINT
     assert opened(request.body) == (
-        b'{"web_push":8030,"notification":{"title":"Blossom","body":"Time for your check-in.",'
+        b'{"web_push":8030,"notification":{"title":"Time for your check-in",'
+        b'"body":"Check your homework list.",'
         b'"navigate":"https://blossom.example.test:8001'
         b'/student/due-this-week?check_in=open#check-in"},'
         b'"app_badge":"1"}'
@@ -285,8 +286,8 @@ def test_a_test_message_has_no_badge_and_goes_once_a_minute(hers: TestClient) ->
     assert json.loads(opened(request.body)) == {
         "web_push": 8030,
         "notification": {
-            "title": "Blossom",
-            "body": "Time for your check-in.",
+            "title": "Time for your check-in",
+            "body": "Check your homework list.",
             "navigate": f"{OPENS_AT}/student/due-this-week?check_in=open#check-in",
         },
     }
@@ -498,8 +499,8 @@ def test_no_log_line_of_a_whole_run_holds_an_address_a_key_a_token_or_homework(
     page = hers.get("/student/due-this-week?check_in=open", headers={"Accept": "text/html"})
     assert "Mural sketch sentinel" in page.text
     assert hers.get("/student/check-in/status").status_code == 200
-    reviewed = hers.post("/student/check-in/review", data={"day": TODAY.isoformat(), "shown": "[]"})
-    assert reviewed.status_code == 303
+    opening = hers.get("/student/check-in", headers={"Accept": "text/html"})
+    assert opening.status_code == 200
     (token,) = tokens
     assert token == simulated
     assert token.split("t=")[1].split(",")[0] not in page.text
@@ -692,7 +693,7 @@ def test_the_script_is_served_only_under_the_flag_and_is_the_pinned_text(
     assert served.headers["content-type"].startswith("text/javascript")
     assert served.headers["cache-control"] == "no-store"
     assert served.text.startswith("// SPDX-License-Identifier: AGPL-3.0-or-later\n")
-    assert len(served.text.splitlines()) < 150
+    assert len(served.text.splitlines()) < 700
     assert hashlib.sha256(served.content).hexdigest() == SCRIPT_SHA256, (
         "The check-in's script changed: run its browser journeys again, then pin the new value."
     )

@@ -1,30 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
-"""The daily homework check-in on her week: its status, her review, her reminders.
+"""The daily homework check-in: its pages, its status, her saves, her reminders.
 
 These routes are mounted only on a check-in trial copy, a sample week started with
 ``BLOSSOM_CHECK_IN_TRIAL`` on. Anywhere else none of their addresses answers, and her week
 is handed nothing to draw a check-in with.
 
-Everything here decides by the rules in ``blossom.check_in`` and keeps what it keeps in the
-check-in store, beside her reports and never among them. One evaluation serves her week, the
-status answer, her review press and a reminder: one reading of the record, today's
-acknowledgments, the device, and the day's marks; an evaluation that finds the day complete
-records it once. All of it happens under one hold of the record's own lock, so homework
-saved meanwhile, by whatever route, lands before the reading or after the mark and never
-between them. A press of hers and a send also run under the application's decision lock, the
-lock her update holds around its own compare and write. Locks are taken in one order: the
-decision lock, the record's, the check-in store's.
+Everything here decides by the rules in ``blossom.check_in`` and writes through
+``blossom.stores.check_in_saves``, whose Save, All good!, Stop that save and Undo are each
+one transaction of the record store. A press that writes runs under the application's
+decision lock, in a worker, as her update does. Locks are taken in one order: the decision
+lock, the record's, the check-in store's.
 
-The status answer is what her page's script asks for: it carries the badge, the folded line
-and the check-in as the server draws it, so the list and the badge follow one answer. The
-badge is the enrolled device's alone: any other device is answered none. A reminder is
-handed to the transport the application was started with, in three steps: the rule and the
-send's row under the lock, the request outside it, the answer under it again. It opens the
-address the trial copy was set to, whoever sent it. A transport says whether it reaches
-Apple, each send is kept with that, and every answer said of one names Apple or says it was
-simulated.
-No address of a device, no key and no homework text is logged or sent to any page.
+Every page is an ordinary form. What a page shows it also carries, in bounded hidden
+fields read by one function and written by one other: the household day, the day's
+check-in version, each row's id, heads and digest, which rows are picked, every draft
+answer, and a save key made as the page is drawn. Nothing of a draft is kept here between
+pages, and no homework text is put in an address. A page drawn from a POST writes nothing:
+it compares what the form carried with the record and draws the next page from the form.
+A key is looked up before a page is called stale, from another day or changed.
+
+The status answer is what her page's script asks for. The badge is the enrolled device's
+alone: any other device is answered none. A reminder is handed to the transport the
+application was started with, in three steps: the rule and the send's row under the lock,
+the request outside it, the answer under it again. It opens the address the trial copy was
+set to, whoever sent it. A transport says whether it reaches Apple, each send is kept with
+that, and every answer said of one names Apple or says it was simulated.
+No address of a device, no key and no homework text is logged.
 """
 
 import asyncio
@@ -32,62 +34,90 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, Final
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Request, Response, status
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
-from starlette.datastructures import QueryParams
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from blossom.agent.runs import worker_to_the_end
+from blossom.authored_text import TextRefused
 from blossom.check_in import (
     ALREADY_REMINDED,
-    COMPLETED,
+    CHECKED_IN,
+    HAND_IN_STATES,
+    HAND_IN_WORDS,
     NO_DEVICE,
+    NO_UPDATE,
     SEND,
-    STALE_LINES,
-    STILL_OPEN,
+    TWO_FINISHED,
+    TWO_TURN_INS,
+    UNTOUCHED,
     UP_TO_DATE,
     WEEKEND,
+    WORK_WORDS,
+    CardInputs,
     CheckIn,
-    Reviewed,
+    Difference,
+    Intent,
+    Page,
     Row,
-    added_line,
+    ShownRow,
+    Untouched,
     badge,
-    changed_line,
-    completes,
-    done_line,
-    folded_line,
+    card_says,
+    compare,
+    count_words,
+    not_possible,
+    pending,
     reminder_decision,
-    reviewed_rows,
+    row_of,
     row_words,
-    stale_line,
+    shown_row,
     todays_check_in,
 )
+from blossom.clock import spoken_day, spoken_time
 from blossom.dependencies import ApplicationState, get_application_state
-from blossom.household import wants_a_page
+from blossom.hand_in import NEEDS_HAND_IN, NOT_REQUIRED, TURNED_IN, UNKNOWN
+from blossom.household import role_for, wants_a_page
 from blossom.noticing import Everything, read_everything
-from blossom.routes.forms import bounded_body, declared_length, fields_of
-from blossom.routes.navigation import WEEK_PAGE, address, update_choice_anchor
-from blossom.routes.student import (
-    CHECK_IN_ANCHOR,
-    CHECK_IN_VIEW,
-    HersAlone,
-    ReturnLink,
-    report_actions,
-    student_page,
-    unavailable_page,
+from blossom.principals import Principal
+from blossom.routes.forms import (
+    FormUnreadable,
+    WithinBytes,
+    bounded_body,
+    declared_length,
+    form_of,
 )
+from blossom.routes.hand_in import words_refused
+from blossom.routes.household import WAIT, WRONG, take_passphrase
+from blossom.routes.navigation import TO_TURN_IN_PAGE, WEEK_PAGE, address, segment
+from blossom.routes.student import HersAlone
 from blossom.stores.check_in import CheckInStore, DayRecord, Device
+from blossom.stores.check_in_saves import (
+    CardsRefused,
+    CheckInRecord,
+    CheckInSaves,
+    KeyStopped,
+    ListChanged,
+    Malformed,
+    NoCheckIn,
+    NotSaved,
+    Receipt,
+    SavedAlready,
+    SavedRow,
+    SaveWritten,
+    new_key,
+)
 from blossom.stores.drafts import StoreBusy, WriterBusy
+from blossom.stores.project_state import DONE, NOT_YET, CouldNotSave
 from blossom.templating import page_templates
 from blossom.web_push import (
     APPLE,
-    CHECK_IN_PATH,
     PushAnswer,
     PushRequest,
     apple_push_endpoint,
@@ -105,11 +135,41 @@ templates = page_templates()
 State = Annotated[ApplicationState, Depends(get_application_state)]
 
 PARTIAL: Final = "student_check_in.html"
-"""The template that draws the check-in and the reminders controls, on her week and alone."""
+"""The template that draws the check-in's card and the reminders controls on her week."""
+TEMPLATE: Final = "student_check_in_page.html"
+"""The template that draws every page of the check-in."""
 SCRIPT_FILE: Final = Path(__file__).resolve().parent.parent / "templates" / "check_in.js"
 """The page's script, kept beside the templates so that only this module's route serves it."""
-STATUS: Final = "/student/check-in/status"
-SCRIPT: Final = "/student/check-in/script.js"
+STYLE_FILE: Final = Path(__file__).resolve().parent.parent / "templates" / "check_in.css"
+"""The pages' style, kept beside the templates so that only this module's route serves it."""
+HOME: Final = "/student/check-in"
+"""The check-in's own address: the opening question, or the result once she is checked in."""
+STATUS: Final = f"{HOME}/status"
+SCRIPT: Final = f"{HOME}/script.js"
+STYLE: Final = f"{HOME}/style.css"
+PAGE_ACTION: Final = f"{HOME}/page"
+SAVE_ACTION: Final = f"{HOME}/save"
+ALL_GOOD_ACTION: Final = f"{HOME}/all-good"
+RESULT: Final = f"{HOME}/result"
+OUTCOME: Final = f"{HOME}/outcome"
+STOP_SAVE_ACTION: Final = f"{HOME}/stop-save"
+UNDO_ACTION: Final = f"{HOME}/undo"
+CARD: Final = f"{HOME}/homework"
+SIGN_IN_TEMPLATE: Final = "sign_in.html"
+"""The sign-in page, which keeps a check-in's fields when it is handed them."""
+SIGN_IN_ACTION: Final = "/sign-in/check-in"
+"""Where the sign-in page that keeps a check-in's fields sends its passphrase. It is under
+the sign-in's own address, so it is open to a device with no sign-in."""
+PRESSES_KEPT: Final = frozenset({PAGE_ACTION, SAVE_ACTION, ALL_GOOD_ACTION})
+"""The presses whose form a sign-in page keeps when the sign-in has ended: the three that
+send a check-in page's whole form. No other press, and no other page's form, is kept."""
+DRAWS_AGAIN: Final = {"picker": "picker", "update": "update", "card": "update"}
+"""The press that only draws a page again, by the page a form says it came from; any
+other page is drawn by ``DRAWS_OPENING``."""
+DRAWS_OPENING: Final = "open"
+"""The press that draws the opening question, or the result once she is checked in."""
+DRAWS_CHANGED: Final = "changed"
+"""The press that draws the changed page again while a changed row is not settled."""
 REMINDERS_ANCHOR: Final = "reminders"
 """The id of the reminders controls on her week, where a Stop press lands."""
 DEVICE_HEADER: Final = "X-Check-In-Device"
@@ -118,14 +178,47 @@ DEVICE_ID: Final = re.compile(r"[0-9a-f]{64}")
 SUBSCRIPTION_LIMIT: Final = 4096
 """The most bytes a subscription's JSON may be."""
 SUBSCRIPTION_FIELDS: Final = frozenset({"endpoint", "p256dh", "auth"})
-REVIEW_FIELDS: Final = frozenset({"day", "shown"})
-"""The fields her review form sends, each once."""
-SHOWN_ROWS: Final = 64
-"""The most rows a review form may show."""
-SHOWN_BYTES: Final = 16 * 1024
-"""The most bytes a review form's rows may be."""
+ROWS_CARRIED: Final = 100
+"""The most rows a page's form may carry, on the list and off it together."""
+ROWS_BYTES: Final = 48 * 1024
+"""The most bytes any one field of a page's form may be."""
+BODY_BYTES: Final = 160 * 1024
+"""The most bytes a page's form may be, as sent."""
+FIELDS_CARRIED: Final = 9 * ROWS_CARRIED + 9
+"""The most fields a page's form may carry."""
 ID_LENGTH: Final = 200
-"""The most characters of an id a review form's row may carry."""
+"""The most characters of an id a carried row may hold."""
+KEY_LENGTH: Final = 64
+"""The most characters a carried save key may be; its shape is checked where it is used."""
+STEP_LENGTH: Final = 2000
+"""The most characters of a next step a form may carry; the record's own limit is lower
+and decides what is kept."""
+PLAIN_FIELDS: Final = frozenset({"day", "version", "rows", "key", "go", "from", "saved"})
+"""The fields a page's form sends once each, beside the indexed ones. ``saved`` is the key
+of the save a one-assignment card was opened from."""
+INDEXED: Final = re.compile(r"([pdwhfnqmsxc])\.(0|[1-9][0-9]{0,2})")
+"""An indexed field: a letter and the position of its row among the carried rows. ``p``
+picked, ``d`` the card was drawn, ``w`` it was drawn over work saved as Done, ``h`` the
+saved turn-in state it was drawn over, ``f`` the square, ``n`` not finished, ``q`` the quick
+turn-in answer, ``m`` the answer inside More, ``s`` the next step, ``x`` the next step was
+offered, ``c`` a changed row still to be settled."""
+GO: Final = re.compile(r"([a-z]{1,12})(?:\.(0|[1-9][0-9]{0,2}|[a-z]{1,12}))?")
+QUICK_STATES: Final = (TURNED_IN, NEEDS_HAND_IN, NOT_REQUIRED)
+"""The three turn-in answers of the row under the square, in the order shown."""
+QUICK_WORDS: Final = {TURNED_IN: "Yes", NEEDS_HAND_IN: "Not yet", NOT_REQUIRED: "No need"}
+MORE_WORDS: Final = {**QUICK_WORDS, UNKNOWN: "Not sure"}
+SAVED_SHOWN: Final = 3
+"""How many saved rows the result shows before "Show all"."""
+WEEKDAYS: Final = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+LEAVE_TO: Final = {"week": WEEK_PAGE, "find": WEEK_PAGE, "turnin": TO_TURN_IN_PAGE, "home": HOME}
+"""Where each link out of a page of the check-in goes."""
+CHIPS: Final = {
+    "Not yet": "not-yet",
+    "Still to turn in": "to-turn-in",
+    NO_UPDATE: "quiet",
+    "Not sure": "quiet",
+}
+"""The look of a status chip by its words; any other status looks done."""
 TEST_SECONDS: Final = 60
 """How long the push service may hold a test message."""
 LEAST_SECONDS: Final = 60
@@ -163,7 +256,7 @@ NOT_SENT: Final = {
     NO_DEVICE: "No device is enrolled, so nothing was sent.",
     WEEKEND: "There is no check-in on a weekend, so nothing was sent.",
     UP_TO_DATE: "Nothing is open today, so nothing was sent.",
-    COMPLETED: "Today's check-in is completed, so nothing was sent.",
+    CHECKED_IN: "Today's check-in is completed, so nothing was sent.",
     ALREADY_REMINDED: "Blossom already tried to send today's reminder.",
 }
 """What a press for today's reminder is told when the rule sends nothing."""
@@ -171,23 +264,72 @@ TOO_SOON: Final = "too_soon"
 """The decision for a test message asked for within a minute of the last."""
 NOT_MADE: Final = "not_made"
 """The decision for a device whose kept key or address no message can be made for."""
-FORM_NOT_READ: Final = "That form could not be read, so nothing was reviewed."
-REVIEW_NOT_SAVED: Final = "Review not saved"
 DROPPED: Final = (
     "This response was dropped on purpose by the trial page. Open My week to see what was saved."
 )
-UPDATE_FIRST: Final = "Update anything that changed, then review the rest."
-KEEPS: Final = "This keeps your updates and notes as they are."
+
+CARD_TITLE: Final = "Time for your check-in"
+NOT_POSSIBLE: Final = "Check-in not possible"
+CHECKED_IN_AT: Final = "Checked in at {time}."
+"""What her week says once she is checked in, beside the link to the result."""
+QUESTION: Final = "Does this list look right?"
+PICKER: Final = "What needs updating?"
+PICKED: Final = "{count} picked"
+UPDATE: Final = "Update homework"
+HELP: Final = "Done means you have finished your part. It does not turn work in."
+SAVED_LINE: Final = "Saved: {status}"
+NOTHING_CHANGED: Final = "Nothing changed here. Update it or skip."
+PICK_ONE_FINISHED: Final = "Pick one: finished or not finished."
+PICK_ONE_TURN_IN: Final = "Pick one turn-in answer."
+CARD_REFUSALS: Final = {
+    UNTOUCHED: NOTHING_CHANGED,
+    TWO_FINISHED: PICK_ONE_FINISHED,
+    TWO_TURN_INS: PICK_ONE_TURN_IN,
+}
+"""What a card says when a Save is refused for it."""
+BACK_TO_NOT_YET: Final = "Back to Not yet. Your turn-in answer stays."
+OFF_THE_LIST: Final = "This comes off your turn-in list."
+CHECKED_IN_TITLE: Final = "You're checked in"
+OTHER_DAY_SAVED: Final = "{then}'s check-in saved"
+"""The title of a receipt of another day, which never reads as today's check-in."""
+SAVED_ALONE: Final = "Saved"
+"""The title of a result on a day that has no check-in, a weekend's save."""
+SHOW_ALL: Final = "Show all {count}"
+CHANGED_AFTER: Final = "This was changed after your check-in. Here is what Blossom has now."
+LIST_CHANGED: Final = "Your list just changed"
+CANNOT_BE_SAVED: Final = "{count} of your answers can't be saved. That homework is not in Blossom."
+"""What the changed page says of drafts whose assignment has left the record."""
+LEAVE: Final = "Leave without saving?"
+NOT_CHECKED_IN: Final = "You're not checked in yet."
+STILL_CHECKED_IN: Final = "You're still checked in from {time}."
+NOT_SAVED_YET: Final = "You have changes that are not saved."
+CHANGES: Final = "{count} not saved."
+"""The count of her unsaved cards, said after ``NOT_SAVED_YET``."""
+EARLIER_DAY: Final = (
+    "That page was for {then}. Today is {today}. That page can't check you in for today."
+)
+SEE_IF_SAVED: Final = "See if {then}'s check-in saved"
+DID_NOT_SAVE: Final = "That didn't save. Nothing was changed."
+STOPPED_SAID: Final = "Stopped. Nothing changed. Your answers are still here."
+STOPPED_ALONE: Final = "Stopped. Nothing changed."
+"""What a stopped key is said to be on a page that carries no answers of hers."""
+STILL_CHECKING: Final = "Still checking"
+NOT_SURE_SAVED: Final = "Not sure that saved"
+"""What the page's script says when a Save or an All good! got no answer it can trust."""
+CANNOT_READ_ONE: Final = (
+    "Blossom can't read this one. A parent can help. It is not part of this check-in."
+)
+CANNOT_READ_LIST: Final = "Blossom can't read your list right now. A parent can help."
 
 
 class HersToCheckIn(HersAlone):
-    """The check-in's status, her review and her reminders: hers alone."""
+    """The check-in's pages, its status, her saves and her reminders: hers alone."""
 
     refusal = NOT_HERS
 
 
-router = APIRouter(prefix="/student/check-in", tags=["check-in"])
-hers = APIRouter(route_class=HersToCheckIn)
+router = APIRouter(tags=["check-in"])
+hers = APIRouter(prefix=HOME, route_class=HersToCheckIn)
 
 
 @dataclass(frozen=True)
@@ -197,36 +339,75 @@ class Evaluation:
     check_in: CheckIn
     device: Device | None
     day: DayRecord
+    record: CheckInRecord | None
+    """The day's check-in, or ``None`` while she has not checked in."""
 
     @property
-    def completed(self) -> bool:
-        """Whether the day's check-in has been found complete."""
-        return self.day.completed_at is not None
-
-    @property
-    def shown(self) -> bool:
-        """Whether there is a check-in to show: a device enrolled, on a school day."""
-        return self.device is not None and self.check_in.school_day
+    def checked_in(self) -> bool:
+        """Whether she has checked in today."""
+        return self.record is not None
 
 
 @dataclass(frozen=True)
-class RowView:
-    """One open row of the check-in as the page draws it."""
+class Draft:
+    """One card's unsaved answers, as a form carries them."""
 
-    assignment_id: str
-    course: str
-    title: str
-    words: str
-    due: str
-    update: str
-    seen: str
-    standing_id: str | None
-    head_id: str
-    reported: bool
-    note: str
-    unreadable: bool
-    report_action: str
-    change_href: str
+    drawn: bool = False
+    over_done: bool = False
+    """Whether the card was drawn over work saved as Done, so its square came ticked."""
+    over_hand_in: str | None = None
+    """The saved turn-in state the card was drawn over, which its quick row came chosen as."""
+    finished: bool = False
+    not_finished: bool = False
+    quick: str | None = None
+    more: str | None = None
+    next_step: str = ""
+    offered: bool = False
+    """Whether the card shows the next step's field."""
+
+    def inputs(self) -> CardInputs:
+        """The draft as the rules read a card."""
+        return CardInputs(
+            drawn=self.drawn,
+            finished=self.finished,
+            not_finished=self.not_finished,
+            quick=self.quick,
+            more=self.more,
+            next_step=self.next_step or None,
+        )
+
+
+@dataclass(frozen=True)
+class Carried:
+    """What a page's form carried: the record as the page showed it, her drafts by
+    assignment, the changed rows still to be settled, the save key, and the press."""
+
+    page: Page
+    drafts: Mapping[str, Draft]
+    conflicts: frozenset[str] = frozenset()
+    key: str = ""
+    go: str = ""
+    came_from: str = ""
+    opened_from: str = ""
+    """The key of the save whose result row opened a one-assignment card, or nothing."""
+
+
+@dataclass(frozen=True)
+class Look:
+    """One reading of the record for one page: the record, today's check-in, the day's
+    version, its check-in if she has one, and the rows saved in it."""
+
+    today: date
+    everything: Everything
+    check_in: CheckIn
+    version: int
+    record: CheckInRecord | None
+    saved: tuple[SavedRow, ...]
+
+    def row(self, assignment_id: str) -> Row | None:
+        """The row of one assignment, on the list or off it, or ``None`` when it cannot be
+        read or is not on record."""
+        return row_of(self.everything, assignment_id, self.today)
 
 
 @dataclass(frozen=True)
@@ -252,6 +433,18 @@ class Ready:
     today: date
 
 
+@dataclass(frozen=True)
+class Drawn:
+    """What one page is drawn from: its kind, what it shows, and what its form carries."""
+
+    kind: str
+    shows: Mapping[str, object] = field(default_factory=dict)
+    carried: Carried | None = None
+    cards: frozenset[str] = frozenset()
+    """The assignments whose drafts the page draws as inputs, not as hidden fields."""
+    status_code: int = status.HTTP_200_OK
+
+
 def kept(state: ApplicationState) -> CheckInStore:
     """The check-in store, which a check-in trial copy always has."""
     store = state.check_in
@@ -261,141 +454,871 @@ def kept(state: ApplicationState) -> CheckInStore:
     return store
 
 
+def saves_of(state: ApplicationState) -> CheckInSaves:
+    """The check-in's saves, on the record store's own connection."""
+    return CheckInSaves(state.project_state)
+
+
 def read_record(state: ApplicationState) -> Everything:
     """One reading of the record, for one evaluation."""
     with state.project_state.reading():
         return read_everything(state.project_state, state.project_state)
 
 
-def evaluate(state: ApplicationState, today: date, *, record: bool = True) -> Evaluation:
-    """Today's check-in from one reading of the record, with completion recorded when this
-    evaluation is the one that finds the day complete. With ``record`` false nothing is
-    written: the trial page looks at the day without being the one that completes it.
-
-    The record's own lock is held from the reading to the mark, so no writer of the record
-    puts homework on it in between, the screenshot save included, which takes no decision
-    lock. The reading's transaction has ended by the mark: the two stores share a file, and
-    one left open there would keep the mark waiting.
-
-    Her week calls this from a worker thread, where the decision lock cannot be taken. The
-    completion write is safe without it: the store keeps the first completion of a day and
-    ignores every later one in a single statement, so two evaluations that both find the day
-    complete leave the first one's time and list, whichever order they land in.
-    """
+def evaluate(state: ApplicationState, today: date) -> Evaluation:
+    """Today's check-in from one reading of the record, with the device, the day's marks
+    and the day's check-in. Nothing is written. The record's own lock is held across the
+    readings, so they are about one record."""
     store = kept(state)
     with state.project_state.exclusively():
         everything = read_record(state)
+        record = saves_of(state).record(today)
         device = store.device()
-        check_in = todays_check_in(everything, today, store.acknowledged(today))
         day = store.day(today)
-        if record and completes(
-            check_in, enrolled=device is not None, already_completed=day.completed_at is not None
-        ):
-            store.mark_completed(today, state.real_clock.now(), check_in.listed)
-            day = store.day(today)
-    return Evaluation(check_in=check_in, device=device, day=day)
-
-
-def row_view(row: Row, today: date) -> RowView:
-    """One open row as the page draws it: its three lines, and where its buttons go."""
-    said = row_words(row, today)
-    name = row.assignment.assignment_id
-    report, _ = report_actions(name)
-    return RowView(
-        assignment_id=name,
-        course=row.assignment.course,
-        title=row.assignment.title,
-        words=said.title,
-        due=said.due,
-        update=said.update,
-        seen=said.seen,
-        standing_id=row.standing_id,
-        head_id=row.head_id or "",
-        reported=row.status is not None,
-        note=row.note or "",
-        unreadable=row.unreadable,
-        report_action=report,
-        change_href=address(WEEK_PAGE, fragment=update_choice_anchor(name), change=name),
+    return Evaluation(
+        check_in=todays_check_in(everything, today), device=device, day=day, record=record
     )
 
 
-def block_of(
-    found: Evaluation, today: date, *, unfolded: bool, said: Sequence[str] = ()
-) -> dict[str, object] | None:
-    """What the check-in's template draws: the folded line, or the block unfolded with its
-    open rows and the form that reviews them. ``None`` when there is no check-in to show."""
-    if not found.shown:
+def look_at(state: ApplicationState, today: date, also: tuple[str, ...] = ()) -> Look:
+    """One reading of the record and of the check-in's own tables, in one read block."""
+    saves = saves_of(state)
+    with state.project_state.reading():
+        everything = read_everything(state.project_state, state.project_state, also=also)
+        return Look(
+            today=today,
+            everything=everything,
+            check_in=todays_check_in(everything, today),
+            version=saves.version(today),
+            record=saves.record(today),
+            saved=saves.saved_on(today),
+        )
+
+
+def time_of(state: ApplicationState, moment: datetime) -> str:
+    """A kept moment as a clock time in the household's zone."""
+    return spoken_time(moment.astimezone(state.clock.zone))
+
+
+def page_from(look: Look, picked: tuple[str, ...]) -> Page:
+    """What a page drawn from this reading carries: every row of the list, and each picked
+    row that is off the list and can be read. A picked row that cannot be read is left out."""
+    today = look.today
+    listed = look.check_in.listed
+    off = [(name, look.row(name)) for name in picked if name not in listed]
+    return Page(
+        day=today,
+        version=look.version,
+        rows=tuple(shown_row(row, today) for row in look.check_in.rows),
+        picked=tuple(name for name in picked if name in listed or look.row(name) is not None),
+        off_list=tuple(shown_row(row, today) for _, row in off if row is not None),
+    )
+
+
+def carried_rows(page: Page) -> tuple[ShownRow, ...]:
+    """Every row a page carries, on the list first, in the order its indexed fields count."""
+    return (*page.rows, *page.off_list)
+
+
+def hidden_fields(carried: Carried, cards: frozenset[str] = frozenset()) -> list[tuple[str, str]]:
+    """Everything a page's form carries, as hidden fields: the one writer of a draft. The
+    drafts of ``cards`` are left out, since the page draws those as inputs of the same
+    names; so is a pick the page draws as a control, which the caller names in ``cards``
+    with the letter ``p``."""
+    page = carried.page
+    rows = carried_rows(page)
+    fields = [
+        ("day", page.day.isoformat()),
+        ("version", str(page.version)),
+        (
+            "rows",
+            json.dumps(
+                [
+                    [row.assignment_id, row.work_head, row.hand_in_head, row.seen, on]
+                    for on, group in ((1, page.rows), (0, page.off_list))
+                    for row in group
+                ],
+                separators=(",", ":"),
+            ),
+        ),
+        ("key", carried.key),
+        ("from", carried.came_from),
+    ]
+    if carried.opened_from:
+        fields.append(("saved", carried.opened_from))
+    for at, row in enumerate(rows):
+        name = row.assignment_id
+        if name in page.picked and "p" not in cards:
+            fields.append((f"p.{at}", "1"))
+        if name in carried.conflicts:
+            fields.append((f"c.{at}", "1"))
+        draft = carried.drafts.get(name)
+        if draft is None or name in cards:
+            continue
+        marks = (
+            ("d", draft.drawn),
+            ("w", draft.over_done),
+            ("f", draft.finished),
+            ("n", draft.not_finished),
+        )
+        fields.extend((f"{letter}.{at}", "1") for letter, given in marks if given)
+        fields.extend(
+            (f"{letter}.{at}", answer)
+            for letter, answer in (("h", draft.over_hand_in), ("q", draft.quick), ("m", draft.more))
+            if answer is not None
+        )
+        if draft.next_step:
+            fields.append((f"s.{at}", draft.next_step))
+        if draft.offered:
+            fields.append((f"x.{at}", "1"))
+    return fields
+
+
+def rows_read(text: str) -> tuple[tuple[ShownRow, ...], tuple[ShownRow, ...]] | None:
+    """The rows a form carried, on the list and off it, or ``None`` when they are not a
+    bounded list of an id, two heads or none, a digest, and whether the row was listed."""
+    try:
+        read = json.loads(text)
+    except (ValueError, RecursionError):
         return None
-    rows = [row_view(row, today) for row in found.check_in.open]
-    return {
-        "unfolded": unfolded,
-        "line": folded_line(
-            found.check_in,
-            completed=found.completed,
-            listed_at_completion=found.day.listed_at_completion,
-        ),
-        "rows": rows,
-        "said": list(said),
-        "since": found.completed and bool(rows),
-        "done": done_line(found.check_in.updated, found.check_in.reviewed)
-        if found.completed and not rows
-        else None,
-        "day": today.isoformat(),
-        "shown": json.dumps(
-            [[row.assignment_id, row.standing_id, row.seen] for row in rows],
-            separators=(",", ":"),
-        ),
-        "open_href": CHECK_IN_PATH,
-        "review_action": f"{router.prefix}/review",
-        "view": CHECK_IN_VIEW,
-        "anchor": CHECK_IN_ANCHOR,
-        "update_first": UPDATE_FIRST,
-        "keeps": KEEPS,
+    if not isinstance(read, list) or len(read) > ROWS_CARRIED:
+        return None
+    listed: list[ShownRow] = []
+    off: list[ShownRow] = []
+    named: set[str] = set()
+    for row in read:
+        if not isinstance(row, list) or len(row) != 5:
+            return None
+        name, work_head, hand_in_head, seen, on = row
+        if not (isinstance(name, str) and isinstance(seen, str)):
+            return None
+        if type(on) is not int or on not in (0, 1) or name in named:
+            return None
+        named.add(name)
+        heads = (work_head, hand_in_head)
+        if not all(head is None or isinstance(head, str) for head in heads):
+            return None
+        if max(len(name), len(seen), *(len(head or "") for head in heads)) > ID_LENGTH:
+            return None
+        if off and on:
+            return None
+        (listed if on else off).append(ShownRow(name, work_head, hand_in_head, seen))
+    return tuple(listed), tuple(off)
+
+
+def carried_read(fields: Mapping[str, str]) -> Carried | None:
+    """A page's form as what it carried, or ``None`` when it is not a form these pages
+    make: a field of another name, a day that is no date, a version that is no small
+    number, rows that cannot be read, an indexed field past the rows, or an answer that is
+    no state. Every value is untrusted and bounded here; the save key's shape is checked
+    where the key is used."""
+    version = fields.get("version", "")
+    key = fields.get("key", "")
+    if not (version.isascii() and version.isdigit() and len(version) <= 9):
+        return None
+    if len(key) > KEY_LENGTH or GO.fullmatch(fields.get("go", "")) is None:
+        return None
+    try:
+        day = date.fromisoformat(fields.get("day", ""))
+    except ValueError:
+        return None
+    rows = rows_read(fields.get("rows", ""))
+    if rows is None:
+        return None
+    every = (*rows[0], *rows[1])
+    said: dict[str, dict[str, str]] = {}
+    for name, value in fields.items():
+        if name in PLAIN_FIELDS:
+            continue
+        indexed = INDEXED.fullmatch(name)
+        if indexed is None or int(indexed[2]) >= len(every):
+            return None
+        letter = indexed[1]
+        if letter in "hqm" and value not in HAND_IN_STATES:
+            return None
+        if letter == "s" and len(value) > STEP_LENGTH:
+            return None
+        if letter not in "hqms" and value != "1":
+            return None
+        said.setdefault(every[int(indexed[2])].assignment_id, {})[letter] = value
+    drafts = {
+        name: Draft(
+            drawn="d" in marks,
+            over_done="w" in marks,
+            over_hand_in=marks.get("h"),
+            finished="f" in marks,
+            not_finished="n" in marks,
+            quick=marks.get("q"),
+            more=marks.get("m"),
+            next_step=marks.get("s", ""),
+            offered="x" in marks,
+        )
+        for name, marks in said.items()
+        if marks.keys() & set("dfnqmsx")
     }
+    return Carried(
+        page=Page(
+            day=day,
+            version=int(version),
+            rows=rows[0],
+            picked=tuple(
+                row.assignment_id for row in every if "p" in said.get(row.assignment_id, {})
+            ),
+            off_list=rows[1],
+        ),
+        drafts=drafts,
+        conflicts=frozenset(name for name, marks in said.items() if "c" in marks),
+        key=key,
+        go=fields.get("go", ""),
+        came_from=fields.get("from", "")
+        if fields.get("from", "") in ("picker", "update", "card")
+        else "",
+        opened_from=fields.get("saved", "")[:KEY_LENGTH],
+    )
 
 
-def small_count(text: str | None) -> int:
-    """A count an address carries, read only to choose a sentence: 0 to ``SHOWN_ROWS``."""
-    if text is None or not (text.isascii() and text.isdigit()) or len(text) > 2:
-        return 0
-    return min(int(text), SHOWN_ROWS)
+async def fields_of(request: Request, *, beside: int = 0) -> dict[str, str] | None:
+    """What a form sent, bounded as a whole and in every field, each field once and text,
+    or ``None``. ``beside`` is how many fields the form may hold beside a page's own. A
+    body the parser cannot read is the application's own refusal of a form."""
+    form = await form_of(
+        WithinBytes(request, BODY_BYTES),
+        most_fields=FIELDS_CARRIED + beside,
+        most_field_bytes=ROWS_BYTES,
+    )
+    fields: dict[str, str] = {}
+    for name, value in form.multi_items():
+        if name in fields or not isinstance(value, str):
+            return None
+        fields[name] = value
+    return fields
 
 
-def review_said(query: QueryParams) -> list[str]:
-    """The sentences a review press's answer says, chosen by the small values its redirect
-    carried and by nothing else."""
-    stale = query.get("stale")
-    if stale in STALE_LINES:
-        return [stale_line(stale)]
-    changed, added = small_count(query.get("changed")), small_count(query.get("added"))
+async def carried_of(request: Request) -> Carried | None:
+    """The one reader of a page's form: bounded as a whole and in every field, each field
+    once and text, or ``None``. A body the parser cannot read is the application's own
+    refusal of a form."""
+    fields = await fields_of(request)
+    return None if fields is None else carried_read(fields)
+
+
+def draws_again(carried: Carried) -> str:
+    """The press that only draws again the page a form came from, whatever press the form
+    was sent with."""
+    if carried.conflicts:
+        return DRAWS_CHANGED
+    return DRAWS_AGAIN.get(carried.came_from, DRAWS_OPENING)
+
+
+def sign_in_page_keeping(
+    request: Request,
+    carried: Carried,
+    *,
+    status_code: int,
+    problem: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> HTMLResponse:
+    """The sign-in page with what a check-in's form carried as hidden fields, written by
+    the one writer and escaped by the page: the same key, her drafts, and in place of the
+    press that was sent, the one that only draws the page again. Nothing of them is kept
+    here, logged, or put in an address or a cookie."""
+    kept = [*hidden_fields(carried), ("go", draws_again(carried))]
+    return templates.TemplateResponse(
+        request,
+        SIGN_IN_TEMPLATE,
+        {
+            "next": None,
+            "problem": problem,
+            "sign_in": True,
+            "marks": get_application_state(request).settings.page_marks,
+            "kept": kept,
+            "keeps": SIGN_IN_ACTION,
+        },
+        status_code=status_code,
+        headers=headers,
+    )
+
+
+async def sign_in_keeping(request: Request) -> Response | None:
+    """The gate's answer to a browser's press of a check-in page's own form that met no
+    sign-in: 401 with the sign-in page that keeps the form's fields. ``None`` for any
+    other press, and for a form these pages do not make or the parser cannot read, which
+    the gate answers as it answers every form. The gate has already refused a press from
+    another origin, and no route has run, so nothing was written."""
+    if request.method != "POST" or request.url.path not in PRESSES_KEPT:
+        return None
+    try:
+        fields = await fields_of(request)
+    except (FormUnreadable, HTTPException):
+        return None
+    carried = None if fields is None else carried_read(fields)
+    if carried is None:
+        return None
+    return sign_in_page_keeping(request, carried, status_code=status.HTTP_401_UNAUTHORIZED)
+
+
+def says(look: Look, name: str, draft: Draft) -> Untouched | Intent | str | None:
+    """What a draft says over what stands: nothing, an intent, the reason it is refused, or
+    ``None`` for an assignment that cannot be read or is not on record."""
+    row = look.row(name)
+    if row is None:
+        return None
+    said = card_says(row.work, row.hand_in, draft.inputs())
+    return said if isinstance(said, Untouched | Intent) else said.reason
+
+
+def changes(look: Look, carried: Carried) -> int:
+    """How many of her drafts say anything, picked or set aside."""
+    return sum(
+        not isinstance(says(look, name, draft), Untouched) for name, draft in carried.drafts.items()
+    )
+
+
+def chips(*statuses: str | None) -> list[dict[str, str]]:
+    """Status chips, each with its words and its look."""
     return [
-        *([changed_line(changed)] if changed else []),
-        *([added_line(added)] if added else []),
+        {"words": words, "look": CHIPS.get(words, "done")}
+        for words in statuses
+        if words is not None
     ]
 
 
-def her_week(
-    request: Request,
+def row_shown(look: Look, row: Row, at: int) -> dict[str, object]:
+    """One row of the list as a page draws it: title, class and due day, status chips."""
+    said = row_words(row, look.today)
+    return {
+        "at": at,
+        "title": said.title,
+        "course": said.course,
+        "due": said.due,
+        "chips": chips(said.work, said.hand_in),
+    }
+
+
+def status_words(work: str | None, hand_in: str | None) -> str:
+    """Both statuses in one line, as a card's "Saved" line says them."""
+    first = NO_UPDATE if work is None else WORK_WORDS[work]
+    return first if hand_in is None else f"{first} \N{MIDDLE DOT} {HAND_IN_WORDS[hand_in]}"
+
+
+def first_draft(row: Row) -> Draft:
+    """A card as it is first drawn: the square as saved, and the saved turn-in answer
+    chosen where the card shows it, so that an answer left as it is says nothing."""
+    done = row.work == DONE
+    return Draft(
+        drawn=True, over_done=done, over_hand_in=row.hand_in, finished=done, quick=row.hand_in
+    )
+
+
+def undo_shown(
+    state: ApplicationState, row: Row, saved: SavedRow | None
+) -> dict[str, object] | None:
+    """What a card opened from a result row says of that row's save: the Undo it offers,
+    named by the save's own key, or that it was changed after her check-in. A save taken
+    back says neither."""
+    if saved is None or saved.undone_at is not None:
+        return None
+    parts = saves_of(state).undo_parts(saved.save_key, row.assignment_id)
+    then = saved_then(state, saved)
+    return {
+        "key": saved.save_key,
+        "label": {0: None, 1: "Undo", 2: "Undo both"}[parts],
+        "changed": CHANGED_AFTER if not parts and then != (row.work, row.hand_in) else None,
+    }
+
+
+def saved_row(state: ApplicationState, key: str, name: str) -> SavedRow | None:
+    """What the save under ``key`` kept for one assignment, on any day its receipt is kept,
+    or ``None``."""
+    receipt = saves_of(state).receipt(key) if key else None
+    rows = () if receipt is None else receipt.rows
+    return next((one for one in rows if one.assignment_id == name), None)
+
+
+def saved_then(state: ApplicationState, saved: SavedRow) -> tuple[str | None, str | None]:
+    """What one save wrote for an assignment, read from its own reports, which never
+    change: the work status and the turn-in state, each ``None`` for a part it did not
+    write or that cannot be read."""
+    name = saved.assignment_id
+    work: str | None = None
+    hand_in: str | None = None
+    try:
+        if saved.work_report_id is not None:
+            reports = state.project_state.student_reports(name)
+            work = next(
+                (one.status for one in reports if one.report_id == saved.work_report_id), None
+            )
+        if saved.hand_in_event_id is not None:
+            events = state.project_state.hand_in_chains([name]).get(name, [])
+            hand_in = next(
+                (one.state for one in events if one.event_id == saved.hand_in_event_id), None
+            )
+    except ValueError:
+        return None, None
+    return work, hand_in
+
+
+def card_shown(
     state: ApplicationState,
-    today: date,
+    look: Look,
+    row: Row,
+    at: int,
+    draft: Draft | None,
+    problem: str | None,
+    saved: SavedRow | None = None,
+) -> dict[str, object]:
+    """One card of the update page: what is saved, her draft as its inputs, and what the
+    card says about it. ``saved`` is the save a one-assignment card was opened from. More
+    is folded unless her draft inside it differs from what is saved or a problem is shown."""
+    shown = first_draft(row) if draft is None else draft
+    said = card_says(row.work, row.hand_in, shown.inputs())
+    notes: list[str] = []
+    if isinstance(said, Intent):
+        if said.work == NOT_YET and row.work == DONE and not shown.not_finished:
+            notes.append(BACK_TO_NOT_YET)
+        if row.hand_in == NEEDS_HAND_IN and said.hand_in is not None:
+            notes.append(OFF_THE_LIST)
+    words = row_words(row, look.today)
+    return {
+        "at": at,
+        "name": row.assignment_id,
+        "title": words.title,
+        "course": words.course,
+        "due": words.due,
+        "saved": SAVED_LINE.format(status=status_words(row.work, row.hand_in)),
+        "saved_done": row.work == DONE,
+        "saved_hand_in": row.hand_in,
+        "may_say_not_finished": row.work != NOT_YET,
+        "draft": shown,
+        "offered": shown.offered or bool(shown.next_step),
+        "more_open": (shown.more is not None and shown.more != row.hand_in)
+        or shown.not_finished
+        or problem is not None,
+        "problem": problem,
+        "notes": notes,
+        "undo": undo_shown(state, row, saved),
+    }
+
+
+def states_carried() -> dict[str, str]:
+    """Everything the page's script says and asks while a save's outcome is not known: each
+    sentence, each button's words and each address, written once here and carried by every
+    page that holds a Save or an All good!, so the script holds none of them."""
+    return {
+        "outcome": OUTCOME,
+        "stop": STOP_SAVE_ACTION,
+        "result": RESULT,
+        "week": WEEK_PAGE,
+        "unknown": NOT_SURE_SAVED,
+        "checking": STILL_CHECKING,
+        "stopped": STOPPED_SAID,
+        "stopped-alone": STOPPED_ALONE,
+        "check-again": "Check again",
+        "back-to-week": "Back to my week",
+        "stop-save": "Stop that save",
+        "save": "Save",
+        "make-changes": "Make changes",
+    }
+
+
+def draw(request: Request, state: ApplicationState, drawn: Drawn) -> HTMLResponse:
+    """One page of the check-in, with what its form carries written by the one writer and
+    a save key made here."""
+    carried = drawn.carried
+    hidden = [] if carried is None else hidden_fields(replace(carried, key=new_key()), drawn.cards)
+    return templates.TemplateResponse(
+        request,
+        TEMPLATE,
+        {
+            **drawn.shows,
+            "kind": drawn.kind,
+            "hidden": hidden,
+            "page": "student",
+            "marks": state.settings.page_marks,
+            "style": STYLE,
+            "script": SCRIPT,
+            "status": STATUS,
+            "states": states_carried(),
+            "actions": {
+                "page": PAGE_ACTION,
+                "save": SAVE_ACTION,
+                "all_good": ALL_GOOD_ACTION,
+                "undo": UNDO_ACTION,
+                "stop": STOP_SAVE_ACTION,
+            },
+            "week": WEEK_PAGE,
+            "home": HOME,
+        },
+        status_code=drawn.status_code,
+    )
+
+
+def unreadable_shown(look: Look) -> list[str]:
+    """The titles of the work left out of today's check-in because it cannot be read."""
+    return [item.title for item in look.check_in.unreadable]
+
+
+def question_drawn(
+    state: ApplicationState,
+    look: Look,
+    carried: Carried,
     *,
-    unfolded: bool | None = None,
-) -> Mapping[str, object]:
-    """The check-in's part of her week, from an evaluation made as the page is drawn, so
-    homework saved since the page read the record is on it: the reminders controls, and the
-    check-in while a device is enrolled on a school day, folded unless the address or the
-    caller asks for it unfolded."""
+    said: str | None = None,
+    status_code: int = 200,
+) -> Drawn:
+    """The opening question over the list as it stands: the list, the way to her week, and
+    Make changes beside All good!. With drafts it says they are not saved and offers to
+    resume or discard them, and All good! is not offered. A day with no check-in to make
+    shows only the way back, and a list that cannot be read says so. ``said`` is what the
+    page says of an All good! that was stopped."""
+    count = changes(look, carried)
+    return Drawn(
+        "question",
+        {
+            "title": QUESTION,
+            "rows": [row_shown(look, row, at) for at, row in enumerate(look.check_in.rows)],
+            "unreadable": unreadable_shown(look),
+            "cannot_read_one": CANNOT_READ_ONE,
+            "not_possible": CANNOT_READ_LIST if not_possible(look.check_in) else None,
+            "no_check_in": not look.check_in.rows,
+            "not_saved": NOT_SAVED_YET if count else None,
+            "count": CHANGES.format(count=count_words(count).capitalize()) if count else None,
+            "resume": "update" if carried.page.picked else "picker",
+            "said": said,
+        },
+        carried,
+        status_code=status_code,
+    )
+
+
+def picker_drawn(look: Look, carried: Carried) -> Drawn:
+    """The picker: the same rows, each with its round control, and the count of the picked."""
+    listed = look.check_in.listed
+    picked = [name for name in carried.page.picked if name in listed]
+    return Drawn(
+        "picker",
+        {
+            "title": PICKER,
+            "rows": [
+                {**row_shown(look, row, at), "picked": row.assignment_id in picked}
+                for at, row in enumerate(look.check_in.rows)
+            ],
+            "unreadable": unreadable_shown(look),
+            "cannot_read_one": CANNOT_READ_ONE,
+            "count": PICKED.format(count=count_words(len(picked)).capitalize()) if picked else None,
+            "counts": [
+                PICKED.format(count=count_words(count).capitalize())
+                for count in range(1, len(look.check_in.rows) + 1)
+            ],
+        },
+        replace(carried, came_from="picker"),
+        cards=frozenset({"p"}),
+    )
+
+
+def update_drawn(
+    state: ApplicationState,
+    look: Look,
+    carried: Carried,
+    *,
+    problems: Mapping[str, str] | None = None,
+    said: str | None = None,
+    step_problem: str | None = None,
+    single: bool = False,
+    status_code: int = 200,
+) -> Drawn:
+    """The update page: one card for each picked assignment and one Save. Only a
+    one-assignment card opened from a result row offers that row's Undo. ``problems``
+    says what a refused Save found on a card, ``said`` what the page says above them, and
+    ``step_problem`` what the record said of a next step it will not keep. A page opened
+    as one assignment's card stays that card through every redrawing."""
+    single = single or carried.came_from == "card"
+    at_of = {row.assignment_id: at for at, row in enumerate(carried_rows(carried.page))}
+    cards = []
+    for name in carried.page.picked:
+        row = look.row(name)
+        if row is None:
+            continue
+        cards.append(
+            card_shown(
+                state,
+                look,
+                row,
+                at_of[name],
+                carried.drafts.get(name),
+                (problems or {}).get(name),
+                saved_row(state, carried.opened_from, name) if single else None,
+            )
+        )
+    return Drawn(
+        "update",
+        {
+            "title": UPDATE,
+            "help": HELP,
+            "cards": cards,
+            "said": said,
+            "step_problem": step_problem,
+            "quick": QUICK_WORDS,
+            "more": MORE_WORDS,
+            "single": single,
+            "live": {
+                "back-to-not-yet": BACK_TO_NOT_YET,
+                "off-the-list": OFF_THE_LIST,
+                "not-yet": WORK_WORDS[NOT_YET],
+                "to-turn-in": NEEDS_HAND_IN,
+            },
+        },
+        replace(carried, came_from="card" if single else "update"),
+        cards=frozenset(carried.page.picked),
+        status_code=status_code,
+    )
+
+
+def rebased(draft: Draft, row: Row) -> Draft:
+    """A draft kept over a row that changed elsewhere: a square she left as it was drawn,
+    and a turn-in answer equal to the one the card was drawn over, are no answers of hers,
+    so they follow what stands. Only what she changed stays an answer."""
+    done = row.work == DONE
+    finished = draft.finished
+    if draft.over_done != done and draft.finished == draft.over_done:
+        finished = done
+    quick, more = draft.quick, draft.more
+    if draft.over_hand_in != row.hand_in:
+        quick = row.hand_in if quick == draft.over_hand_in else quick
+        more = None if more == draft.over_hand_in else more
+    return replace(
+        draft, over_done=done, over_hand_in=row.hand_in, finished=finished, quick=quick, more=more
+    )
+
+
+def answer_words(row: Row, said: Untouched | Intent | str | None) -> str:
+    """Her answer on a changed row, as the statuses it would leave standing."""
+    if not isinstance(said, Intent):
+        return status_words(row.work, row.hand_in).replace(" \N{MIDDLE DOT} ", ", ")
+    work = row.work if said.work is None else said.work
+    hand_in = row.hand_in if said.hand_in is None else said.hand_in
+    return status_words(work, hand_in).replace(" \N{MIDDLE DOT} ", ", ")
+
+
+def changed_drawn(
+    look: Look,
+    carried: Carried,
+    difference: Difference | None,
+    *,
+    status_code: int = status.HTTP_409_CONFLICT,
+) -> Drawn:
+    """The changed page: nothing was saved. It carries the list as it stands, with her
+    drafts kept. A changed row she had answered shows what Blossom has beside her answer,
+    for her to keep hers or use Blossom's; a new row is marked; a draft whose assignment
+    cannot be read or has left the record is named as one that cannot be saved, and only
+    then left out of the form."""
+    lost = [name for name in carried.drafts if look.row(name) is None]
+    on_record = {item.assignment_id: item.title for item in look.everything.assignments}
+    drafts = {name: draft for name, draft in carried.drafts.items() if name not in lost}
+    if difference is not None:
+        for name in (*difference.changed, *difference.gone):
+            row = look.row(name)
+            if name in drafts and row is not None:
+                drafts[name] = rebased(drafts[name], row)
+    conflicts = set(carried.conflicts)
+    new: frozenset[str] = frozenset()
+    if difference is not None:
+        new = frozenset(difference.new)
+        conflicts = {
+            name
+            for name in (*difference.changed, *difference.gone)
+            if name in drafts and isinstance(says(look, name, drafts[name]), Intent | str)
+        }
+    fresh = replace(
+        carried,
+        page=page_from(look, tuple(name for name in carried.page.picked if name not in lost)),
+        drafts=drafts,
+        conflicts=frozenset(conflicts),
+    )
+    at_of = {row.assignment_id: at for at, row in enumerate(carried_rows(fresh.page))}
+    both = []
+    for name in sorted(conflicts & at_of.keys(), key=at_of.__getitem__):
+        row = look.row(name)
+        if row is None:
+            continue
+        both.append(
+            {
+                "at": at_of[name],
+                "title": row.assignment.title,
+                "course": row.assignment.course,
+                "now": status_words(row.work, row.hand_in).replace(" \N{MIDDLE DOT} ", ", "),
+                "hers": answer_words(row, says(look, name, drafts[name])),
+            }
+        )
+    unsaved = [name for name in lost if name not in on_record]
+    return Drawn(
+        "changed",
+        {
+            "title": LIST_CHANGED,
+            "both": both,
+            "rows": [
+                {**row_shown(look, row, at), "new": row.assignment_id in new}
+                for at, row in enumerate(look.check_in.rows)
+            ],
+            "unreadable": [on_record[name] for name in lost if name in on_record],
+            "cannot_read_one": CANNOT_READ_ONE,
+            "cannot_be_saved": CANNOT_BE_SAVED.format(count=count_words(len(unsaved)).capitalize())
+            if unsaved
+            else None,
+        },
+        fresh,
+        status_code=status_code,
+    )
+
+
+def leave_drawn(state: ApplicationState, look: Look, carried: Carried, to: str) -> Drawn:
+    """The page that asks before she leaves with unsaved answers, and says whether she is
+    checked in. Keep editing is its first button, so Enter keeps her answers."""
+    record = look.record
+    return Drawn(
+        "leave",
+        {
+            "title": LEAVE,
+            "said": NOT_CHECKED_IN
+            if record is None
+            else STILL_CHECKED_IN.format(time=time_of(state, record.checked_in_at)),
+            "keep": "update" if carried.came_from in ("update", "card") else "picker",
+            "leave": LEAVE_TO[to],
+        },
+        carried,
+    )
+
+
+def earlier_drawn(look: Look, carried: Carried) -> Drawn:
+    """The page for a form of another day: it cannot check her in for today. One link reads
+    whether that day's save was kept, and one starts today's check-in."""
+    then = WEEKDAYS[carried.page.day.weekday()]
+    return Drawn(
+        "earlier",
+        {
+            "title": EARLIER_DAY.format(then=then, today=WEEKDAYS[look.today.weekday()]),
+            "see": SEE_IF_SAVED.format(then=then),
+            "see_href": address(OUTCOME, key=carried.key) if carried.key else None,
+        },
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def refused_drawn(carried: Carried | None, *, status_code: int) -> Drawn:
+    """The certain refusal: that didn't save, and nothing was changed. With her drafts it
+    offers Save under a new key and Make changes; a form that could not be read has none."""
+    return Drawn("refused", {"title": DID_NOT_SAVE}, carried, status_code=status_code)
+
+
+def result_drawn(
+    state: ApplicationState, look: Look, receipt: Receipt | None, *, every: bool
+) -> Drawn:
+    """The result: that she is checked in and when, the rows saved in the check-in with
+    what was saved and, apart, what Blossom has when that differs, the work still to turn
+    in, and the ways on. A receipt of another day shows that save's own time and rows."""
+    today = look.today
+    other_day = receipt is not None and receipt.day != today
+    title = CHECKED_IN_TITLE
+    line: str | None = None
+    if receipt is not None and other_day:
+        title = OTHER_DAY_SAVED.format(then=WEEKDAYS[receipt.day.weekday()])
+        line = f"{spoken_day(receipt.day, today)}, {time_of(state, receipt.at)}"
+        saved = tuple(row for row in receipt.rows if row.undone_at is None)
+    elif look.record is None:
+        title = SAVED_ALONE
+        saved = look.saved
+    else:
+        line = time_of(state, look.record.checked_in_at)
+        saved = look.saved
+    standing = (look.row(item.assignment_id) for item in look.everything.assignments)
+    rows = []
+    for one in saved:
+        row = look.row(one.assignment_id)
+        if row is None:
+            continue
+        work, hand_in = saved_then(state, one)
+        then = status_words(
+            row.work if work is None else work, row.hand_in if hand_in is None else hand_in
+        )
+        stands = status_words(row.work, row.hand_in)
+        words = row_words(row, today)
+        card = f"{CARD}/{segment(one.assignment_id)}"
+        rows.append(
+            {
+                "title": words.title,
+                "course": words.course,
+                "due": words.due,
+                "chips": chips(*then.split(" \N{MIDDLE DOT} ")),
+                "now": chips(*stands.split(" \N{MIDDLE DOT} ")) if stands != then else None,
+                "href": address(card, saved=one.save_key),
+                "options": {
+                    "add": address(card, saved=one.save_key, turn_in="add"),
+                    "update": address(card, saved=one.save_key, turn_in="update"),
+                }
+                if row.work == DONE and row.hand_in in (None, UNKNOWN)
+                else None,
+            }
+        )
+    return Drawn(
+        "result",
+        {
+            "title": title,
+            "time": line,
+            "rows": rows if every else rows[:SAVED_SHOWN],
+            "show_all": SHOW_ALL.format(count=count_words(len(rows)))
+            if len(rows) > SAVED_SHOWN and not every
+            else None,
+            "show_all_href": address(
+                RESULT if receipt else HOME, key=receipt.key if receipt else None, all="1"
+            ),
+            "to_turn_in": [
+                row.assignment.title
+                for row in standing
+                if row is not None and row.hand_in == NEEDS_HAND_IN
+            ],
+            "to_turn_in_href": TO_TURN_IN_PAGE,
+            "unreadable": unreadable_shown(look),
+            "cannot_read_one": CANNOT_READ_ONE,
+            "may_change": not other_day,
+        },
+        Carried(page=page_from(look, ()), drafts={}),
+    )
+
+
+def week_card(state: ApplicationState, found: Evaluation) -> dict[str, object]:
+    """What the check-in's place on her week holds at one evaluation: the card while a
+    check-in is pending, that a check-in is not possible, or the time and the way to the
+    result once she is checked in."""
+    record = found.record
+    return {
+        "card": {"title": CARD_TITLE, "start": HOME}
+        if pending(found.check_in, checked_in=found.checked_in)
+        else None,
+        "not_possible": NOT_POSSIBLE
+        if not_possible(found.check_in) and not found.checked_in
+        else None,
+        "checked_in": None
+        if record is None
+        else {
+            "said": CHECKED_IN_AT.format(time=time_of(state, record.checked_in_at)),
+            "href": HOME,
+        },
+    }
+
+
+def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[str, object]:
+    """The check-in's part of her week, from an evaluation made as the page is drawn: the
+    card while a check-in is pending, the time and the way to the result once she is
+    checked in, that a check-in is not possible when no row can be read, and the reminders
+    controls."""
     asked = request.query_params.get("check_in")
-    opened = asked == "open" if unfolded is None else unfolded
     found = evaluate(state, today)
     key = state.push_key
     return {
-        "still_open": None,
-        "block": block_of(
-            found, today, unfolded=opened, said=review_said(request.query_params) if opened else ()
-        ),
+        **week_card(state, found),
         "status": STATUS,
         "script": SCRIPT,
+        "style": STYLE,
         "reminders": {
             "anchor": REMINDERS_ANCHOR,
             "enrolled": found.device is not None,
@@ -406,155 +1329,471 @@ def her_week(
             "home_screen": HOME_SCREEN,
             "failed": DID_NOT_GO_THROUGH,
             "public_key": "" if key is None else public_key_text(key_from_text(key)),
-            "remind": f"{router.prefix}/remind",
-            "test": f"{router.prefix}/test",
-            "stop": f"{router.prefix}/stop",
+            "remind": f"{HOME}/remind",
+            "test": f"{HOME}/test",
+            "stop": f"{HOME}/stop",
             "stopped": address(WEEK_PAGE, check_in="stopped"),
             "week": WEEK_PAGE,
         },
     }
 
 
-def status_now(state: ApplicationState, asking: str | None, unfolded: bool) -> dict[str, object]:
+def status_now(state: ApplicationState, asking: str | None) -> dict[str, object]:
     """The status answer at one reading of the record, with this device's asking remembered."""
     today = state.clock.today()
     found = evaluate(state, today)
     kept(state).note_refresh(asking, state.real_clock.now())
-    block = block_of(found, today, unfolded=unfolded)
     this_device = found.device is not None and asking == found.device.device_id
+    block = templates.get_template(PARTIAL).render(part="card", check_in=week_card(state, found))
     return {
         "day": today.isoformat(),
+        "version": found.day.version,
         "enrolled": found.device is not None,
         "this_device": this_device,
-        "line": None if block is None else block["line"],
-        "open": len(found.check_in.open) if found.shown else 0,
-        "done": found.shown and found.completed and not found.check_in.open,
+        "pending": pending(found.check_in, checked_in=found.checked_in),
+        "checked_in": found.checked_in,
+        "block": block,
         "badge": badge(
             found.check_in,
             enrolled=this_device,
             reminded=found.day.reminded_at is not None,
-            completed=found.completed,
+            checked_in=found.checked_in,
         ),
-        "block": ""
-        if block is None
-        else templates.get_template(PARTIAL).render(part="block", block=block).strip(),
     }
 
 
 @hers.get("/status")
 async def check_in_status(request: Request, state: State) -> JSONResponse:
     """What her page's script asks for on load and when the page comes back into view: the
-    day, whether a device is enrolled and whether it is this one, the folded line, how many
-    rows are open, whether the check-in is done, the badge, and the check-in as the server
-    draws it, unfolded when ``unfolded=1``. On a weekend, or with no device, there is no
-    line, nothing open, no badge and no block. The badge is 1 only by the rule and only for
-    the enrolled device: a refresh never raises it, and any other device, or one that names
-    no subscription, is answered 0."""
+    day and its check-in version, whether a device is enrolled and whether it is this one,
+    whether a check-in is pending, whether she is checked in, the check-in's place on her
+    week as that page draws it, and the badge. The badge is 1 only by the rule and
+    only for the enrolled device: a refresh never raises it, and any other device, or one
+    that names no subscription, is answered 0."""
     header = request.headers.get(DEVICE_HEADER, "")
     asking = header if DEVICE_ID.fullmatch(header) else None
-    unfolded = request.query_params.get("unfolded") == "1"
     async with state.decision_lock:
-        answer = await worker_to_the_end(lambda: status_now(state, asking, unfolded))
+        answer = await worker_to_the_end(lambda: status_now(state, asking))
     return JSONResponse(answer)
 
 
-def review_read(fields: Mapping[str, str]) -> tuple[date, list[tuple[str, str | None, str]]] | None:
-    """Her review form as its day and the rows it showed, or ``None`` when either cannot be
-    read: a day that is no date, or rows that are not a bounded list of an assignment's id,
-    the id of a report or none, and a row's digest."""
-    shown = fields.get("shown", "")
-    if len(shown.encode("utf-8")) > SHOWN_BYTES:
-        return None
-    try:
-        day = date.fromisoformat(fields.get("day", ""))
-        read = json.loads(shown)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(read, list) or len(read) > SHOWN_ROWS:
-        return None
-    rows: list[tuple[str, str | None, str]] = []
-    for row in read:
-        if not isinstance(row, list) or len(row) != 3:
-            return None
-        name, standing, seen = row
-        if not (isinstance(name, str) and isinstance(seen, str)):
-            return None
-        if not (standing is None or isinstance(standing, str)):
-            return None
-        if max(len(name), len(seen), len(standing or "")) > ID_LENGTH:
-            return None
-        rows.append((name, standing, seen))
-    return day, rows
+def to_result(key: str) -> RedirectResponse:
+    """The answer to an accepted Save or All good!: on to the result its key names."""
+    return RedirectResponse(address(RESULT, key=key), status_code=status.HTTP_303_SEE_OTHER)
 
 
-def review_now(
-    state: ApplicationState, day: date, shown: Sequence[tuple[str, str | None, str]]
-) -> Reviewed:
-    """Her review press, under the decision lock: what the form may acknowledge of the
-    check-in as it stands, the acknowledgments, then the completion check, all under one hold
-    of the record's lock, so the three are about one record."""
-    store = kept(state)
+def to(place: str) -> RedirectResponse:
+    """The answer to a press that only leaves: on to another address."""
+    return RedirectResponse(place, status_code=status.HTTP_303_SEE_OTHER)
+
+
+def card_press(carried: Carried, verb: str, at: int) -> Carried:
+    """What a press on one card does to the form, and nothing else: Skip takes the card off
+    the page and keeps its drafts set aside; "Undo my changes" drops its drafts; "Clear
+    turn-in answer" drops both turn-in answers and keeps the square; "Keep mine" and "Use
+    Blossom's" settle a changed row, the second by dropping her answer."""
+    rows = carried_rows(carried.page)
+    if at >= len(rows):
+        return carried
+    name = rows[at].assignment_id
+    drafts = dict(carried.drafts)
+    page = carried.page
+    conflicts = carried.conflicts
+    if verb == "skip":
+        page = replace(page, picked=tuple(one for one in page.picked if one != name))
+    elif verb == "undo":
+        drafts.pop(name, None)
+    elif verb == "clear" and name in drafts:
+        drafts[name] = replace(drafts[name], drawn=True, quick=None, more=None, next_step="")
+    elif verb in ("mine", "blossoms"):
+        conflicts = conflicts - {name}
+        if verb == "blossoms":
+            drafts.pop(name, None)
+    return replace(carried, page=page, drafts=drafts, conflicts=conflicts)
+
+
+def page_drawn(request: Request, state: ApplicationState, carried: Carried) -> Response:
+    """The page a press asks for, drawn from what its form carried; nothing is written.
+
+    The key is looked up first: a form whose save was kept goes to its result. A form of
+    another day is told so. A form that is not of this version, list and record gets the
+    changed page with her drafts. Then the press: the picker, the update page, the opening
+    question, a card's own press, a changed row settled, or a link out, which asks first
+    when she has picked or answered anything. While a changed row is not settled, only the
+    opening question, leaving and discarding are open; every other press draws the changed
+    page again.
+    """
     today = state.clock.today()
-    with state.project_state.exclusively():
-        check_in = evaluate(state, today, record=False).check_in
-        reviewed = reviewed_rows(check_in, form_day=day, today=today, shown=shown)
-        if reviewed.acknowledge:
-            store.acknowledge(today, reviewed.acknowledge, state.real_clock.now())
-        evaluate(state, today)
-    return reviewed
+    if isinstance(saves_of(state).outcome(carried.key), SavedAlready):
+        return to_result(carried.key)
+    look = look_at(state, today, tuple(row.assignment_id for row in carried_rows(carried.page)))
+    if carried.page.day != today:
+        return draw(request, state, earlier_drawn(look, carried))
+    difference = compare(carried.page, look.check_in, look.everything, version=look.version)
+    if not difference.same:
+        return draw(request, state, changed_drawn(look, carried, difference))
+    pressed = GO.fullmatch(carried.go)
+    verb, which = (pressed[1], pressed[2] or "") if pressed else ("", "")
+    if which.isdigit():
+        carried = card_press(carried, verb, int(which))
+    drafted = changes(look, carried)
+    checked_in = look.record is not None
+    if carried.conflicts and verb not in ("leave", "discard", "open"):
+        return draw(request, state, changed_drawn(look, carried, None, status_code=200))
+    if verb == "leave" and which in LEAVE_TO:
+        if drafted or carried.page.picked:
+            return draw(request, state, leave_drawn(state, look, carried, which))
+        return to(LEAVE_TO[which])
+    if verb == "discard":
+        carried = Carried(page=page_from(look, ()), drafts={})
+        drafted = 0
+    settled = verb in ("again", "mine", "blossoms", "changed") and checked_in
+    if verb in ("picker", "pick") or (settled and not carried.page.picked):
+        return draw(request, state, picker_drawn(look, carried))
+    if (settled or verb in ("next", "update", "skip", "undo", "clear")) and carried.page.picked:
+        return draw(request, state, update_drawn(state, look, carried))
+    if verb == "next":
+        return draw(request, state, picker_drawn(look, carried))
+    if checked_in:
+        if drafted:
+            return draw(request, state, leave_drawn(state, look, carried, "home"))
+        return to(HOME)
+    return draw(request, state, question_drawn(state, look, carried))
 
 
-@hers.post("/review", response_class=HTMLResponse, include_in_schema=False)
-async def review(request: Request, state: State) -> Response:
-    """Her "I reviewed the rest" press. The form carries the day its page was drawn for and
-    the rows it showed. A row is acknowledged only when the form is today's, the row is
-    still open, and what stands is what the form showed; nothing is written to her reports.
-    The answer is her week with the check-in unfolded, told by small numbers how many rows
-    changed or were added meanwhile, or that the page was from another day. A form that
-    cannot be read reviews nothing, 422. A write the file refuses acknowledges nothing,
-    500, and says the check-in is still open. When the trial page's switch is set, the
-    acknowledgments are written and this one answer is a bare 503 that says so."""
-    fields, whole = await fields_of(request, REVIEW_FIELDS)
-    read = review_read(fields) if whole else None
-    if read is None:
-        return await asyncio.to_thread(
-            lambda: student_page(
-                request,
-                state,
-                problem=FORM_NOT_READ,
-                pressed=True,
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                check_in=lambda today: her_week(request, state, today, unfolded=True),
-            )
-        )
-    day, shown = read
-    try:
-        async with state.decision_lock:
-            reviewed = await worker_to_the_end(lambda: review_now(state, day, shown))
-    except (sqlite3.Error, StoreBusy, WriterBusy) as error:
-        return unavailable_page(
+@hers.get("", response_class=HTMLResponse, include_in_schema=False)
+async def check_in_home(request: Request, state: State) -> Response:
+    """The check-in's own address: the opening question over today's list, or the result
+    once she is checked in. A weekend, or a day with no list, shows the way back to her
+    week and no check-in button."""
+
+    def drawn() -> Response:
+        look = look_at(state, state.clock.today())
+        if look.record is not None:
+            every = request.query_params.get("all") == "1"
+            return draw(request, state, result_drawn(state, look, None, every=every))
+        return draw(
             request,
             state,
-            error,
-            heading=REVIEW_NOT_SAVED,
-            alert=STILL_OPEN,
-            again=None,
-            ways_back=[ReturnLink(WEEK_PAGE, "Back to my week")],
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            question_drawn(state, look, Carried(page=page_from(look, ()), drafts={})),
         )
-    if kept(state).take_drop():
-        return PlainTextResponse(DROPPED, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
-    return RedirectResponse(
-        address(
-            WEEK_PAGE,
-            fragment=CHECK_IN_ANCHOR,
-            check_in="open",
-            changed=str(min(len(reviewed.changed), SHOWN_ROWS)) if reviewed.changed else None,
-            added=str(min(len(reviewed.added), SHOWN_ROWS)) if reviewed.added else None,
-            stale=reviewed.stale,
-        ),
-        status_code=status.HTTP_303_SEE_OTHER,
+
+    return await asyncio.to_thread(drawn)
+
+
+@hers.post("/page", response_class=HTMLResponse, include_in_schema=False)
+async def check_in_page(request: Request, state: State) -> Response:
+    """Every press that only draws: the picker, the update page, the changed page, the
+    page that asks before leaving. It writes nothing. A form these pages do not make is
+    refused, 422."""
+    carried = await carried_of(request)
+    if carried is None:
+        return draw(
+            request, state, refused_drawn(None, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
+        )
+    return await asyncio.to_thread(lambda: page_drawn(request, state, carried))
+
+
+def dropped(request: Request, state: ApplicationState) -> HTMLResponse:
+    """The answer the trial page's switch puts in place of one: a bare 503 with its
+    sentence and the way back to her week. The write it follows was made."""
+    return draw(
+        request,
+        state,
+        Drawn("dropped", {"title": DROPPED}, status_code=status.HTTP_503_SERVICE_UNAVAILABLE),
     )
+
+
+def save_now(request: Request, state: ApplicationState, carried: Carried) -> Response:
+    """Her Save, under the decision lock: the store's one transaction, and the page its
+    outcome asks for. A kept save goes to its result. A stopped key, a refused card and
+    words the record will not keep draw the update page again with every draft; a changed
+    record draws the changed page; another day's form is told so; and a refusal that is
+    certain says that nothing was changed. A form with a changed row she has not settled
+    is never saved: the changed page is drawn again."""
+    today = state.clock.today()
+    saves = saves_of(state)
+    picked = carried.page.picked
+    cards = {name: carried.drafts.get(name, Draft()).inputs() for name in picked}
+    also = tuple(row.assignment_id for row in carried_rows(carried.page))
+    if carried.conflicts:
+        if isinstance(saves.outcome(carried.key), SavedAlready):
+            return to_result(carried.key)
+        look = look_at(state, today, also)
+        if carried.page.day != today:
+            return draw(request, state, earlier_drawn(look, carried))
+        difference = compare(carried.page, look.check_in, look.everything, version=look.version)
+        return draw(
+            request, state, changed_drawn(look, carried, None if difference.same else difference)
+        )
+    step_problem: str | None = None
+    try:
+        outcome = saves.save(
+            carried.key,
+            carried.page,
+            cards,
+            read=lambda: read_everything(state.project_state, state.project_state, also=also),
+            now=state.real_clock.now(),
+            today=today,
+        )
+    except TextRefused as refusal:
+        outcome = None
+        step_problem = words_refused(refusal, next_action=True)
+    except (CouldNotSave, sqlite3.Error, StoreBusy, WriterBusy):
+        return draw(
+            request,
+            state,
+            refused_drawn(carried, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR),
+        )
+    if isinstance(outcome, SaveWritten | SavedAlready):
+        if isinstance(outcome, SaveWritten) and kept(state).take_drop():
+            return dropped(request, state)
+        return to_result(outcome.receipt.key)
+    look = look_at(state, today, also)
+    unprocessable = status.HTTP_422_UNPROCESSABLE_CONTENT
+    if step_problem is not None:
+        return draw(
+            request,
+            state,
+            update_drawn(
+                state, look, carried, step_problem=step_problem, status_code=unprocessable
+            ),
+        )
+    if isinstance(outcome, KeyStopped):
+        return draw(
+            request,
+            state,
+            update_drawn(
+                state, look, carried, said=STOPPED_SAID, status_code=status.HTTP_409_CONFLICT
+            ),
+        )
+    if isinstance(outcome, CardsRefused):
+        problems = {name: CARD_REFUSALS[reason] for name, reason in outcome.cards}
+        return draw(
+            request,
+            state,
+            update_drawn(state, look, carried, problems=problems, status_code=unprocessable),
+        )
+    if isinstance(outcome, ListChanged):
+        if outcome.difference.day:
+            return draw(request, state, earlier_drawn(look, carried))
+        difference = compare(carried.page, look.check_in, look.everything, version=look.version)
+        return draw(request, state, changed_drawn(look, carried, difference))
+    code = unprocessable if isinstance(outcome, Malformed) else status.HTTP_409_CONFLICT
+    return draw(
+        request,
+        state,
+        refused_drawn(
+            carried if isinstance(outcome, NotSaved | Malformed) else None, status_code=code
+        ),
+    )
+
+
+@hers.post("/save", response_class=HTMLResponse, include_in_schema=False)
+async def save(request: Request, state: State) -> Response:
+    """Her Save: everything the picked cards say, once, or nothing. The answer to a kept
+    save is a 303 to its result; when the trial page's switch is set, the write is made
+    and this one answer is a 503 page that says so."""
+    carried = await carried_of(request)
+    if carried is None:
+        return draw(
+            request, state, refused_drawn(None, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
+        )
+    async with state.decision_lock:
+        return await worker_to_the_end(lambda: save_now(request, state, carried))
+
+
+def all_good_now(request: Request, state: ApplicationState, carried: Carried) -> Response:
+    """Her All good!, under the decision lock: one check-in over exactly the list the page
+    showed, and no homework report. With drafts in the form it is not offered, so the
+    opening question is drawn again and nothing is written."""
+    today = state.clock.today()
+    saves = saves_of(state)
+    also = tuple(row.assignment_id for row in carried_rows(carried.page))
+    if isinstance(saves.outcome(carried.key), SavedAlready):
+        return to_result(carried.key)
+    look = look_at(state, today, also)
+    if carried.page.day == today and changes(look, carried):
+        return draw(request, state, question_drawn(state, look, carried, status_code=409))
+    try:
+        outcome = saves.all_good(
+            carried.key,
+            replace(carried.page, picked=(), off_list=()),
+            read=lambda: read_everything(state.project_state, state.project_state),
+            now=state.real_clock.now(),
+            today=today,
+        )
+    except (CouldNotSave, sqlite3.Error, StoreBusy, WriterBusy):
+        return draw(
+            request,
+            state,
+            refused_drawn(None, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR),
+        )
+    if isinstance(outcome, SaveWritten | SavedAlready):
+        if isinstance(outcome, SaveWritten) and kept(state).take_drop():
+            return dropped(request, state)
+        return to_result(outcome.receipt.key)
+    look = look_at(state, today, also)
+    if isinstance(outcome, ListChanged):
+        if outcome.difference.day:
+            return draw(request, state, earlier_drawn(look, carried))
+        return draw(request, state, changed_drawn(look, carried, outcome.difference))
+    if isinstance(outcome, NoCheckIn):
+        return draw(request, state, question_drawn(state, look, carried, status_code=409))
+    if isinstance(outcome, KeyStopped):
+        return draw(
+            request,
+            state,
+            question_drawn(state, look, carried, said=STOPPED_ALONE, status_code=409),
+        )
+    return draw(request, state, refused_drawn(None, status_code=422))
+
+
+@hers.post("/all-good", response_class=HTMLResponse, include_in_schema=False)
+async def all_good(request: Request, state: State) -> Response:
+    """Her All good!: one check-in record and no homework report, accepted only over the
+    exact list the page showed. The answer is a 303 to the result; when the trial page's
+    switch is set, the write is made and this one answer is a 503 page that says so."""
+    carried = await carried_of(request)
+    if carried is None:
+        return draw(
+            request, state, refused_drawn(None, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
+        )
+    async with state.decision_lock:
+        return await worker_to_the_end(lambda: all_good_now(request, state, carried))
+
+
+@hers.get("/result", response_class=HTMLResponse, include_in_schema=False)
+async def result(request: Request, state: State) -> Response:
+    """The result a save key names, read from its receipt, so a reload, another device or
+    a link shows the same thing. A key with no receipt goes to the check-in's own address,
+    which shows the day as the record has it."""
+    key = request.query_params.get("key", "")
+
+    def drawn() -> Response:
+        receipt = saves_of(state).receipt(key)
+        if receipt is None:
+            return to(HOME)
+        also = tuple(row.assignment_id for row in receipt.rows)
+        look = look_at(state, state.clock.today(), also)
+        every = request.query_params.get("all") == "1"
+        return draw(request, state, result_drawn(state, look, receipt, every=every))
+
+    return await asyncio.to_thread(drawn)
+
+
+def outcome_word(found: object) -> str:
+    """What is kept under a key, as the one word the outcome answer says."""
+    if isinstance(found, SavedAlready):
+        return "saved"
+    return "stopped" if isinstance(found, KeyStopped) else "not_known"
+
+
+def outcome_answer(found: object, key: str) -> dict[str, str]:
+    """What a page's script is told of a key. A saved key comes with the address of its
+    result. A stopped key comes with a new key, made here and kept nowhere, for a fresh
+    Save of the same form; the server compares everything again when that Save arrives."""
+    word = outcome_word(found)
+    if word == "saved":
+        return {"outcome": word, "result": address(RESULT, key=key)}
+    if word == "stopped":
+        return {"outcome": word, "key": new_key()}
+    return {"outcome": word}
+
+
+@hers.get("/outcome", include_in_schema=False)
+async def outcome(request: Request, state: State) -> Response:
+    """What is kept under a save key: saved, stopped or not known. It only reads. A page's
+    script is answered in JSON. A browser is sent to the result of a saved key, and is
+    otherwise shown that Blossom is still checking, with Check again and Stop that save,
+    since a key with nothing kept proves nothing."""
+    key = request.query_params.get("key", "")
+    found = await asyncio.to_thread(lambda: saves_of(state).outcome(key))
+    if not wants_a_page(request):
+        return JSONResponse(outcome_answer(found, key))
+    if isinstance(found, SavedAlready):
+        return to_result(key)
+    if isinstance(found, Malformed):
+        return to(HOME)
+    return draw(
+        request,
+        state,
+        Drawn(
+            "checking",
+            {
+                "title": STOPPED_ALONE if isinstance(found, KeyStopped) else STILL_CHECKING,
+                "stopped": isinstance(found, KeyStopped),
+                "again": address(OUTCOME, key=key),
+                "key": key,
+            },
+        ),
+    )
+
+
+@hers.post("/stop-save", include_in_schema=False)
+async def stop_save(request: Request, state: State) -> Response:
+    """Her "Stop that save": settle a key whose save is not known to have arrived, in one
+    transaction. A save that was kept first answers its result and nothing is stopped; a
+    key stopped first refuses every later arrival. A page's script is answered in JSON; a
+    browser is sent to the result, or to what the outcome address shows of the key."""
+    form = await form_of(WithinBytes(request, BODY_BYTES), most_fields=FIELDS_CARRIED)
+    key = form.get("key", "")
+    if not isinstance(key, str) or len(key) > KEY_LENGTH:
+        key = ""
+    async with state.decision_lock:
+        found = await worker_to_the_end(
+            lambda: saves_of(state).stop(key, now=state.real_clock.now(), today=state.clock.today())
+        )
+    if not wants_a_page(request):
+        return JSONResponse(outcome_answer(found, key))
+    if isinstance(found, SavedAlready):
+        return to_result(key)
+    return to(HOME if isinstance(found, Malformed) else address(OUTCOME, key=key))
+
+
+@hers.get("/homework/{assignment_id}", response_class=HTMLResponse, include_in_schema=False)
+async def homework_card(request: Request, state: State, assignment_id: str) -> Response:
+    """The card of one assignment, on the list or off it, on any day: what Blossom has.
+    Opened from a result row, ``saved`` names that row's save, on any day the saves are
+    kept, and the card offers the Undo that save still has or says it was changed after.
+    ``turn_in=add`` opens it with "Not yet" chosen as a draft and the next step's field;
+    ``turn_in=update`` opens it as saved. Opening writes nothing."""
+    turn_in = request.query_params.get("turn_in")
+    key = request.query_params.get("saved", "")[:KEY_LENGTH]
+
+    def drawn() -> Response:
+        look = look_at(state, state.clock.today(), (assignment_id,))
+        row = look.row(assignment_id)
+        if len(assignment_id) > ID_LENGTH or row is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+        drafts: dict[str, Draft] = {}
+        if turn_in == "add" and row.work == DONE:
+            drafts[assignment_id] = replace(
+                first_draft(row), quick=NEEDS_HAND_IN, more=None, offered=True
+            )
+        carried = Carried(page=page_from(look, (assignment_id,)), drafts=drafts, opened_from=key)
+        return draw(request, state, update_drawn(state, look, carried, single=True))
+
+    return await asyncio.to_thread(drawn)
+
+
+@hers.post("/undo", include_in_schema=False)
+async def undo(request: Request, state: State) -> Response:
+    """Her Undo on a saved row: take back what one save wrote for one assignment, when
+    every part it wrote still stands, in one transaction. A stale or repeated Undo writes
+    nothing. Either way the answer is that assignment's card under the same save, which
+    shows what stands."""
+    form = await form_of(WithinBytes(request, BODY_BYTES), most_fields=FIELDS_CARRIED)
+    key, name = form.get("key", ""), form.get("assignment", "")
+    if not (isinstance(key, str) and isinstance(name, str)) or len(name) > ID_LENGTH:
+        return to(HOME)
+    async with state.decision_lock:
+        await worker_to_the_end(
+            lambda: saves_of(state).undo(
+                key[:KEY_LENGTH], name, now=state.real_clock.now(), today=state.clock.today()
+            )
+        )
+    return to(address(f"{CARD}/{segment(name)}", saved=key[:KEY_LENGTH]))
 
 
 async def subscription_of(request: Request) -> tuple[str, str, str] | None:
@@ -606,7 +1845,7 @@ async def remind(request: Request, state: State) -> JSONResponse:
 @hers.post("/stop", include_in_schema=False)
 async def stop(request: Request, state: State) -> Response:
     """Her "Stop reminders" press: remove the enrolled device. A form's press is sent back
-    to her week, which then shows no check-in; the page's script is answered in JSON."""
+    to her week; the page's script is answered in JSON."""
     async with state.decision_lock:
         await worker_to_the_end(kept(state).stop)
     if wants_a_page(request):
@@ -662,7 +1901,7 @@ def prepared(state: ApplicationState, via: str, *, test: bool) -> Ready | Sent:
             found.check_in,
             enrolled=device is not None,
             reminded=found.day.reminded_at is not None,
-            completed=found.completed,
+            checked_in=found.checked_in,
         )
         if decision != SEND:
             return Sent(decision, None, NOT_SENT[decision])
@@ -725,15 +1964,16 @@ async def send_reminder(state: ApplicationState, *, test: bool) -> Sent:
     """Send today's reminder, or a test message, to the enrolled device, and say what came
     of it.
 
-    A reminder is sent only when the rule says so: a device enrolled, a school day,
-    something open, the day not completed and not reminded already. A test needs a device
-    and a minute since the last. The send is three steps. Under the decision lock, the rule
-    is applied and, when it sends, the send is kept with its answer unknown and a reminder's
-    day is marked reminded. The lock is let go and the message is handed to the transport,
-    once. Under the lock again the answer is kept: a refused reminder clears the day's
-    mark, and a subscription that is gone removes the device if it is still the same one.
-    A transport that fails, or a request that ends before its answer, leaves the answer
-    unknown and the day reminded, so nothing is sent twice.
+    A reminder is sent only when the rule says so: a device enrolled, a school day, a
+    check-in pending with a row that can cause a reminder, and the day not reminded
+    already. A test needs a device and a minute since the last. The send is three steps.
+    Under the decision lock, the rule is applied and, when it sends, the send is kept with
+    its answer unknown and a reminder's day is marked reminded. The lock is let go and the
+    message is handed to the transport, once. Under the lock again the answer is kept: a
+    refused reminder clears the day's mark, and a subscription that is gone removes the
+    device if it is still the same one. A transport that fails, or a request that ends
+    before its answer, leaves the answer unknown and the day reminded, so nothing is sent
+    twice.
     """
     transport = state.push_transport
     if transport is None:
@@ -755,11 +1995,53 @@ async def send_reminder(state: ApplicationState, *, test: bool) -> Sent:
     return Sent(SEND, answer.outcome, said)
 
 
-@router.get("/script.js", include_in_schema=False)
+@router.post(SIGN_IN_ACTION, response_class=HTMLResponse, include_in_schema=False)
+async def sign_in_kept(request: Request, state: State) -> Response:
+    """The passphrase from a sign-in page that kept a check-in's fields. The try is the
+    sign-in's own, counted with every other from the device. A wrong one, or a wait,
+    shows the page again with the fields. A parent's goes to the parent's home, and the
+    fields are dropped. Hers draws the page the form came from, through the one function
+    that only draws: the key is looked up first, the day, list and record are compared
+    afresh, and whatever press the form was first sent with, a Save or an All good!
+    included, is not carried out. Fields these pages do not make are dropped, and the
+    sign-in answers as it does alone."""
+    fields = await fields_of(request, beside=1)
+    passphrase = "" if fields is None else fields.pop("passphrase", "")
+    carried = None if fields is None else carried_read(fields)
+    answer = await asyncio.to_thread(take_passphrase, request, state, passphrase, None)
+    if carried is None:
+        return answer
+    if answer.status_code != status.HTTP_303_SEE_OTHER:
+        waiting = answer.headers.get("retry-after")
+        return sign_in_page_keeping(
+            request,
+            carried,
+            status_code=answer.status_code,
+            problem=WRONG if waiting is None else WAIT,
+            headers=None if waiting is None else {"Retry-After": waiting},
+        )
+    if role_for(passphrase, state.settings) is not Principal.STUDENT:
+        return answer
+    request.state.household = Principal.STUDENT
+    again = replace(carried, go=draws_again(carried))
+    page = await asyncio.to_thread(lambda: page_drawn(request, state, again))
+    for cookie in answer.headers.getlist("set-cookie"):
+        page.headers.append("set-cookie", cookie)
+    return page
+
+
+@router.get(SCRIPT, include_in_schema=False)
 def script() -> Response:
     """The script her week loads on a check-in trial copy. It holds no data, so a parent
     may read it too."""
     return Response(SCRIPT_FILE.read_bytes(), media_type="text/javascript")
+
+
+@router.get(STYLE, include_in_schema=False)
+def style() -> Response:
+    """The style of the check-in's pages, served only on a check-in trial copy. It holds
+    no data, so a parent may read it too."""
+    return Response(STYLE_FILE.read_bytes(), media_type="text/css")
 
 
 router.include_router(hers)

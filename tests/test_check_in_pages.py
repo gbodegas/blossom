@@ -1,28 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
-"""Tests for the homework check-in on her week: the status answer, the review press, the
-rows' buttons, who may reach them, and that none of it is there with the trial off."""
+"""Tests for the pages of the homework check-in, with scripts off: every press is a plain
+form post built from the fields the page drew, and the tables are read back after it."""
 
 import hashlib
 import json
 import pathlib
 import re
-import sqlite3
-import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from functools import partial
 from html import unescape
+from html.parser import HTMLParser
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx2 import Response
 from jinja2 import Environment
 
-from blossom import check_in as rules
 from blossom.app import create_app
-from blossom.dependencies import ApplicationState
 from blossom.routes import check_in as routes
-from blossom.routes import student
+from blossom.routes.hand_in import NEXT_ACTION_TOO_LONG
 from blossom.routes.student import BAD_RETURN
 from blossom.settings import (
     CHECK_IN_TRIAL_VARIABLE,
@@ -31,48 +29,51 @@ from blossom.settings import (
     STUDENT_PASSPHRASE_VARIABLE,
     Settings,
 )
-from blossom.stores.check_in import CheckInStore, device_id_of
-from blossom.stores.project_state import Assignment, CouldNotSave
+from blossom.stores.check_in import CheckInStore
+from blossom.stores.check_in_saves import CheckInSaves
+from blossom.stores.project_state import Assignment
 from blossom.templating import page_templates
-from blossom.web_push import StandInTransport, check_in_address
 from tests.support import (
     HERS,
     SAME_ORIGIN,
     THEIRS,
     SetClock,
-    control_names,
     fixture_settings,
-    hidden,
-    names_not_led_by_their_words,
-    names_without_their_words,
     signed_in,
     state_of,
     store_of,
     with_clock,
+    with_real_clock,
     words,
 )
 
 PAGE = {"Accept": "text/html"}
 SECURE_ORIGIN = "https://testserver"
 """Where a trial copy's pages are reached: over TLS, so its Secure cookie comes back."""
-TODAY = date(2026, 8, 19)
-"""A Wednesday: a school day, and the day the fixtures are pinned to."""
-YESTERDAY = date(2026, 8, 18)
-NOON = datetime(2026, 8, 19, 16, 0, tzinfo=UTC)
-"""Noon of that day in the fixtures' zone."""
+TODAY = date(2026, 12, 14)
+"""A Monday: a school day."""
+TUESDAY = date(2026, 12, 15)
+AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
+"""4:03 PM of that Monday in the fixtures' zone."""
+LATER = datetime(2026, 12, 14, 22, 30, tzinfo=UTC)
 WEEK = "/student/due-this-week"
-UNFOLDED = f"{WEEK}?check_in=open"
-STATUS = "/student/check-in/status"
-REVIEW = "/student/check-in/review"
-ENDPOINT = "https://web.push.apple.com/made-up-subscription"
-"""A made-up address on the one push host the trial accepts. Nothing is ever sent to it."""
+HOME = "/student/check-in"
 ROUTES = (
+    ("GET", "/student/check-in"),
     ("GET", "/student/check-in/status"),
     ("POST", "/student/check-in/remind"),
     ("POST", "/student/check-in/test"),
     ("POST", "/student/check-in/stop"),
-    ("POST", "/student/check-in/review"),
+    ("POST", "/student/check-in/page"),
+    ("POST", "/student/check-in/save"),
+    ("POST", "/student/check-in/all-good"),
+    ("GET", "/student/check-in/result"),
+    ("GET", "/student/check-in/outcome"),
+    ("POST", "/student/check-in/stop-save"),
+    ("POST", "/student/check-in/undo"),
+    ("GET", "/student/check-in/homework/assignment-made-up-fractions"),
     ("GET", "/student/check-in/script.js"),
+    ("GET", "/student/check-in/style.css"),
 )
 """Every address the trial adds, with its method."""
 GUARDS = (
@@ -90,11 +91,11 @@ NEW_MARKUP = ("check-in", "check_in", "Reminders", "reminders", "Remind me", "sc
 """Ids, classes, words and tags only the trial writes."""
 
 
-def work(name: str, title: str, due: date | None = TODAY) -> Assignment:
+def work(name: str, title: str, course: str, due: date | None) -> Assignment:
     """One made-up assignment of Wren's."""
     return Assignment(
-        assignment_id=name,
-        course="Art",
+        assignment_id=f"assignment-made-up-{name}",
+        course=course,
         title=title,
         due_date=due,
         dependencies=[],
@@ -102,14 +103,116 @@ def work(name: str, title: str, due: date | None = TODAY) -> Assignment:
     )
 
 
-SKETCH = work("assignment-made-up-sketch", "Sketch of a fern")
-COLLAGE = work("assignment-made-up-collage", "Leaf collage")
-POSTER = work("assignment-made-up-poster", "Color wheel poster")
+MATH = work("fractions", "Fractions practice sheet", "Math", TODAY)
+HISTORY = work("timeline", "Bronze age timeline", "History", TUESDAY)
+SPELLING = work("spelling", "Spelling list", "English", date(2026, 12, 18))
+SCIENCE = work("plants", "Plant growth notes", "Science", date(2026, 12, 17))
+ADDED = work("map", "Map of the canal", "History", TUESDAY)
+
+
+@dataclass
+class Sheet:
+    """One form of a page as a browser holds it: where it goes, what it would send as it
+    stands, every control's name, and each button by the name it is read by."""
+
+    action: str = ""
+    sent: dict[str, str] = field(default_factory=dict)
+    names: set[str] = field(default_factory=set)
+    buttons: dict[str, tuple[str, str, str | None]] = field(default_factory=dict)
+
+    def at(self, item: Assignment) -> int:
+        """The position of an assignment among the rows the form carries."""
+        carried = [row[0] for row in json.loads(self.sent["rows"])]
+        return carried.index(item.assignment_id)
+
+
+class _Forms(HTMLParser):
+    """Reads a page's forms the way a browser does: a control belongs to the form it
+    names, or to the one it is inside."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.forms: dict[str, Sheet] = {}
+        self._inside: str | None = None
+        self._count = 0
+        self._button: tuple[str, str, str, str | None, str | None] | None = None
+        self._text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        given = {name: value or "" for name, value in attrs}
+        if tag == "form":
+            self._count += 1
+            self._inside = given.get("id") or f"#{self._count}"
+            self.forms.setdefault(self._inside, Sheet()).action = given.get("action", "")
+            return
+        owner = given.get("form") or self._inside
+        if owner is None:
+            return
+        sheet = self.forms.setdefault(owner, Sheet())
+        if tag == "input" and "name" in given:
+            sheet.names.add(given["name"])
+            if given.get("type") not in ("checkbox", "radio") or "checked" in given:
+                sheet.sent[given["name"]] = given.get("value", "")
+        elif tag == "button":
+            self._button = (
+                owner,
+                given.get("name", ""),
+                given.get("value", ""),
+                given.get("formaction"),
+                given.get("aria-label"),
+            )
+            self._text = []
+
+    def handle_data(self, data: str) -> None:
+        if self._button is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self._inside = None
+        elif tag == "button" and self._button is not None:
+            owner, name, value, formaction, label = self._button
+            said = label or " ".join(" ".join(self._text).split())
+            self.forms[owner].buttons[said] = (name, value, formaction)
+            self._button = None
+
+
+def sheet(page: Response | str, button: str) -> Sheet:
+    """The form of a page that holds the button read as ``button``."""
+    reader = _Forms()
+    reader.feed(page if isinstance(page, str) else page.text)
+    found = [one for one in reader.forms.values() if button in one.buttons]
+    assert len(found) == 1, (button, [list(one.buttons) for one in reader.forms.values()])
+    return found[0]
+
+
+def press(
+    client: TestClient,
+    form: Sheet,
+    button: str,
+    *,
+    tick: tuple[str, ...] = (),
+    untick: tuple[str, ...] = (),
+    choose: dict[str, str] | None = None,
+) -> Response:
+    """Press a button of a form as a browser with scripts off does: everything the form
+    would send, with these boxes ticked or emptied and these answers chosen or typed, each
+    of which must be a control the page drew."""
+    name, value, formaction = form.buttons[button]
+    data = dict(form.sent)
+    for one in (*tick, *untick, *(choose or {})):
+        assert one in form.names, (one, sorted(form.names))
+    data.update(dict.fromkeys(tick, "1"))
+    for one in untick:
+        data.pop(one, None)
+    data.update(choose or {})
+    if name:
+        data[name] = value
+    return client.post(formaction or form.action, data=data, headers=PAGE)
 
 
 def trial_settings() -> Settings:
-    """A trial copy's settings on the pinned school day; its state lands in the sample folder
-    under the test's own."""
+    """A trial copy's settings on the pinned Monday."""
     return fixture_settings(
         **{
             CHECK_IN_TRIAL_VARIABLE: "yes",
@@ -137,21 +240,37 @@ def device(app: object, passphrase: str | None = HERS) -> TestClient:
 
 @pytest.fixture
 def hers() -> Iterator[TestClient]:
-    """A running trial copy with her signed in, a device enrolled, and two made-up
-    assignments on record: one never reported, one Not yet since yesterday."""
+    """A running trial copy at 4:03 PM with her signed in and four made-up assignments:
+    Math at Not yet, History and Spelling with no update, Science Done and still to turn
+    in."""
     with device(create_app(trial_settings()), None) as client:
         signed_in(client, HERS)
-        store_of(client).upsert_assignments([SKETCH, COLLAGE])
-        store_of(client).report_status(
-            COLLAGE.assignment_id,
-            "not_yet",
-            "glue is drying",
-            expected_head=None,
-            now=datetime(2026, 8, 18, 20, 0, tzinfo=UTC),
-            today=YESTERDAY,
+        records = store_of(client)
+        records.upsert_assignments([MATH, HISTORY, SPELLING, SCIENCE])
+        before = datetime(2026, 12, 11, 20, 0, tzinfo=UTC)
+        friday = date(2026, 12, 11)
+        records.report_status(
+            MATH.assignment_id, "not_yet", None, expected_head=None, now=before, today=friday
         )
-        kept(client).enroll(ENDPOINT, "made-up-key", "made-up-secret", datetime.now(UTC))
+        records.report_status(
+            SCIENCE.assignment_id, "done", None, expected_head=None, now=before, today=friday
+        )
+        records.record_hand_in(
+            SCIENCE.assignment_id,
+            "needs_hand_in",
+            None,
+            None,
+            expected_head=None,
+            now=before,
+            today=friday,
+        )
+        with_real_clock(client, SetClock(TODAY, AT_403))
         yield client
+
+
+def saves(client: TestClient) -> CheckInSaves:
+    """The check-in's saves of a running trial copy."""
+    return CheckInSaves(store_of(client))
 
 
 def kept(client: TestClient) -> CheckInStore:
@@ -161,488 +280,1046 @@ def kept(client: TestClient) -> CheckInStore:
     return store
 
 
-def status_of(client: TestClient, endpoint: str | None = ENDPOINT) -> dict[str, object]:
-    """The status answer as her page's script reads it on the device ``endpoint`` belongs
-    to, the enrolled one unless told otherwise, or on one with no subscription."""
-    named = {} if endpoint is None else {routes.DEVICE_HEADER: device_id_of(endpoint)}
-    answer = client.get(STATUS, headers=named)
-    assert answer.status_code == 200, answer.text
-    read: dict[str, object] = answer.json()
-    return read
+def reports(client: TestClient, item: Assignment) -> list[str | None]:
+    """Every work report on record for an assignment, oldest first, as its status."""
+    return [one.status for one in store_of(client).student_reports(item.assignment_id)]
 
 
-def review_form(page: str) -> dict[str, str]:
-    """The review form of an unfolded check-in: the day and the rows it shows."""
-    form = page[page.index(f'action="{REVIEW}"') :]
-    return {"day": hidden(form, "day"), "shown": unescape(hidden(form, "shown"))}
+def hand_ins(client: TestClient, item: Assignment) -> list[str | None]:
+    """Every hand-in event on record for an assignment, oldest first, as its state."""
+    name = item.assignment_id
+    return [one.state for one in store_of(client).hand_in_chains([name]).get(name, [])]
 
 
-def drawn(client: TestClient) -> dict[str, str]:
-    """The review form of the check-in as her week draws it unfolded."""
-    page = client.get(UNFOLDED, headers=PAGE)
-    assert page.status_code == 200, page.text
-    return review_form(page.text)
+def everything_kept(client: TestClient) -> tuple[object, ...]:
+    """All that a press could have written, for a before and after comparison."""
+    return (
+        [
+            (reports(client, item), hand_ins(client, item))
+            for item in (MATH, HISTORY, SPELLING, SCIENCE)
+        ],
+        saves(client).record(TODAY),
+        saves(client).version(TODAY),
+        saves(client).saved_on(TODAY),
+    )
 
 
-def only(form: dict[str, str], *names: str) -> dict[str, str]:
-    """A review form that shows only the named assignments' rows."""
-    rows = [row for row in json.loads(form["shown"]) if row[0] in names]
-    return {"day": form["day"], "shown": json.dumps(rows)}
+def update_page(client: TestClient, *items: Assignment) -> Sheet:
+    """The update page for these assignments, reached as she does: the opening question,
+    Make changes, a pick for each, Next."""
+    opening = client.get(HOME, headers=PAGE)
+    button = "Make changes"
+    picker = sheet(press(client, sheet(opening, button), button), "Next")
+    picks = tuple(f"p.{picker.at(item)}" for item in items)
+    drawn = press(client, picker, "Next", tick=picks)
+    assert drawn.status_code == 200, drawn.text
+    return sheet(drawn, "Save")
 
 
-def names_of(client: TestClient) -> set[str]:
-    """The assignments acknowledged today."""
-    return {name for name, _ in kept(client).acknowledged(TODAY)}
-
-
-def row_form(page: str, assignment_id: str) -> dict[str, str]:
-    """The fields of one check-in row's update form."""
-    block = page[page.index('id="check-in"') :]
-    form = block[block.index(f"/student/actions/assignments/{assignment_id}/report") :]
-    form = form[: form.index("</form>")]
-    return {
-        "note": unescape(hidden(form, "note")),
-        "expected_report_id": hidden(form, "expected_report_id"),
-        "week": hidden(form, "week"),
-        "report_view": hidden(form, "report_view"),
-    }
-
-
-def test_the_unfolded_check_in_says_what_to_do_and_names_each_rows_buttons(
+def test_the_card_is_first_on_her_week_and_start_opens_the_opening_question(
     hers: TestClient,
 ) -> None:
-    folded = hers.get(WEEK, headers=PAGE).text
-    count = status_of(hers)["open"]
-    line = folded[folded.index('id="check-in-line"') :].split("</p>", 1)[0]
-    assert f"Today's check-in: {count} to look at." in unescape(line)
-    assert f'<a href="{UNFOLDED}#check-in">Open</a>' in line
-    assert 'id="check-in"' not in folded
-    page = hers.get(UNFOLDED, headers=PAGE).text
-    block = page[page.index('<section class="panel" id="check-in" tabindex="-1">') :]
-    block = block[: block.index("</section>")]
-    read = words(block)
-    assert read.startswith("Today's check-in Update anything that changed, then review the rest.")
-    assert "Art: Sketch of a fern Due today No update yet." in read
-    assert "Art: Leaf collage Due today Not yet, from Tuesday." in read
-    assert "This keeps your updates and notes as they are." in read
-    assert read.endswith("I reviewed the rest")
-    assert 'aria-label="Done: Sketch of a fern, Art"' in block
-    assert 'aria-label="Not yet: Sketch of a fern, Art"' in block
-    assert 'aria-label="Done: Leaf collage, Art"' in block
-    assert 'aria-label="Not yet: Leaf collage, Art"' not in block
-    assert 'aria-label="Change: your update on Leaf collage, Art"' in block
-    assert row_form(page, COLLAGE.assignment_id)["note"] == "glue is drying"
-    assert drawn(hers)["day"] == TODAY.isoformat()
-    assert page.index('id="check-in"') < page.index('id="today"')
-    assert page.index('id="today"') < page.index('id="reminders"') < page.index('id="help"')
-    assert '<script defer src="/student/check-in/script.js"></script>' in page
+    week = hers.get(WEEK, headers=PAGE).text
+    card = week[week.index('id="todays-check-in"') :]
+    card = card[: card.index("</section>")]
+    assert words(card).endswith("Time for your check-in Start")
+    assert f'href="{HOME}"' in card
+    assert week.index('id="todays-check-in"') < week.index("<h2")
+    opening = hers.get(HOME, headers=PAGE)
+    said = words(opening.text[opening.text.index('class="check-in"') :])
+    assert "> < Back Does this list look right? Fractions practice sheet Math" in said
+    for title in ("Bronze age timeline", "Spelling list", "Plant growth notes"):
+        assert title in said
+    assert "Math \N{MIDDLE DOT} Due today Not yet" in said
+    assert "Science \N{MIDDLE DOT} Due Thursday, December 17 Done Still to turn in" in said
+    assert "Find homework by week Make changes All good! Blossom does not" in said
+    assert everything_kept(hers) == everything_kept(hers)
 
 
-def test_a_later_review_keeps_the_earlier_acknowledgments(hers: TestClient) -> None:
-    form = drawn(hers)
-    first = hers.post(REVIEW, data=only(form, SKETCH.assignment_id))
-    assert first.status_code == 303
-    assert first.headers["location"].endswith("#check-in")
-    assert names_of(hers) == {SKETCH.assignment_id}
-    assert status_of(hers)["done"] is False
-    second = hers.post(REVIEW, data=drawn(hers))
-    assert second.status_code == 303
-    assert second.headers["location"] == f"{UNFOLDED}#check-in"
-    assert (SKETCH.assignment_id, None) in kept(hers).acknowledged(TODAY)
-    assert COLLAGE.assignment_id in names_of(hers)
-    after = status_of(hers)
-    assert (after["open"], after["done"], after["badge"]) == (0, True, 0)
-    reviewed = len(names_of(hers))
-    assert f"You updated 0 and reviewed {reviewed}." in hers.get(UNFOLDED, headers=PAGE).text
-    assert "Today's check-in: done." in str(after["line"])
-
-
-def test_an_old_page_cannot_acknowledge_what_it_never_showed_as_it_stands(
+def test_all_good_writes_one_check_in_and_no_report_and_reopening_keeps_its_time(
     hers: TestClient,
 ) -> None:
-    old = drawn(hers)
-    shown = {row[0] for row in json.loads(old["shown"])}
-    # On another device she updates one row; the record renames another and gains a third.
-    other = device(hers.app)
-    page = other.get(UNFOLDED, headers=PAGE).text
-    saved = other.post(
-        f"/student/actions/assignments/{SKETCH.assignment_id}/report",
-        data={**row_form(page, SKETCH.assignment_id), "status": "not_yet"},
-    )
-    assert saved.status_code == 303, saved.text
-    store_of(hers).upsert_assignments(
-        [COLLAGE.model_copy(update={"title": "Leaf and bark collage"}), POSTER]
-    )
-    pressed = hers.post(REVIEW, data=old)
-    assert pressed.status_code == 303
-    where = pressed.headers["location"]
-    assert where == f"{UNFOLDED}&changed=1&added=1#check-in"
-    untouched = shown - {SKETCH.assignment_id, COLLAGE.assignment_id}
-    assert names_of(hers) == untouched
-    answer = hers.get(where, headers=PAGE).text
-    assert "1 changed while you were looking." in answer
-    assert "1 was added while you were looking." in answer
-    block = words(answer[answer.index('id="check-in"') :])
-    assert "Art: Leaf and bark collage" in block
-    assert "Art: Color wheel poster" in block
-    # The same old form again, a form from yesterday, and a row no page showed.
-    assert hers.post(REVIEW, data=old).status_code == 303
-    assert names_of(hers) == untouched
-    stale = hers.post(REVIEW, data={**drawn(hers), "day": YESTERDAY.isoformat()})
-    assert stale.headers["location"] == f"{UNFOLDED}&stale=yesterday#check-in"
-    assert names_of(hers) == untouched
-    said = hers.get(stale.headers["location"], headers=PAGE).text
-    assert "That page was from yesterday. Here is today&#39;s check-in." in said
-    earlier = hers.post(REVIEW, data={**drawn(hers), "day": "2026-08-10"})
-    assert earlier.headers["location"] == f"{UNFOLDED}&stale=earlier#check-in"
-    strange = json.dumps([["assignment-on-no-list", None, "0" * 16]])
-    assert hers.post(REVIEW, data={"day": TODAY.isoformat(), "shown": strange}).status_code == 303
-    assert names_of(hers) == untouched
+    before = everything_kept(hers)[0]
+    form = sheet(hers.get(HOME, headers=PAGE), "All good!")
+    answered = press(hers, form, "All good!")
+    assert answered.status_code == 303
+    assert answered.headers["location"].startswith("/student/check-in/result?key=")
+    record = saves(hers).record(TODAY)
+    assert record is not None
+    assert (record.checked_in_at, record.how) == (AT_403, "all_good")
+    assert everything_kept(hers)[0] == before
+    assert saves(hers).version(TODAY) == 1
+    result = words(hers.get(answered.headers["location"], headers=PAGE).text)
+    assert "You're checked in 4:03 PM" in result
+    assert "Still to turn in Plant growth notes" in result
+    assert result.count("Back to my week Make changes") == 1
+    assert "No changes" not in result
+    with_real_clock(hers, SetClock(TODAY, LATER))
+    again = press(hers, form, "All good!")
+    assert again.headers["location"] == answered.headers["location"]
+    fresh = hers.get(HOME, headers=PAGE)
+    assert "You're checked in 4:03 PM" in words(fresh.text)
+    picker = press(hers, sheet(fresh, "Make changes"), "Make changes")
+    assert press(hers, sheet(picker, "Next"), "< Back").headers["location"] == HOME
+    assert saves(hers).record(TODAY) == record
+    assert saves(hers).version(TODAY) == 1
+    week = hers.get(WEEK, headers=PAGE).text
+    assert f'<a href="{HOME}">Checked in at 4:03 PM.</a>' in week
+    assert "Time for your check-in" not in week
 
 
-def test_a_review_writes_no_report_and_an_update_acknowledges_nothing(hers: TestClient) -> None:
-    page = hers.get(UNFOLDED, headers=PAGE).text
-    done = hers.post(
-        f"/student/actions/assignments/{COLLAGE.assignment_id}/report",
-        data={**row_form(page, COLLAGE.assignment_id), "status": "done"},
-    )
-    assert done.status_code == 303, done.text
-    where = done.headers["location"]
-    assert where.startswith(f"{UNFOLDED}&saved={COLLAGE.assignment_id}")
-    assert where.endswith("#check-in")
-    assert kept(hers).acknowledged(TODAY) == frozenset()
-    assert hers.post(REVIEW, data=drawn(hers)).status_code == 303
-    assert store_of(hers).student_reports(SKETCH.assignment_id) == []
-    assert (SKETCH.assignment_id, None) in kept(hers).acknowledged(TODAY)
+def test_all_good_never_covers_work_added_after_the_list_was_shown(hers: TestClient) -> None:
+    form = sheet(hers.get(HOME, headers=PAGE), "All good!")
+    store_of(hers).upsert_assignments([MATH, HISTORY, SPELLING, SCIENCE, ADDED])
+    answered = press(hers, form, "All good!")
+    assert answered.status_code == 409
+    said = words(answered.text)
+    assert "Your list just changed" in said
+    assert "Map of the canal History \N{MIDDLE DOT} Due tomorrow New No update yet" in said
+    assert saves(hers).record(TODAY) is None
+    assert saves(hers).version(TODAY) == 0
+    again = press(hers, sheet(answered, "Look at the list again"), "Look at the list again")
+    assert "Does this list look right?" in words(again.text)
+    assert press(hers, sheet(again, "All good!"), "All good!").status_code == 303
+    assert saves(hers).record(TODAY) is not None
 
 
-def test_done_then_undo_back_to_an_acknowledged_not_yet_is_settled_again(
+def test_picking_and_leaving_writes_nothing_and_asks_only_when_something_is_picked(
     hers: TestClient,
 ) -> None:
-    assert hers.post(REVIEW, data=drawn(hers)).status_code == 303
-    assert status_of(hers)["open"] == 0
-    stood = store_of(hers).student_reports(COLLAGE.assignment_id)[-1].report_id
-    done = hers.post(
-        f"/student/actions/assignments/{COLLAGE.assignment_id}/report",
-        data={"status": "done", "note": "glue is drying", "expected_report_id": stood, "week": ""},
+    before = everything_kept(hers)
+    picker = sheet(
+        press(hers, sheet(hers.get(HOME, headers=PAGE), "Make changes"), "Make changes"), "Next"
     )
-    assert done.status_code == 303, done.text
-    made = store_of(hers).student_reports(COLLAGE.assignment_id)[-1].report_id
-    undone = hers.post(
-        f"/student/actions/assignments/{COLLAGE.assignment_id}/undo-report",
-        data={"report_id": made, "week": ""},
-    )
-    assert undone.status_code == 303, undone.text
-    assert status_of(hers)["open"] == 0
-    # An undo of a first update leaves nothing standing, which no review acknowledged.
-    other = store_of(hers)
-    other.upsert_assignments([POSTER])
-    assert status_of(hers)["open"] == 1
+    assert press(hers, picker, "Find homework by week").headers["location"] == WEEK
+    picked = (f"p.{picker.at(HISTORY)}",)
+    drawn = press(hers, picker, "Next", tick=picked)
+    assert "One picked" not in words(drawn.text)
+    update = sheet(drawn, "Save")
+    back = press(hers, update, "< Back")
+    assert "What needs updating?" in words(back.text)
+    assert "One picked" in words(back.text)
+    leaving = press(hers, sheet(back, "Next"), "Find homework by week")
+    said = words(leaving.text)
+    assert "Leave without saving? You're not checked in yet. Keep editing Leave" in said
+    assert f'href="{WEEK}">Leave</a>' in leaving.text
+    kept_editing = press(hers, sheet(leaving, "Keep editing"), "Keep editing")
+    assert "What needs updating?" in words(kept_editing.text)
+    assert everything_kept(hers) == before
 
 
-def test_after_completion_added_work_is_shown_and_stays_quiet(hers: TestClient) -> None:
-    assert hers.post(REVIEW, data=drawn(hers)).status_code == 303
-    assert status_of(hers)["done"] is True
-    store_of(hers).upsert_assignments([POSTER])
-    kept(hers).mark_reminded(TODAY, datetime.now(UTC))
-    after = status_of(hers)
-    assert (after["open"], after["badge"]) == (1, 0)
-    assert str(after["line"]) == "Today's check-in: done. 1 added since your check-in."
-    assert POSTER.assignment_id not in names_of(hers)
-    state = state_of(hers)
-    transport = state.push_transport
-    assert isinstance(transport, StandInTransport)
-    assert hers.portal is not None
-    result = hers.portal.call(partial(routes.send_reminder, state, test=False))
-    assert (result.decision, transport.sent) == (rules.COMPLETED, [])
-    assert kept(hers).sends() == []
-
-
-def test_only_the_enrolled_device_is_answered_a_badge(hers: TestClient) -> None:
-    """A reminder is pending. Her other device, one that names no subscription, and one whose
-    place another took are each answered the same check-in and no badge."""
-    elsewhere = "https://web.push.apple.com/another-made-up-subscription"
-    kept(hers).mark_reminded(TODAY, datetime.now(UTC))
-    enrolled = status_of(hers)
-    assert (enrolled["badge"], enrolled["this_device"]) == (1, True)
-    for endpoint in (elsewhere, None):
-        other = status_of(hers, endpoint)
-        assert (other["badge"], other["this_device"], other["enrolled"]) == (0, False, True)
-        assert (other["open"], other["line"], other["block"]) == (
-            enrolled["open"],
-            enrolled["line"],
-            enrolled["block"],
-        )
-    garbled = hers.get(STATUS, headers={routes.DEVICE_HEADER: device_id_of(ENDPOINT).upper()})
-    assert garbled.json()["badge"] == 0
-    kept(hers).enroll(elsewhere, "made-up-key", "made-up-secret", datetime.now(UTC))
-    assert status_of(hers)["badge"] == 0
-    assert status_of(hers, elsewhere)["badge"] == 1
-
-
-def settled_but_unseen(client: TestClient) -> None:
-    """Acknowledge every open row directly, so the next evaluation is the one that finds the
-    day complete."""
-    state = state_of(client)
-    found = rules.todays_check_in(
-        routes.read_record(state), TODAY, kept(client).acknowledged(TODAY)
-    )
-    assert found.open
-    kept(client).acknowledge(
-        TODAY, [(row.assignment.assignment_id, row.standing_id) for row in found.open], NOON
-    )
-    assert kept(client).day(TODAY).completed_at is None
-
-
-@pytest.mark.parametrize("by", ["status", "week", "review", "reminder"])
-def test_homework_saved_while_the_day_is_judged_never_lands_inside_the_judgment(
-    hers: TestClient, monkeypatch: pytest.MonkeyPatch, by: str
-) -> None:
-    """A writer that holds no lock of the application, as a screenshot save's is, starts once
-    an evaluation has read the record. The completion it records must be one the record still
-    bears out: the new work lands after the mark, never between the reading and it."""
-    store, record = kept(hers), store_of(hers)
-    form = drawn(hers)
-    if by != "review":
-        settled_but_unseen(hers)
-    landed = threading.Event()
-    writers: list[threading.Thread] = []
-    read_days, mark = store.acknowledged, store.mark_completed
-    inside: list[bool] = []
-
-    def lands() -> None:
-        record.upsert_assignments([POSTER])
-        landed.set()
-
-    def acknowledged(day: date) -> frozenset[tuple[str, str | None]]:
-        if not writers:
-            writers.append(threading.Thread(target=lands))
-            writers[0].start()
-            landed.wait(0.2)
-        return read_days(day)
-
-    def mark_completed(day: date, now: datetime, listed: Iterable[str]) -> bool:
-        inside.append(landed.is_set())
-        return mark(day, now, listed)
-
-    monkeypatch.setattr(store, "acknowledged", acknowledged)
-    monkeypatch.setattr(store, "mark_completed", mark_completed)
-    if by == "status":
-        status_of(hers)
-    elif by == "week":
-        assert hers.get(WEEK, headers=PAGE).status_code == 200
-    elif by == "review":
-        assert hers.post(REVIEW, data=form).status_code == 303
-    else:
-        assert hers.portal is not None
-        hers.portal.call(partial(routes.send_reminder, state_of(hers), test=False))
-    writers[0].join(5)
-    assert landed.is_set()
-    assert inside == [False]
-    after = status_of(hers)
-    assert (after["open"], after["badge"]) == (1, 0)
-    assert str(after["line"]) == "Today's check-in: done. 1 added since your check-in."
-
-
-def test_homework_added_after_her_week_was_read_keeps_the_day_open(
-    hers: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Her week reads the record, then draws. Homework that lands between the two is open on
-    the check-in she is shown, and the day is not marked complete from the earlier reading."""
-    settled_but_unseen(hers)
-    drawn_form = student.fresh_signal_form
-
-    def lands_first(state: ApplicationState, evening: date) -> student.SignalForm:
-        store_of(hers).upsert_assignments([POSTER])
-        return drawn_form(state, evening)
-
-    monkeypatch.setattr(student, "fresh_signal_form", lands_first)
-    page = hers.get(UNFOLDED, headers=PAGE).text
-    assert "Art: Color wheel poster" in words(page[page.index('id="check-in"') :])
-    assert kept(hers).day(TODAY).completed_at is None
-    assert status_of(hers)["done"] is False
-
-
-def test_a_signed_out_tap_on_a_reminder_comes_back_to_the_unfolded_check_in(
+def test_a_save_with_an_untouched_card_writes_nothing_and_keeps_the_other_answers(
     hers: TestClient,
 ) -> None:
-    opens = check_in_address(SECURE_ORIGIN).removeprefix(SECURE_ORIGIN).partition("#")[0]
-    assert opens == UNFOLDED
-    nobody = device(hers.app, None)
-    asked = nobody.get(opens, headers=PAGE)
-    assert asked.status_code == 303
-    where = asked.headers["location"]
-    assert where.startswith("/sign-in?next=")
-    page = nobody.get(where, headers=PAGE).text
-    came_in = nobody.post(
-        "/sign-in", data={"passphrase": HERS, "next": unescape(hidden(page, "next"))}
-    )
-    assert came_in.status_code == 303
-    assert came_in.headers["location"] == UNFOLDED
-    assert 'id="check-in"' in nobody.get(came_in.headers["location"], headers=PAGE).text
+    before = everything_kept(hers)
+    update = update_page(hers, MATH, HISTORY, SPELLING)
+    math, history, spelling = (update.at(item) for item in (MATH, HISTORY, SPELLING))
+    refused = press(hers, update, "Save", tick=(f"f.{math}", f"f.{history}"))
+    assert refused.status_code == 422
+    assert words(refused.text).count("Nothing changed here. Update it or skip.") == 1
+    assert everything_kept(hers) == before
+    again = sheet(refused, "Save")
+    assert (again.sent.get(f"f.{math}"), again.sent.get(f"f.{history}")) == ("1", "1")
+    assert f"f.{spelling}" not in again.sent
+    assert again.sent["key"] != update.sent["key"]
+    saved = press(hers, again, "Skip: Spelling list")
+    saved = press(hers, sheet(saved, "Save"), "Save")
+    assert saved.status_code == 303
+    assert reports(hers, MATH) == ["not_yet", "done"]
+    assert reports(hers, HISTORY) == ["done"]
+    assert reports(hers, SPELLING) == []
+    assert [row.assignment_id for row in saves(hers).saved_on(TODAY)] == [
+        MATH.assignment_id,
+        HISTORY.assignment_id,
+    ]
 
 
-def test_the_rows_are_a_plain_list_and_change_is_a_full_height_link(hers: TestClient) -> None:
-    page = hers.get(UNFOLDED, headers=PAGE).text
-    block = page[page.index('id="check-in"') :]
-    block = block[: block.index("</section>")]
-    assert block.count('<ul class="compact-rows">') == 1
-    assert block.count('<li class="compact-row">') == block.count("<li")
-    assert block.count('<a class="to-help"') == block.count('aria-label="Change:') == 1
-
-
-def test_stop_while_a_reminder_is_pending_clears_the_badge_and_the_check_in(
+def test_an_untouched_save_checks_nobody_in_and_done_alone_is_one_work_report(
     hers: TestClient,
 ) -> None:
-    kept(hers).mark_reminded(TODAY, datetime.now(UTC))
-    before = status_of(hers)
-    assert (before["enrolled"], before["badge"]) == (True, 1)
-    stopped = hers.post("/student/check-in/stop", headers=PAGE)
-    assert stopped.status_code == 303
-    after = status_of(hers)
-    assert (after["enrolled"], after["badge"], after["block"], after["line"]) == (
-        False,
-        0,
-        "",
-        None,
-    )
-    page = hers.get(stopped.headers["location"], headers=PAGE).text
-    assert "Reminders are off for this device." in page
-    assert 'id="check-in' not in hers.get(UNFOLDED, headers=PAGE).text
+    update = update_page(hers, HISTORY)
+    at = update.at(HISTORY)
+    refused = press(hers, update, "Save")
+    assert refused.status_code == 422
+    assert "Nothing changed here. Update it or skip." in words(refused.text)
+    assert saves(hers).record(TODAY) is None
+    saved = press(hers, sheet(refused, "Save"), "Save", tick=(f"f.{at}",))
+    assert saved.status_code == 303
+    assert (reports(hers, HISTORY), hand_ins(hers, HISTORY)) == (["done"], [])
+    record = saves(hers).record(TODAY)
+    assert record is not None
+    assert record.how == "save"
+    result = hers.get(saved.headers["location"], headers=PAGE).text
+    said = words(result)
+    assert "Saved Bronze age timeline History \N{MIDDLE DOT} Due tomorrow Done" in said
+    assert "Turn-in options : Bronze age timeline Add to my turn-in list" in said
+    assert "Update status" in said
+    repeated = press(hers, sheet(refused, "Save"), "Save", tick=(f"f.{at}",))
+    assert repeated.headers["location"] == saved.headers["location"]
+    assert reports(hers, HISTORY) == ["done"]
+    assert saves(hers).version(TODAY) == 1
 
 
-def test_a_form_that_cannot_be_read_reviews_nothing_and_a_dropped_answer_keeps_the_review(
+def test_a_quick_yes_left_behind_by_an_untick_is_dropped_and_blocks_the_save(
     hers: TestClient,
 ) -> None:
-    for form in (
-        {"day": TODAY.isoformat()},
-        {"day": "soon", "shown": "[]"},
-        {"day": TODAY.isoformat(), "shown": "{}"},
-        {"day": TODAY.isoformat(), "shown": json.dumps([["a", None, "b"]] * 65)},
-        {"day": TODAY.isoformat(), "shown": json.dumps([["a", 4, "b"]])},
-    ):
-        refused = hers.post(REVIEW, data=form, headers=PAGE)
-        assert refused.status_code == 422, form
-        assert "That form could not be read, so nothing was reviewed." in refused.text
-        assert 'id="check-in"' in refused.text
-    assert kept(hers).acknowledged(TODAY) == frozenset()
-    kept(hers).drop_next_response()
-    dropped = hers.post(REVIEW, data=drawn(hers), headers=PAGE)
-    assert dropped.status_code == 503
-    assert dropped.headers["content-type"].startswith("text/plain")
-    assert dropped.text == (
-        "This response was dropped on purpose by the trial page. "
-        "Open My week to see what was saved."
-    )
-    assert status_of(hers)["done"] is True
-    assert hers.post(REVIEW, data=drawn_or_none(hers), headers=PAGE).status_code in (303, 422)
-
-
-def drawn_or_none(client: TestClient) -> dict[str, str]:
-    """The review form when the check-in still shows one, or a form with no rows."""
-    page = client.get(UNFOLDED, headers=PAGE).text
-    if f'action="{REVIEW}"' in page:
-        return review_form(page)
-    return {"day": TODAY.isoformat(), "shown": "[]"}
-
-
-def test_a_refused_update_from_a_row_says_the_check_in_is_still_open(hers: TestClient) -> None:
-    refused = hers.post(
-        f"/student/actions/assignments/{SKETCH.assignment_id}/report",
-        data={"note": "", "expected_report_id": "", "week": "", "report_view": "check_in"},
-        headers=PAGE,
+    before = everything_kept(hers)
+    update = update_page(hers, HISTORY, SPELLING)
+    history, spelling = update.at(HISTORY), update.at(SPELLING)
+    refused = press(
+        hers,
+        update,
+        "Save",
+        tick=(f"f.{spelling}",),
+        choose={f"q.{history}": "turned_in"},
     )
     assert refused.status_code == 422
-    problem = refused.text[refused.text.index('class="problem week-problem"') :]
-    after = problem[problem.index("</p>") + len("</p>") :].lstrip()
-    assert after.startswith(f'<p class="problem" id="check-in-still-open">{rules.STILL_OPEN}</p>')
+    assert everything_kept(hers) == before
+    again = sheet(refused, "Save")
+    assert again.sent[f"f.{spelling}"] == "1"
+    saved = press(
+        hers, again, "Save", untick=(f"q.{history}",), choose={f"m.{history}": "turned_in"}
+    )
+    assert saved.status_code == 303
+    assert (reports(hers, HISTORY), hand_ins(hers, HISTORY)) == ([], ["turned_in"])
+    assert (reports(hers, SPELLING), hand_ins(hers, SPELLING)) == (["done"], [])
 
 
-def test_a_save_the_file_refuses_says_the_check_in_is_still_open(
-    hers: TestClient, monkeypatch: pytest.MonkeyPatch
+def test_finished_and_not_finished_together_save_nothing_and_ask_for_one(hers: TestClient) -> None:
+    before = everything_kept(hers)
+    update = update_page(hers, HISTORY, SPELLING)
+    history, spelling = update.at(HISTORY), update.at(SPELLING)
+    refused = press(hers, update, "Save", tick=(f"f.{history}", f"n.{history}", f"f.{spelling}"))
+    assert refused.status_code == 422
+    assert "Pick one: finished or not finished." in words(refused.text)
+    assert everything_kept(hers) == before
+    again = sheet(refused, "Save")
+    assert again.sent[f"f.{spelling}"] == "1"
+    saved = press(hers, again, "Save", untick=(f"f.{history}",))
+    assert saved.status_code == 303
+    assert (reports(hers, HISTORY), hand_ins(hers, HISTORY)) == (["not_yet"], [])
+
+
+def test_unticking_a_saved_done_writes_not_yet_and_leaves_still_to_turn_in(
+    hers: TestClient,
 ) -> None:
-    page = hers.get(UNFOLDED, headers=PAGE).text
-    form = review_form(page)
-
-    def refuses(*given: object, **named: object) -> None:
-        msg = "the file is held"
-        raise sqlite3.OperationalError(msg)
-
-    def cannot(*given: object, **named: object) -> None:
-        raise CouldNotSave(SKETCH.assignment_id, sqlite3.OperationalError())
-
-    with monkeypatch.context() as held:
-        held.setattr(kept(hers), "acknowledge", refuses)
-        review = hers.post(REVIEW, data=form, headers=PAGE)
-        held.setattr(store_of(hers), "report_status", cannot)
-        row = hers.post(
-            f"/student/actions/assignments/{SKETCH.assignment_id}/report",
-            data={**row_form(page, SKETCH.assignment_id), "status": "done"},
-            headers=PAGE,
-        )
-    assert review.status_code == 500
-    assert "<h1>Review not saved</h1>" in review.text
-    assert rules.STILL_OPEN in review.text
-    assert f'href="{WEEK}"' in review.text
-    assert kept(hers).acknowledged(TODAY) == frozenset()
-    assert row.status_code == 500
-    assert f'id="check-in-still-open">{rules.STILL_OPEN}</p>' in row.text
-    assert store_of(hers).student_reports(SKETCH.assignment_id) == []
+    update = update_page(hers, SCIENCE)
+    at = update.at(SCIENCE)
+    assert update.sent[f"f.{at}"] == "1"
+    assert update.sent[f"q.{at}"] == "needs_hand_in"
+    saved = press(hers, update, "Save", untick=(f"f.{at}",))
+    assert saved.status_code == 303
+    assert reports(hers, SCIENCE) == ["done", "not_yet"]
+    assert hand_ins(hers, SCIENCE) == ["needs_hand_in"]
+    opening = words(hers.get(HOME, headers=PAGE).text)
+    assert "Still to turn in Plant growth notes" in opening
 
 
-def test_a_weekend_has_no_line_no_block_and_no_badge(hers: TestClient) -> None:
-    saturday = date(2026, 8, 22)
-    with_clock(hers, SetClock(saturday, datetime(2026, 8, 22, 15, 0, tzinfo=UTC)))
-    kept(hers).mark_reminded(saturday, datetime.now(UTC))
-    answer = status_of(hers)
-    assert answer == {
-        "day": "2026-08-22",
-        "enrolled": True,
-        "this_device": True,
-        "line": None,
-        "open": 0,
-        "done": False,
-        "badge": 0,
-        "block": "",
+def test_science_to_not_sure_comes_off_the_turn_in_list_and_undo_puts_it_back(
+    hers: TestClient,
+) -> None:
+    update = update_page(hers, SCIENCE)
+    at = update.at(SCIENCE)
+    drawn = press(hers, update, "Clear turn-in answer: Plant growth notes")
+    cleared = sheet(drawn, "Save")
+    assert cleared.sent[f"f.{at}"] == "1"
+    assert f"q.{at}" not in cleared.sent
+    shown = press(hers, cleared, "< Back", choose={f"m.{at}": "unknown"})
+    forward = press(hers, sheet(shown, "Next"), "Next")
+    assert "This comes off your turn-in list." in words(forward.text)
+    saved = press(hers, sheet(forward, "Save"), "Save")
+    assert saved.status_code == 303
+    assert hand_ins(hers, SCIENCE) == ["needs_hand_in", "unknown"]
+    assert reports(hers, SCIENCE) == ["done"]
+    result = words(hers.get(saved.headers["location"], headers=PAGE).text)
+    assert "Still to turn in Plant growth notes" not in result
+    assert "Done Not sure" in result
+    plain = hers.get(f"{HOME}/homework/{SCIENCE.assignment_id}", headers=PAGE)
+    assert "Undo: Plant growth notes" not in plain.text
+    card = saved_card(hers, saved.headers["location"], SCIENCE)
+    assert "Saved: Done \N{MIDDLE DOT} Not sure" in words(card.text)
+    mine = "Undo my changes: Plant growth notes"
+    redrawn = press(hers, sheet(card, mine), mine)
+    assert sheet(redrawn, "Undo: Plant growth notes").sent == {
+        "key": saved.headers["location"].partition("key=")[2],
+        "assignment": SCIENCE.assignment_id,
     }
-    page = hers.get(UNFOLDED, headers=PAGE).text
-    assert 'id="check-in' not in page
-    assert "Reminders are on for this device." in page
+    record = saves(hers).record(TODAY)
+    undone = press(hers, sheet(card, "Undo: Plant growth notes"), "Undo: Plant growth notes")
+    assert undone.status_code == 303
+    assert hand_ins(hers, SCIENCE) == ["needs_hand_in", "unknown", "needs_hand_in"]
+    assert saves(hers).record(TODAY) == record
+    after = hers.get(undone.headers["location"], headers=PAGE)
+    assert "Saved: Done \N{MIDDLE DOT} Still to turn in" in words(after.text)
+    assert "Undo: Plant growth notes" not in after.text
+    assert "This was changed after your check-in" not in after.text
+    again = press(hers, sheet(card, "Undo: Plant growth notes"), "Undo: Plant growth notes")
+    assert again.status_code == 303
+    assert len(hand_ins(hers, SCIENCE)) == 3
 
 
-def test_every_button_of_the_check_in_has_a_name_that_holds_its_words(hers: TestClient) -> None:
-    page = hers.get(UNFOLDED, headers=PAGE).text
-    assert names_without_their_words(page) == []
-    assert names_not_led_by_their_words(page) == []
-    block = page[page.index('id="check-in"') :]
-    named = [name for _, name in control_names(block[: block.index("</section>")])]
-    assert "I reviewed the rest" in named
-    assert len(named) == len(set(named))
+def test_undo_both_takes_back_two_parts_and_leaves_the_other_card_and_the_check_in(
+    hers: TestClient,
+) -> None:
+    update = update_page(hers, HISTORY, SPELLING)
+    history, spelling = update.at(HISTORY), update.at(SPELLING)
+    saved = press(
+        hers,
+        update,
+        "Save",
+        tick=(f"f.{history}", f"f.{spelling}"),
+        choose={f"q.{history}": "turned_in"},
+    )
+    assert saved.status_code == 303
+    record = saves(hers).record(TODAY)
+    picker = sheet(
+        press(hers, sheet(hers.get(HOME, headers=PAGE), "Make changes"), "Make changes"), "Next"
+    )
+    picks = (f"p.{picker.at(SPELLING)}", f"p.{picker.at(MATH)}")
+    several = press(hers, picker, "Next", tick=picks).text
+    assert "Skip: Spelling list" in several
+    assert 'aria-label="Undo: ' not in several
+    assert "Undo both" not in several
+    assert "This was changed after your check-in" not in several
+    card = saved_card(hers, saved.headers["location"], HISTORY)
+    button = "Undo both: Bronze age timeline"
+    assert press(hers, sheet(card, button), button).status_code == 303
+    assert reports(hers, HISTORY) == ["done", None]
+    assert hand_ins(hers, HISTORY) == ["turned_in", None]
+    assert (reports(hers, SPELLING), hand_ins(hers, SPELLING)) == (["done"], [])
+    assert saves(hers).record(TODAY) == record
+    assert [row.assignment_id for row in saves(hers).saved_on(TODAY)] == [SPELLING.assignment_id]
+
+
+def test_a_later_turn_in_correction_writes_one_event_and_ends_the_two_part_undo(
+    hers: TestClient,
+) -> None:
+    update = update_page(hers, HISTORY)
+    at = update.at(HISTORY)
+    press(hers, update, "Save", tick=(f"f.{at}",), choose={f"q.{at}": "turned_in"})
+    card = saved_card(hers, HOME, HISTORY)
+    old = sheet(card, "Undo both: Bronze age timeline")
+    form = sheet(card, "Save")
+    at = form.at(HISTORY)
+    assert form.sent[f"q.{at}"] == "turned_in"
+    corrected = press(hers, form, "Save", choose={f"q.{at}": "not_required"})
+    assert corrected.status_code == 303
+    assert (reports(hers, HISTORY), hand_ins(hers, HISTORY)) == (
+        ["done"],
+        ["turned_in", "not_required"],
+    )
+    stale = press(hers, old, "Undo both: Bronze age timeline")
+    assert stale.status_code == 303
+    assert hand_ins(hers, HISTORY) == ["turned_in", "not_required"]
+    after = hers.get(stale.headers["location"], headers=PAGE).text
+    assert "Undo both" not in after
+    assert "Saved: Done \N{MIDDLE DOT} Nothing to turn in" in words(after)
+    assert "This was changed after your check-in. Here is what Blossom has now." in words(after)
+
+
+def test_add_to_my_turn_in_list_writes_only_when_saved_and_only_one_report(
+    hers: TestClient,
+) -> None:
+    update = update_page(hers, HISTORY)
+    press(hers, update, "Save", tick=(f"f.{update.at(HISTORY)}",))
+    before = everything_kept(hers)
+    sends = kept(hers).sends()
+    card = hers.get(f"{HOME}/homework/{HISTORY.assignment_id}?turn_in=add", headers=PAGE)
+    form = sheet(card, "Save")
+    at = form.at(HISTORY)
+    assert form.sent[f"q.{at}"] == "needs_hand_in"
+    assert f"s.{at}" in form.names
+    leaving = press(hers, form, "< Back")
+    assert "Leave without saving? You're still checked in from 4:03 PM." in words(leaving.text)
+    assert f'href="{HOME}">Leave</a>' in leaving.text
+    kept_editing = sheet(press(hers, sheet(leaving, "Keep editing"), "Keep editing"), "Save")
+    assert kept_editing.sent[f"q.{at}"] == "needs_hand_in"
+    assert "Skip: Bronze age timeline" not in kept_editing.buttons
+    assert everything_kept(hers) == before
+    with_real_clock(hers, SetClock(TODAY, LATER))
+    saved = press(hers, form, "Save", choose={f"s.{at}": "Put it in the blue folder"})
+    assert saved.status_code == 303
+    assert reports(hers, HISTORY) == ["done"]
+    events = store_of(hers).hand_in_chains([HISTORY.assignment_id])[HISTORY.assignment_id]
+    assert [(one.state, one.next_action) for one in events] == [
+        ("needs_hand_in", "Put it in the blue folder")
+    ]
+    assert saves(hers).record(TODAY) == before[1]
+    assert kept(hers).sends() == sends
+
+
+def test_words_the_record_will_not_keep_draw_the_card_again_with_every_draft(
+    hers: TestClient,
+) -> None:
+    update = update_page(hers, HISTORY)
+    press(hers, update, "Save", tick=(f"f.{update.at(HISTORY)}",))
+    before = everything_kept(hers)
+    card = hers.get(f"{HOME}/homework/{HISTORY.assignment_id}?turn_in=add", headers=PAGE)
+    form = sheet(card, "Save")
+    at = form.at(HISTORY)
+    refused = press(hers, form, "Save", choose={f"s.{at}": "x" * 201})
+    assert refused.status_code == 422
+    assert everything_kept(hers) == before
+    again = sheet(refused, "Save")
+    assert again.sent[f"s.{at}"] == "x" * 201
+    assert again.sent[f"q.{at}"] == "needs_hand_in"
+    assert NEXT_ACTION_TOO_LONG in unescape(refused.text)
+    assert "Skip: Bronze age timeline" not in again.buttons
+
+
+def test_skip_undo_my_changes_and_back_keep_every_other_draft(hers: TestClient) -> None:
+    before = everything_kept(hers)
+    update = update_page(hers, MATH, HISTORY)
+    math, history = update.at(MATH), update.at(HISTORY)
+    drawn = press(
+        hers,
+        update,
+        "Undo my changes: Fractions practice sheet",
+        tick=(f"f.{math}", f"f.{history}"),
+    )
+    reset = sheet(drawn, "Save")
+    assert f"f.{math}" not in reset.sent
+    assert reset.sent[f"f.{history}"] == "1"
+    skipped = sheet(press(hers, reset, "Skip: Bronze age timeline"), "Save")
+    assert skipped.sent[f"f.{history}"] == "1"
+    assert f"p.{history}" not in skipped.sent
+    picker = sheet(press(hers, skipped, "< Back"), "Next")
+    assert f"p.{history}" not in picker.sent
+    again = sheet(press(hers, picker, "Next", tick=(f"p.{history}",)), "Save")
+    assert again.sent[f"f.{history}"] == "1"
+    alone = press(hers, again, "Skip: Bronze age timeline")
+    alone = press(hers, sheet(alone, "Save"), "Skip: Fractions practice sheet")
+    said = words(alone.text)
+    assert "Does this list look right?" in said
+    assert "You have changes that are not saved. One not saved." in said
+    assert "All good!" not in said
+    assert "Resume changes Discard changes" in said
+    discarded = press(hers, sheet(alone, "Discard changes"), "Discard changes")
+    assert "All good!" in words(discarded.text)
+    assert everything_kept(hers) == before
+
+
+def test_two_devices_save_at_once_and_the_second_sees_both_answers(hers: TestClient) -> None:
+    first = update_page(hers, HISTORY)
+    second = update_page(hers, HISTORY)
+    at = first.at(HISTORY)
+    assert press(hers, first, "Save", tick=(f"f.{at}",)).status_code == 303
+    late = press(hers, second, "Save", choose={f"m.{at}": "needs_hand_in"})
+    assert late.status_code == 409
+    said = words(late.text)
+    assert "Your list just changed" in said
+    assert "Blossom now has: Done Your answer: Done, Still to turn in" in said
+    assert (reports(hers, HISTORY), hand_ins(hers, HISTORY)) == (["done"], [])
+    kept_mine = press(
+        hers, sheet(late, "Keep mine: Bronze age timeline"), "Keep mine: Bronze age timeline"
+    )
+    saved = press(hers, sheet(kept_mine, "Save"), "Save")
+    assert saved.status_code == 303
+    assert hand_ins(hers, HISTORY) == ["needs_hand_in"]
+    assert saves(hers).version(TODAY) == 2
+
+
+def test_mondays_page_on_tuesday_checks_nobody_in_and_reads_mondays_save(hers: TestClient) -> None:
+    update = update_page(hers, HISTORY)
+    opening = sheet(hers.get(HOME, headers=PAGE), "All good!")
+    at = update.at(HISTORY)
+    saved = press(hers, update, "Save", tick=(f"f.{at}",))
+    with_clock(hers, SetClock(TUESDAY, AT_403))
+    assert (
+        press(hers, update, "Save", tick=(f"f.{at}",)).headers["location"]
+        == (saved.headers["location"])
+    )
+    late = press(hers, opening, "All good!")
+    assert late.status_code == 409
+    said = words(late.text)
+    assert (
+        "That page was for Monday. Today is Tuesday. That page can't check you in for today."
+        in said
+    )
+    assert "See if Monday's check-in saved Start today's check-in" in said
+    assert saves(hers).record(TUESDAY) is None
+    assert saves(hers).version(TUESDAY) == 0
+    see = re.search(r'href="([^"]*outcome[^"]*)"', late.text)
+    assert see is not None
+    looked = hers.get(unescape(see[1]), headers=PAGE)
+    assert "Still checking Check again Stop that save" in words(looked.text)
+    stopped = press(hers, sheet(looked, "Stop that save"), "Stop that save")
+    assert stopped.status_code == 303
+    assert "Stopped. Nothing changed." in words(
+        hers.get(stopped.headers["location"], headers=PAGE).text
+    )
+    assert press(hers, opening, "All good!").status_code == 409
+    assert saves(hers).record(TUESDAY) is None
+
+
+def test_a_title_that_changes_while_she_chooses_stops_the_save_and_blossoms_can_be_used(
+    hers: TestClient,
+) -> None:
+    before = everything_kept(hers)
+    update = update_page(hers, MATH, HISTORY)
+    math, history = update.at(MATH), update.at(HISTORY)
+    renamed = MATH.model_copy(update={"title": "Fractions practice sheet B"})
+    store_of(hers).upsert_assignments([renamed, HISTORY, SPELLING, SCIENCE])
+    late = press(hers, update, "Save", tick=(f"f.{math}", f"f.{history}"))
+    assert late.status_code == 409
+    said = words(late.text)
+    assert "Your list just changed" in said
+    assert "Blossom now has: Not yet Your answer: Done" in said
+    assert everything_kept(hers) == before
+    button = "Use Blossom's: Fractions practice sheet B"
+    settled = press(hers, sheet(late, button), button)
+    resumed = press(hers, sheet(settled, "Resume changes"), "Resume changes")
+    form = sheet(resumed, "Save")
+    assert f"f.{math}" not in form.sent
+    assert form.sent[f"f.{history}"] == "1"
+    refused = press(hers, form, "Save")
+    assert refused.status_code == 422
+    assert everything_kept(hers) == before
+
+
+def test_not_finished_yet_is_one_not_yet_report_and_not_sure_stays_not_sure(
+    hers: TestClient,
+) -> None:
+    update = update_page(hers, HISTORY, SPELLING)
+    history, spelling = update.at(HISTORY), update.at(SPELLING)
+    saved = press(
+        hers,
+        update,
+        "Save",
+        tick=(f"n.{history}", f"f.{spelling}"),
+        choose={f"m.{spelling}": "unknown"},
+    )
+    assert saved.status_code == 303
+    assert (reports(hers, HISTORY), hand_ins(hers, HISTORY)) == (["not_yet"], [])
+    assert (reports(hers, SPELLING), hand_ins(hers, SPELLING)) == (["done"], ["unknown"])
+    result = words(hers.get(saved.headers["location"], headers=PAGE).text)
+    assert "Done Not sure \N{SINGLE RIGHT-POINTING ANGLE QUOTATION MARK} Turn-in options" in result
+    card = hers.get(f"{HOME}/homework/{SPELLING.assignment_id}?turn_in=update", headers=PAGE)
+    form = sheet(card, "Save")
+    at = form.at(SPELLING)
+    assert form.sent[f"q.{at}"] == "unknown"
+    assert f"m.{at}" not in form.sent
+    assert f'name="m.{at}" value="unknown"' not in card.text
+    assert "Saved: Done \N{MIDDLE DOT} Not sure" in words(card.text)
+    assert '<details class="more">' in card.text
+    assert "Not sure Saved" in words(card.text)
+    assert press(hers, form, "Save").status_code == 422
+    assert hand_ins(hers, SPELLING) == ["unknown"]
+
+
+def test_four_saved_rows_show_three_and_a_row_that_shows_them_all(hers: TestClient) -> None:
+    update = update_page(hers, MATH, HISTORY, SPELLING, SCIENCE)
+    ticks = tuple(f"f.{update.at(item)}" for item in (MATH, HISTORY, SPELLING))
+    saved = press(hers, update, "Save", tick=ticks, untick=(f"f.{update.at(SCIENCE)}",))
+    assert saved.status_code == 303
+    result = hers.get(saved.headers["location"], headers=PAGE).text
+    assert result.count('class="check-in-row saved-row"') == 3
+    assert "Show all four" in words(result)
+    every = hers.get(f"{HOME}?all=1", headers=PAGE).text
+    assert every.count('class="check-in-row saved-row"') == 4
+    assert "Show all" not in words(every)
+    for item in (MATH, HISTORY, SPELLING, SCIENCE):
+        assert saved_card(hers, f"{HOME}?all=1", item).status_code == 200
+
+
+def test_work_that_cannot_be_read_is_left_out_named_and_never_checked_in_over(
+    hers: TestClient,
+) -> None:
+    records = store_of(hers)
+    records._connection.execute("UPDATE hand_in_events SET state = 'invalid-state'")
+    records._connection.commit()
+    opening = hers.get(HOME, headers=PAGE)
+    said = words(opening.text)
+    cannot = "Blossom can't read this one. A parent can help. It is not part of this check-in."
+    assert f"Plant growth notes {cannot}" in said
+    assert "Science" not in said
+    form = sheet(opening, "All good!")
+    assert SCIENCE.assignment_id not in form.sent["rows"]
+    answered = press(hers, form, "All good!")
+    assert answered.status_code == 303
+    result = words(hers.get(answered.headers["location"], headers=PAGE).text)
+    assert f"Plant growth notes {cannot}" in result
+    assert reports(hers, SCIENCE) == ["done"]
+    assert hers.get(f"{HOME}/homework/{SCIENCE.assignment_id}", headers=PAGE).status_code == 404
+
+
+def test_what_a_save_wrote_is_there_after_the_copy_is_started_again() -> None:
+    settings = trial_settings()
+    with device(create_app(settings), None) as first:
+        signed_in(first, HERS)
+        store_of(first).upsert_assignments([HISTORY])
+        with_real_clock(first, SetClock(TODAY, AT_403))
+        update = update_page(first, HISTORY)
+        at = update.at(HISTORY)
+        saved = press(first, update, "Save", tick=(f"f.{at}",), choose={f"q.{at}": "turned_in"})
+        assert saved.status_code == 303
+        wrote = (reports(first, HISTORY), hand_ins(first, HISTORY), saves(first).saved_on(TODAY))
+    with device(create_app(settings), None) as again:
+        signed_in(again, HERS)
+        assert (reports(again, HISTORY), hand_ins(again, HISTORY)) == (["done"], ["turned_in"])
+        assert (
+            reports(again, HISTORY),
+            hand_ins(again, HISTORY),
+            saves(again).saved_on(TODAY),
+        ) == (wrote)
+        record = saves(again).record(TODAY)
+        assert record is not None
+        assert record.checked_in_at == AT_403
+        assert saves(again).version(TODAY) == 1
+        result = words(again.get(saved.headers["location"], headers=PAGE).text)
+        assert "You're checked in 4:03 PM" in result
+        assert "Bronze age timeline History \N{MIDDLE DOT} Due tomorrow Done Turned in" in result
+        assert press(again, update, "Save", tick=(f"f.{at}",)).status_code == 303
+        assert reports(again, HISTORY) == ["done"]
+
+
+def test_enter_in_any_form_only_draws_the_same_page_again(hers: TestClient) -> None:
+    opening = hers.get(HOME, headers=PAGE)
+    picker = press(hers, sheet(opening, "Make changes"), "Make changes")
+    update = press(hers, sheet(picker, "Next"), "Next", tick=("p.0",))
+    for page, go in ((opening, "open"), (picker, "pick"), (update, "update")):
+        form = page.text[page.text.index('class="check-in-form"') :]
+        first = form[form.index("<button") : form.index("</button>")]
+        assert first == (
+            f'<button type="submit" name="go" value="{go}" class="visually-hidden"'
+            ' tabindex="-1" aria-hidden="true">'
+        ), go
+        after = form[form.index("</button>") + 9 :]
+        following = after[after.index("<button") : after.index("</button>")]
+        assert "&lt; Back" in following or 'class="back"' in after[: after.index("<button")], go
+    assert saves(hers).version(TODAY) == 0
+
+
+def test_a_dropped_answer_keeps_the_save_and_her_week_shows_the_truth(hers: TestClient) -> None:
+    update = update_page(hers, HISTORY)
+    kept(hers).drop_next_response()
+    answered = press(hers, update, "Save", tick=(f"f.{update.at(HISTORY)}",))
+    assert answered.status_code == 503
+    assert routes.DROPPED in unescape(answered.text)
+    assert f'<a href="{WEEK}">Back to my week</a>' in answered.text
+    assert reports(hers, HISTORY) == ["done"]
+    assert "Checked in at 4:03 PM." in hers.get(WEEK, headers=PAGE).text
+    assert press(hers, update, "Save").status_code == 303
+    assert reports(hers, HISTORY) == ["done"]
+
+
+def test_a_weekend_and_a_form_no_page_made_are_never_an_error(hers: TestClient) -> None:
+    refused = hers.post(
+        f"{HOME}/save", data={"day": "soon", "rows": "[", "p.900": "1"}, headers=PAGE
+    )
+    assert refused.status_code == 422
+    assert "That didn't save. Nothing was changed." in words(refused.text)
+    assert "Back to my week" in words(refused.text)
+    with_clock(hers, SetClock(date(2026, 12, 19), AT_403))
+    weekend = hers.get(HOME, headers=PAGE)
+    assert weekend.status_code == 200
+    assert "Back to my week" in words(weekend.text)
+    assert "All good!" not in weekend.text
+    assert "Time for your check-in" not in hers.get(WEEK, headers=PAGE).text
+    card = sheet(hers.get(f"{HOME}/homework/{HISTORY.assignment_id}", headers=PAGE), "Save")
+    saved = press(hers, card, "Save", tick=(f"f.{card.at(HISTORY)}",))
+    assert saved.status_code == 303
+    assert reports(hers, HISTORY) == ["done"]
+    assert saves(hers).record(date(2026, 12, 19)) is None
+    result = words(hers.get(saved.headers["location"], headers=PAGE).text)
+    assert "Saved Saved Bronze age timeline" in result
+    assert "You're checked in" not in result
+    assert "4:03 PM" not in result
+    assert "Still to turn in Plant growth notes" in result
+
+
+def saved_card(client: TestClient, result: str, item: Assignment) -> Response:
+    """The card of a saved row, opened as she opens it: by its link on a result."""
+    page = client.get(result, headers=PAGE).text
+    found = re.search(rf'href="({HOME}/homework/{item.assignment_id}\?saved=[^"]*)"', page)
+    assert found is not None, item.title
+    return client.get(unescape(found[1]), headers=PAGE)
+
+
+def conflict_stays(client: TestClient, form: Sheet, before: object) -> None:
+    """While a changed row is not settled, no press reaches the update page or a Save."""
+    for go in ("next", "update", "again", "skip.0", "save"):
+        path = "save" if go == "save" else "page"
+        drawn = client.post(f"{HOME}/{path}", data={**form.sent, "go": go}, headers=PAGE)
+        assert drawn.status_code == (409 if go == "save" else 200), go
+        said = words(drawn.text)
+        assert "Your list just changed" in said, go
+        assert "Blossom now has:" in said, go
+        assert "Your answer:" in said, go
+    assert everything_kept(client) == before
+
+
+def test_a_turn_in_answer_changed_elsewhere_is_never_read_as_hers(hers: TestClient) -> None:
+    mine = update_page(hers, SCIENCE)
+    other = update_page(hers, SCIENCE)
+    at = mine.at(SCIENCE)
+    assert press(hers, other, "Save", choose={f"q.{at}": "turned_in"}).status_code == 303
+    late = press(hers, mine, "Save")
+    assert late.status_code == 409
+    assert "Your answer" not in words(late.text)
+    changed = sheet(late, "Look at the list again")
+    direct = hers.post(f"{HOME}/save", data={**changed.sent, "go": "save"}, headers=PAGE)
+    assert direct.status_code == 422
+    again = press(hers, changed, "Look at the list again")
+    assert press(hers, sheet(again, "Save"), "Save").status_code == 422
+    assert (reports(hers, SCIENCE), hand_ins(hers, SCIENCE)) == (
+        ["done"],
+        ["needs_hand_in", "turned_in"],
+    )
+    assert len(saves(hers).saved_on(TODAY)) == 1
+
+
+def test_her_tick_is_kept_alone_when_the_turn_in_answer_changed_elsewhere(
+    hers: TestClient,
+) -> None:
+    store_of(hers).record_hand_in(
+        MATH.assignment_id,
+        "needs_hand_in",
+        None,
+        None,
+        expected_head=None,
+        now=datetime(2026, 12, 11, 20, 0, tzinfo=UTC),
+        today=date(2026, 12, 11),
+    )
+    mine = update_page(hers, MATH)
+    other = update_page(hers, MATH)
+    at = mine.at(MATH)
+    assert mine.sent[f"q.{at}"] == "needs_hand_in"
+    assert f"m.{at}" not in mine.sent
+    assert (
+        '<details class="more">'
+        in hers.get(f"{HOME}/homework/{MATH.assignment_id}", headers=PAGE).text
+    )
+    assert press(hers, other, "Save", choose={f"m.{at}": "turned_in"}).status_code == 303
+    late = press(hers, mine, "Save", tick=(f"f.{at}",))
+    assert late.status_code == 409
+    assert "Blossom now has: Not yet, Turned in Your answer: Done, Turned in" in words(late.text)
+    button = "Keep mine: Fractions practice sheet"
+    conflict_stays(hers, sheet(late, button), everything_kept(hers))
+    kept_mine = press(hers, sheet(late, button), button)
+    assert press(hers, sheet(kept_mine, "Save"), "Save").status_code == 303
+    assert reports(hers, MATH) == ["not_yet", "done"]
+    assert hand_ins(hers, MATH) == ["needs_hand_in", "turned_in"]
+
+
+def test_a_saved_row_opens_its_card_on_a_later_day_for_undo_both(hers: TestClient) -> None:
+    update = update_page(hers, HISTORY)
+    at = update.at(HISTORY)
+    saved = press(hers, update, "Save", tick=(f"f.{at}",), choose={f"q.{at}": "turned_in"})
+    with_clock(hers, SetClock(TUESDAY, AT_403))
+    result = words(hers.get(saved.headers["location"], headers=PAGE).text)
+    assert "Monday's check-in saved Monday, December 14, 4:03 PM" in result
+    assert "You're checked in" not in result
+    card = saved_card(hers, saved.headers["location"], HISTORY)
+    button = "Undo both: Bronze age timeline"
+    undone = press(hers, sheet(card, button), button)
+    assert undone.status_code == 303
+    assert (reports(hers, HISTORY), hand_ins(hers, HISTORY)) == (
+        ["done", None],
+        ["turned_in", None],
+    )
+    assert saves(hers).record(TUESDAY) is None
+    after = hers.get(undone.headers["location"], headers=PAGE).text
+    assert "Undo" not in after.replace("Undo my changes", "")
+    assert "This was changed after your check-in" not in after
+
+
+def test_one_part_corrected_on_a_later_day_ends_that_saves_undo(hers: TestClient) -> None:
+    update = update_page(hers, HISTORY)
+    at = update.at(HISTORY)
+    saved = press(hers, update, "Save", tick=(f"f.{at}",), choose={f"q.{at}": "turned_in"})
+    with_clock(hers, SetClock(TUESDAY, AT_403))
+    card = saved_card(hers, saved.headers["location"], HISTORY)
+    form = sheet(card, "Save")
+    at = form.at(HISTORY)
+    corrected = press(hers, form, "Save", choose={f"q.{at}": "needs_hand_in"})
+    assert corrected.status_code == 303
+    assert (reports(hers, HISTORY), hand_ins(hers, HISTORY)) == (
+        ["done"],
+        ["turned_in", "needs_hand_in"],
+    )
+    after = saved_card(hers, saved.headers["location"], HISTORY).text
+    assert "Undo both" not in after
+    assert "This was changed after your check-in. Here is what Blossom has now." in words(after)
+    stale = press(
+        hers, sheet(card, "Undo both: Bronze age timeline"), "Undo both: Bronze age timeline"
+    )
+    assert stale.status_code == 303
+    assert hand_ins(hers, HISTORY) == ["turned_in", "needs_hand_in"]
+
+
+def test_a_stopped_key_saves_nothing_and_a_fresh_key_stores_one_set(hers: TestClient) -> None:
+    update = update_page(hers, HISTORY)
+    at = update.at(HISTORY)
+    opening = sheet(hers.get(HOME, headers=PAGE), "All good!")
+    for form in (update, opening):
+        stopped = hers.post(f"{HOME}/stop-save", data={"key": form.sent["key"]}, headers=PAGE)
+        assert stopped.status_code == 303
+    late = press(hers, update, "Save", tick=(f"f.{at}",))
+    assert late.status_code == 409
+    assert "Stopped. Nothing changed. Your answers are still here." in words(late.text)
+    assert (reports(hers, HISTORY), saves(hers).record(TODAY)) == ([], None)
+    again = sheet(late, "Save")
+    assert again.sent[f"f.{at}"] == "1"
+    assert again.sent["key"] != update.sent["key"]
+    refused = press(hers, opening, "All good!")
+    assert refused.status_code == 409
+    assert "Stopped. Nothing changed." in words(refused.text)
+    assert saves(hers).record(TODAY) is None
+    fresh = sheet(refused, "All good!")
+    assert fresh.sent["key"] != opening.sent["key"]
+    assert press(hers, fresh, "All good!").status_code == 303
+    assert press(hers, again, "Save").status_code == 409
+    renewed = press(
+        hers, sheet(press(hers, again, "Save"), "Look at the list again"), "Look at the list again"
+    )
+    assert press(hers, sheet(renewed, "Save"), "Save").status_code == 303
+    assert press(hers, update, "Save", tick=(f"f.{at}",)).status_code == 409
+    assert reports(hers, HISTORY) == ["done"]
+    assert saves(hers).version(TODAY) == 2
+    record = saves(hers).record(TODAY)
+    assert record is not None
+    assert record.how == "all_good"
+
+
+@pytest.mark.parametrize("original_first", [False, True])
+def test_a_delayed_save_after_a_newer_one_writes_nothing(
+    hers: TestClient, original_first: bool
+) -> None:
+    original = update_page(hers, HISTORY)
+    newer = update_page(hers, HISTORY)
+    at = original.at(HISTORY)
+    presses = [(original, f"f.{at}"), (newer, f"n.{at}")]
+    first, second = presses if original_first else presses[::-1]
+    assert press(hers, first[0], "Save", tick=(first[1],)).status_code == 303
+    late = press(hers, second[0], "Save", tick=(second[1],))
+    assert late.status_code == 409
+    assert "Your list just changed" in words(late.text)
+    assert reports(hers, HISTORY) == (["done"] if original_first else ["not_yet"])
+    assert len(saves(hers).saved_on(TODAY)) == 1
+    assert saves(hers).version(TODAY) == 1
+    if original_first:
+        assert "Blossom now has: Done Your answer: Not yet" in words(late.text)
+
+
+def test_an_undo_elsewhere_while_she_chooses_stops_her_save(hers: TestClient) -> None:
+    first = update_page(hers, HISTORY)
+    saved = press(hers, first, "Save", tick=(f"f.{first.at(HISTORY)}",))
+    choosing = update_page(hers, SPELLING)
+    card = saved_card(hers, saved.headers["location"], HISTORY)
+    button = "Undo: Bronze age timeline"
+    assert press(hers, sheet(card, button), button).status_code == 303
+    late = press(hers, choosing, "Save", tick=(f"f.{choosing.at(SPELLING)}",))
+    assert late.status_code == 409
+    assert "Your list just changed" in words(late.text)
+    assert (reports(hers, SPELLING), reports(hers, HISTORY)) == ([], ["done", None])
+
+
+def test_done_with_no_turn_in_answer_is_listed_through_the_next_school_day(
+    hers: TestClient,
+) -> None:
+    friday = date(2026, 12, 11)
+    worksheet = work("worksheet", "Rivers worksheet", "Geography", friday)
+    undated = work("undated", "Reading log", "English", None)
+    records = store_of(hers)
+    records.upsert_assignments([worksheet, undated])
+    for item in (worksheet, undated):
+        records.report_status(
+            item.assignment_id,
+            "done",
+            None,
+            expected_head=None,
+            now=datetime(2026, 12, 11, 20, 0, tzinfo=UTC),
+            today=friday,
+        )
+    monday = words(hers.get(HOME, headers=PAGE).text)
+    assert "Rivers worksheet Geography \N{MIDDLE DOT} Was due Friday, December 11 Done" in monday
+    assert "Reading log English \N{MIDDLE DOT} No due date Done" in monday
+    with_clock(hers, SetClock(TUESDAY, AT_403))
+    tuesday = words(hers.get(HOME, headers=PAGE).text)
+    assert "Rivers worksheet" not in tuesday
+    assert "Reading log" not in tuesday
+    assert "Bronze age timeline" in tuesday
+    assert hers.get(f"{HOME}/homework/{worksheet.assignment_id}", headers=PAGE).status_code == 200
+
+
+def test_a_list_with_no_readable_row_has_no_check_in(hers: TestClient) -> None:
+    records = store_of(hers)
+    stale = sheet(hers.get(HOME, headers=PAGE), "All good!")
+    names = records._connection.execute("SELECT assignment_id FROM assignments").fetchall()
+    for (name,) in names:
+        records.record_hand_in(
+            name,
+            "needs_hand_in",
+            None,
+            None,
+            expected_head=None,
+            now=datetime(2026, 12, 11, 20, 0, tzinfo=UTC),
+            today=date(2026, 12, 11),
+        )
+    records._connection.execute("UPDATE hand_in_events SET state = 'invalid-state'")
+    records._connection.commit()
+    page = hers.get(HOME, headers=PAGE)
+    said = words(page.text)
+    assert (
+        "Check-in not possible Blossom can't read your list right now. A parent can help." in said
+    )
+    assert "All good!" not in said
+    assert "Make changes" not in said
+    assert "Check-in not possible" in hers.get(WEEK, headers=PAGE).text
+    assert press(hers, stale, "All good!").status_code == 409
+    assert saves(hers).record(TODAY) is None
+
+
+def test_tick_yes_then_clear_saves_done_only(hers: TestClient) -> None:
+    update = update_page(hers, HISTORY)
+    at = update.at(HISTORY)
+    cleared = press(
+        hers,
+        update,
+        "Clear turn-in answer: Bronze age timeline",
+        tick=(f"f.{at}",),
+        choose={f"q.{at}": "turned_in"},
+    )
+    form = sheet(cleared, "Save")
+    assert (form.sent.get(f"f.{at}"), form.sent.get(f"q.{at}")) == ("1", None)
+    assert press(hers, form, "Save").status_code == 303
+    assert (reports(hers, HISTORY), hand_ins(hers, HISTORY)) == (["done"], [])
+
+
+def test_twelve_saved_rows_show_three_and_every_row_opens_its_card(hers: TestClient) -> None:
+    twelve = [work(f"extra-{n}", f"Reading card {n}", "English", TUESDAY) for n in range(12)]
+    store_of(hers).upsert_assignments(twelve)
+    update = update_page(hers, *twelve)
+    saved = press(hers, update, "Save", tick=tuple(f"f.{update.at(item)}" for item in twelve))
+    assert saved.status_code == 303
+    result = hers.get(saved.headers["location"], headers=PAGE).text
+    assert result.count('class="check-in-row saved-row"') == 3
+    assert "Show all twelve" in words(result)
+    assert [len(reports(hers, item)) for item in twelve] == [1] * 12
+    every = re.search(r'href="([^"]*all=1[^"]*)"', result)
+    assert every is not None
+    assert hers.get(unescape(every[1]), headers=PAGE).text.count("saved-row") == 12
+    for item in twelve:
+        assert saved_card(hers, unescape(every[1]), item).status_code == 200
+
+
+def test_a_draft_for_work_that_left_the_record_is_named_and_not_saved(hers: TestClient) -> None:
+    update = update_page(hers, HISTORY, SPELLING)
+    history, spelling = update.at(HISTORY), update.at(SPELLING)
+    records = store_of(hers)
+    records._connection.execute(
+        "DELETE FROM assignments WHERE assignment_id = ?", (HISTORY.assignment_id,)
+    )
+    records._connection.commit()
+    late = press(hers, update, "Save", tick=(f"f.{history}", f"f.{spelling}"))
+    assert late.status_code == 409
+    said = words(late.text)
+    assert "One of your answers can't be saved. That homework is not in Blossom." in said
+    assert reports(hers, SPELLING) == []
+    again = press(hers, sheet(late, "Look at the list again"), "Look at the list again")
+    resumed = press(hers, sheet(again, "Resume changes"), "Resume changes")
+    assert press(hers, sheet(resumed, "Save"), "Save").status_code == 303
+    assert (reports(hers, SPELLING), reports(hers, HISTORY)) == (["done"], [])
+
+
+def test_the_help_and_the_folds_are_native_and_repeated_controls_name_their_assignment(
+    hers: TestClient,
+) -> None:
+    similar = work("spelling-b", "Spelling list B", "English", date(2026, 12, 18))
+    store_of(hers).upsert_assignments([similar])
+    opening = hers.get(HOME, headers=PAGE)
+    picker = sheet(press(hers, sheet(opening, "Make changes"), "Make changes"), "Next")
+    picks = (f"p.{picker.at(SPELLING)}", f"p.{picker.at(similar)}")
+    drawn = press(hers, picker, "Next", tick=picks)
+    assert (
+        '<details class="help"><summary aria-label="Help">?</summary>'
+        "<p>Done means you have finished your part. It does not turn work in.</p></details>"
+    ) in drawn.text
+    assert drawn.text.count('<details class="more">') == 2
+    form = sheet(drawn, "Save")
+    assert set(form.buttons) == {
+        "",
+        "< Back",
+        "Save",
+        *(
+            f"{verb}: {title}"
+            for verb in ("Skip", "Undo my changes", "Clear turn-in answer")
+            for title in ("Spelling list", "Spelling list B")
+        ),
+    }
+    for control in ("I finished this", "More", "Not finished yet", "Did you turn it in?"):
+        named = re.findall(
+            rf'{re.escape(control)}</span><span class="visually-hidden">:? ([^<]*)</span>',
+            drawn.text,
+        )
+        assert sorted(set(named)) == ["Spelling list", "Spelling list B"], control
+    assert drawn.text.count(">Save</button>") == 1
+    assert "disabled" not in drawn.text
+
+
+def test_a_hostile_form_is_refused_and_never_an_error(hers: TestClient) -> None:
+    good = sheet(hers.get(HOME, headers=PAGE), "All good!").sent
+    name = MATH.assignment_id
+    hostile = [
+        {"rows": json.dumps([[name, None, None, "s", True]])},
+        {"rows": json.dumps([[name, None, None, "s", 1.0]])},
+        {"rows": json.dumps([[[name], None, None, "s", 1]])},
+        {"rows": json.dumps([{name: 1}])},
+        {"rows": json.dumps([[name, None, None, "s", 1]] * 2)},
+        {"rows": "[" * 5000},
+        {"rows": "[[1e999]]"},
+        {"rows": json.dumps([[name, {"a": []}, None, "s", 1]])},
+        {"version": "9" * 400},
+        {"day": "2026-12-14T00:00"},
+        {"key": "k" * 5000},
+        {"go": "leave." + "x" * 5000},
+        {"q.0": "done"},
+        {"p.0": "2"},
+        {"unknown": "1"},
+    ]
+    for change in hostile:
+        for path in ("page", "save", "all-good"):
+            answered = hers.post(f"{HOME}/{path}", data={**good, **change}, headers=PAGE)
+            assert answered.status_code == 422, (path, change)
+            assert "That didn't save. Nothing was changed." in words(answered.text)
+    for path, data in (
+        ("undo", {"key": [], "assignment": "x" * 5000}),
+        ("stop-save", {"key": "k" * 5000}),
+    ):
+        assert hers.post(f"{HOME}/{path}", data=data, headers=PAGE).status_code == 303
+    assert saves(hers).record(TODAY) is None
+    assert saves(hers).version(TODAY) == 0
 
 
 def test_a_parent_reaches_none_of_it_and_another_origin_is_refused(hers: TestClient) -> None:
+    form = sheet(hers.get(HOME, headers=PAGE), "All good!")
     parent = device(hers.app, THEIRS)
-    form = drawn(hers)
+    assert "Time for your check-in" not in parent.get(WEEK, headers=PAGE).text
     for method, path in ROUTES:
-        answer = parent.request(method, path, data=form if path == REVIEW else None)
-        expected = 200 if path.endswith("script.js") else 403
-        assert answer.status_code == expected, path
-    assert kept(hers).acknowledged(TODAY) == frozenset()
-    week = parent.get(WEEK, headers=PAGE).text
-    assert not [mark for mark in NEW_MARKUP if mark in week]
-    nobody = device(hers.app, None)
-    assert nobody.get(STATUS).status_code == 401
-    assert nobody.post("/student/check-in/remind", json={}).status_code == 401
-    for method, path in ROUTES:
-        if method == "POST":
-            for origin in ({"Origin": "https://elsewhere.example"}, {}):
-                elsewhere = TestClient(
-                    hers.app, base_url=SECURE_ORIGIN, follow_redirects=False, headers=origin
-                )
-                elsewhere.cookies = hers.cookies
-                assert elsewhere.post(path, data=form).status_code == 403, path
-    assert kept(hers).acknowledged(TODAY) == frozenset()
-    assert kept(hers).device() is not None
+        if path.endswith((".js", ".css")):
+            continue
+        assert parent.request(method, path, data=form.sent).status_code == 403, path
+    elsewhere = TestClient(
+        hers.app,
+        base_url=SECURE_ORIGIN,
+        follow_redirects=False,
+        headers={"Origin": "https://elsewhere.example"},
+    )
+    elsewhere.cookies = hers.cookies
+    for path in ("all-good", "save", "page", "undo", "stop-save"):
+        assert elsewhere.post(f"{HOME}/{path}", data=form.sent).status_code == 403, path
+    assert saves(hers).record(TODAY) is None
+
+
+def test_the_style_is_served_under_the_flag_and_every_page_loads_it(hers: TestClient) -> None:
+    served = hers.get("/student/check-in/style.css")
+    assert served.status_code == 200
+    assert served.headers["content-type"].startswith("text/css")
+    assert served.text.startswith("/* SPDX-License-Identifier: AGPL-3.0-or-later */\n")
+    assert '<link rel="stylesheet" href="/student/check-in/style.css">' in (
+        hers.get(HOME, headers=PAGE).text
+    )
 
 
 def test_with_the_flag_off_no_address_of_it_answers_and_no_page_shows_it() -> None:
@@ -650,7 +1327,7 @@ def test_with_the_flag_off_no_address_of_it_answers_and_no_page_shows_it() -> No
         **{
             STUDENT_PASSPHRASE_VARIABLE: HERS,
             PARENT_PASSPHRASE_VARIABLE: THEIRS,
-            "BLOSSOM_TODAY": TODAY.isoformat(),
+            "BLOSSOM_TODAY": "2026-08-19",
         }
     )
     with TestClient(create_app(settings), follow_redirects=False, headers=SAME_ORIGIN) as client:
@@ -660,7 +1337,7 @@ def test_with_the_flag_off_no_address_of_it_answers_and_no_page_shows_it() -> No
         for _, path in ROUTES:
             for method in ("GET", "POST", "PUT", "DELETE"):
                 assert client.request(method, path).status_code == 404, (method, path)
-        for address in (WEEK, UNFOLDED, "/student/homework-notes", "/student/grades"):
+        for address in (WEEK, "/student/homework-notes", "/student/grades"):
             page = client.get(address, headers=PAGE)
             assert page.status_code == 200, address
             assert not [mark for mark in NEW_MARKUP if mark in page.text], address
@@ -677,7 +1354,6 @@ def test_with_the_flag_off_no_address_of_it_answers_and_no_page_shows_it() -> No
         )
         assert refused.status_code == 422
         assert BAD_RETURN in unescape(refused.text)
-        assert rules.STILL_OPEN not in refused.text
 
 
 def test_with_the_flag_off_her_weeks_template_renders_as_it_does_without_the_guards() -> None:

@@ -8,7 +8,9 @@ import base64
 import dataclasses
 import json
 import logging
+import re
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -19,12 +21,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 
+from blossom import check_in as rules
 from blossom.app import create_app
-from blossom.check_in import todays_check_in
+from blossom.check_in import CardInputs, Page, shown_row, todays_check_in
 from blossom.clock import Clock
 from blossom.dependencies import STATE_ATTRIBUTE, ApplicationState
 from blossom.household import issue
-from blossom.noticing import Everything
+from blossom.noticing import Everything, read_everything
 from blossom.principals import Principal
 from blossom.routes import check_in as routes
 from blossom.settings import (
@@ -34,6 +37,7 @@ from blossom.settings import (
     STUDENT_PASSPHRASE_VARIABLE,
 )
 from blossom.stores.check_in import CheckInStore, device_id_of
+from blossom.stores.check_in_saves import CheckInSaves, SaveWritten, new_key
 from blossom.stores.project_state import Assignment
 from blossom.web_push import ApplePushTransport, StandInTransport
 from tests.support import (
@@ -43,7 +47,6 @@ from tests.support import (
     control_names,
     fixture_clock,
     fixture_settings,
-    hidden,
     names_without_their_words,
     signed_in,
     state_of,
@@ -76,23 +79,20 @@ PRESSES = (
 )
 """Every address a button of the trial page posts to."""
 WEEK = "/student/due-this-week"
-UNFOLDED = f"{WEEK}?check_in=open"
-REVIEW = "/student/check-in/review"
+CHECK_IN = "/student/check-in"
+ALL_GOOD = "/student/check-in/all-good"
 STATUS = "/student/check-in/status"
 SUBSCRIPTION_PATH = "/MadeUpSubscriptionSentinel7"
 ENDPOINT = f"https://web.push.apple.com{SUBSCRIPTION_PATH}"
 """A made-up address on the one push host the trial accepts. Nothing is ever sent to it."""
 AUTH = "c2VudGluZWwtYXV0aC0wMQ"
 """Sixteen made-up octets, ``sentinel-auth-01``, as a subscription writes them."""
-OPEN = "open: no update today and not reviewed"
-UNREADABLE = "open: her updates can't be read"
-DONE = "settled: done"
-UPDATED = "settled: updated today"
-REVIEWED = "settled: reviewed today"
+NO_UPDATE = "Work: No update yet. Turn-in: no answer."
+"""What the page says of a row she has said nothing about."""
 HEADINGS = (
     "Enrolled device",
-    "Open now",
-    "Today's acknowledgments",
+    "Today's list",
+    "Today's check-in",
     "Reminder",
     "Status refreshes",
     "Tester actions",
@@ -219,11 +219,67 @@ def said(page: str) -> list[str]:
 
 
 def drawn(client: TestClient) -> dict[str, str]:
-    """The review form of the check-in as her week draws it unfolded."""
-    page = client.get(UNFOLDED, headers=PAGE)
+    """What the form of her opening question carries, with the All good! button pressed."""
+    page = client.get(CHECK_IN, headers=PAGE)
     assert page.status_code == 200, page.text
-    form = page.text[page.text.index(f'action="{REVIEW}"') :]
-    return {"day": hidden(form, "day"), "shown": unescape(hidden(form, "shown"))}
+    carried = re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page.text)
+    return {**{name: unescape(value) for name, value in carried}, "go": "good"}
+
+
+def saves(client: TestClient) -> CheckInSaves:
+    """The check-in's saves of a running trial copy."""
+    return CheckInSaves(store_of(client))
+
+
+def record_now(client: TestClient) -> Everything:
+    """One reading of the whole record."""
+    store = store_of(client)
+    with store.reading():
+        return read_everything(store, store)
+
+
+def page_shown(client: TestClient, *picked: str) -> Page:
+    """What a page of hers drawn at this moment would carry, with these rows picked."""
+    check_in = todays_check_in(record_now(client), TODAY)
+    return Page(
+        day=TODAY,
+        version=saves(client).version(TODAY),
+        rows=tuple(shown_row(row, TODAY) for row in check_in.rows),
+        picked=picked,
+    )
+
+
+def all_good(client: TestClient) -> None:
+    """Check her in over the list as it stands, at four in the afternoon."""
+    outcome = saves(client).all_good(
+        new_key(),
+        page_shown(client),
+        read=lambda: record_now(client),
+        now=FOUR_O_CLOCK,
+        today=TODAY,
+    )
+    assert isinstance(outcome, SaveWritten), outcome
+
+
+def saved_done(client: TestClient, item: Assignment) -> None:
+    """Save Done alone for one assignment on the list, at four in the afternoon."""
+    name = item.assignment_id
+    outcome = saves(client).save(
+        new_key(),
+        page_shown(client, name),
+        {name: CardInputs(drawn=True, finished=True, not_finished=False, quick=None, more=None)},
+        read=lambda: record_now(client),
+        now=FOUR_O_CLOCK,
+        today=TODAY,
+    )
+    assert isinstance(outcome, SaveWritten), outcome
+
+
+def checked_in(client: TestClient) -> tuple[object, int, int]:
+    """What the day's check-in comes to in the record: its record, its version, and how
+    many saved rows stand."""
+    kept_saves = saves(client)
+    return kept_saves.record(TODAY), kept_saves.version(TODAY), len(kept_saves.saved_on(TODAY))
 
 
 def on_record(client: TestClient) -> list[Assignment]:
@@ -297,7 +353,11 @@ def test_the_page_names_a_device_by_its_host_and_never_by_its_address_or_keys(
     assert places == sorted(places)
     assert page.count("<h2>") == len(HEADINGS)
     assert section(page, "Enrolled device") == "Enrolled device No device is enrolled."
-    assert "None today." in section(page, "Today's acknowledgments")
+    assert section(page, "Today's check-in") == (
+        "Today's check-in Not checked in today. Version: 0. No homework saved today."
+    )
+    for gone in ("acknowledg", "reviewed", "Completed", "completion"):
+        assert gone not in page, gone
     assert "Nothing has been sent." in section(page, "Reminder")
     assert "Kept in memory: a restart clears this list and the drop switch." in section(
         page, "Status refreshes"
@@ -323,7 +383,7 @@ def test_the_page_names_a_device_by_its_host_and_never_by_its_address_or_keys(
     assert buttons == [
         "Send today's reminder now",
         "End her sign-ins",
-        "Clear today's acknowledgments and completion",
+        "Clear today's check-in",
         "Drop the next response once",
         "Add one made-up assignment",
     ]
@@ -331,7 +391,7 @@ def test_the_page_names_a_device_by_its_host_and_never_by_its_address_or_keys(
         assert f'<form method="post" action="{address}"' in main
 
 
-def test_each_row_on_todays_list_is_open_or_settled_in_one_of_five_ways(
+def test_each_row_on_todays_list_says_both_statuses_and_unreadable_work_is_named(
     parent: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = store_of(parent)
@@ -339,7 +399,7 @@ def test_each_row_on_todays_list_is_open_or_settled_in_one_of_five_ways(
     for item, status, day, at in (
         (COLLAGE, "done", TODAY, FOUR_O_CLOCK),
         (POSTER, "not_yet", TODAY, FOUR_O_CLOCK),
-        (MOBILE, "not_yet", YESTERDAY, LAST_NIGHT),
+        (MOBILE, "done", YESTERDAY, LAST_NIGHT),
     ):
         store.report_status(
             item.assignment_id,
@@ -349,8 +409,15 @@ def test_each_row_on_todays_list_is_open_or_settled_in_one_of_five_ways(
             now=at,
             today=day,
         )
-    stood = store.student_reports(MOBILE.assignment_id)[-1].report_id
-    kept(parent).acknowledge(TODAY, [(MOBILE.assignment_id, stood)], FOUR_O_CLOCK)
+    store.record_hand_in(
+        MOBILE.assignment_id,
+        "needs_hand_in",
+        None,
+        None,
+        expected_head=None,
+        now=LAST_NIGHT,
+        today=YESTERDAY,
+    )
     read_record = routes.read_record
 
     def with_one_unreadable(state: ApplicationState) -> Everything:
@@ -360,25 +427,50 @@ def test_each_row_on_todays_list_is_open_or_settled_in_one_of_five_ways(
         return dataclasses.replace(everything, statuses={**everything.statuses, name: marked})
 
     monkeypatch.setattr(routes, "read_record", with_one_unreadable)
-    read = section(shown(parent), "Open now")
-    assert read.startswith("Open now Today is Wednesday, August 19, a school day.")
+    read = section(shown(parent), "Today's list")
+    assert read.startswith("Today's list Today is Wednesday, August 19, a school day.")
     for item, state in (
-        (SKETCH, OPEN),
-        (COLLAGE, DONE),
-        (POSTER, UPDATED),
-        (MOBILE, REVIEWED),
-        (PRINT, UNREADABLE),
+        (SKETCH, NO_UPDATE),
+        (COLLAGE, "Work: Done. Turn-in: no answer."),
+        (POSTER, "Work: Not yet. Turn-in: no answer."),
+        (MOBILE, "Work: Done. Turn-in: Still to turn in."),
+        (PRINT, "Blossom can't read this one, so it is not part of the check-in."),
     ):
         assert f"Art: {item.title} {state}" in read, state
-    assert "Not completed today." in read
     assert "Not reminded today." in read
     assert "Badge by the rule: 0." in read
-    acknowledged = section(shown(parent), "Today's acknowledgments")
-    assert f"{MOBILE.assignment_id}, report {stood}" in acknowledged
-    kept(parent).acknowledge(TODAY, [(SKETCH.assignment_id, None)], FOUR_O_CLOCK)
-    acknowledged = section(shown(parent), "Today's acknowledgments")
-    assert f"{SKETCH.assignment_id}, never reported" in acknowledged
-    assert "None today." not in acknowledged
+
+
+def test_the_page_says_the_days_check_in_its_version_and_what_was_saved(
+    parent: TestClient,
+) -> None:
+    store_of(parent).upsert_assignments([SKETCH, COLLAGE])
+    before = section(shown(parent), "Today's check-in")
+    assert before == "Today's check-in Not checked in today. Version: 0. No homework saved today."
+    all_good(parent)
+    read = section(shown(parent), "Today's check-in")
+    assert "Checked in today, Wednesday, August 19 at 4:00 PM. How: All good!" in read
+    assert "Version: 1." in read
+    assert "No homework saved today." in read
+    saved_done(parent, SKETCH)
+    page = shown(parent)
+    read = section(page, "Today's check-in")
+    assert "Checked in today, Wednesday, August 19 at 4:00 PM. How: All good!" in read
+    assert "Version: 2." in read
+    assert "Art: Sketch sentinel of a fern saved Wednesday, August 19 at 4:00 PM: work." in read
+    assert "Leaf collage" not in read
+    assert "No homework saved today." not in read
+    assert "Art: Sketch sentinel of a fern Work: Done. Turn-in: no answer." in section(
+        page, "Today's list"
+    )
+
+
+def test_a_first_save_checks_her_in_and_the_page_says_how(parent: TestClient) -> None:
+    store_of(parent).upsert_assignments([SKETCH])
+    saved_done(parent, SKETCH)
+    read = section(shown(parent), "Today's check-in")
+    assert "Checked in today, Wednesday, August 19 at 4:00 PM. How: Save." in read
+    assert "Version: 1." in read
 
 
 def test_a_send_press_applies_the_rule_and_says_what_came_of_it(parent: TestClient) -> None:
@@ -392,34 +484,38 @@ def test_a_send_press_applies_the_rule_and_says_what_came_of_it(parent: TestClie
     assert "Last send: reminder, Wednesday, August 19 at 4:00 PM, simulated," in reminder
     assert "accepted" not in reminder
     assert "expires Wednesday, August 19 at 9:00 PM." in reminder
-    read = section(page, "Open now")
+    read = section(page, "Today's list")
     assert "Reminded today, Wednesday, August 19 at 4:00 PM." in read
     assert "Badge by the rule: 1." in read
     assert "delivered" not in page.lower()
     page = pressed(parent, PRESSES[0])
     assert len(stand_in(parent).sent) == 1
-    assert said(page) == ["Blossom already tried to send today's reminder."]
-    # Up to date: every row Done since yesterday, and nothing kept about today.
+    assert said(page) == [routes.NOT_SENT[rules.ALREADY_REMINDED]]
+    # Up to date: every row Done since yesterday, and nothing kept about today. Done work
+    # with no turn-in answer stays on the list and causes no reminder.
     kept(parent).clear_day(TODAY)
     state = state_of(parent)
-    for row in routes.evaluate(state, TODAY).check_in.open:
-        store_of(parent).report_status(
-            row.assignment.assignment_id,
-            "done",
-            None,
-            expected_head=row.head_id,
-            now=LAST_NIGHT,
-            today=YESTERDAY,
-        )
+    for row in routes.evaluate(state, TODAY).check_in.rows:
+        if row.reminds:
+            store_of(parent).report_status(
+                row.assignment_id,
+                "done",
+                None,
+                expected_head=row.work_head,
+                now=LAST_NIGHT,
+                today=YESTERDAY,
+            )
     page = pressed(parent, PRESSES[0])
-    assert said(page) == ["Nothing is open today, so nothing was sent."]
-    assert "Not completed today." in section(page, "Open now")
-    # Completed: one more comes onto the list and she reviews it.
+    assert said(page) == [routes.NOT_SENT[rules.UP_TO_DATE]]
+    assert "Not checked in today." in section(page, "Today's check-in")
+    # Checked in: one more comes onto the list and she says the list looks right.
     store_of(parent).upsert_assignments([COLLAGE])
-    assert hers.post(REVIEW, data=drawn(hers)).status_code == 303
+    assert hers.post(ALL_GOOD, data=drawn(hers)).status_code == 303
     page = pressed(parent, PRESSES[0])
-    assert said(page) == ["Today's check-in is completed, so nothing was sent."]
-    assert "Completed today, Wednesday, August 19 at 4:00 PM." in section(page, "Open now")
+    assert said(page) == [routes.NOT_SENT[rules.CHECKED_IN]]
+    assert "Checked in today, Wednesday, August 19 at 4:00 PM. How: All good!" in section(
+        page, "Today's check-in"
+    )
     assert len(stand_in(parent).sent) == 1
     assert len(kept(parent).sends()) == 1
 
@@ -454,27 +550,57 @@ def test_clearing_today_removes_the_days_marks_and_leaves_her_reports(parent: Te
         today=YESTERDAY,
     )
     enrolled(parent)
-    hers = device(parent.app, HERS)
-    assert hers.post(REVIEW, data=drawn(hers)).status_code == 303
+    all_good(parent)
+    saved_done(parent, SKETCH)
     kept(parent).mark_reminded(TODAY, FOUR_O_CLOCK)
-    day = kept(parent).day(TODAY)
-    assert day.completed_at is not None
-    assert day.reminded_at is not None
-    assert kept(parent).acknowledged(TODAY)
+    record, version, standing = checked_in(parent)
+    assert record is not None
+    assert (version, standing) == (2, 1)
+    assert kept(parent).day(TODAY).reminded_at is not None
     before = reports_table(parent)
     assert before
     page = pressed(parent, PRESSES[2])
-    assert said(page) == ["Today's acknowledgments, completion and reminder mark are cleared."]
-    assert kept(parent).acknowledged(TODAY) == frozenset()
-    day = kept(parent).day(TODAY)
-    assert (day.completed_at, day.reminded_at, day.listed_at_completion) == (None, None, None)
+    assert said(page) == ["Today's check-in, its saves and its reminder mark are cleared."]
+    assert checked_in(parent) == (None, 0, 0)
+    assert kept(parent).day(TODAY).reminded_at is None
     assert reports_table(parent) == before
     assert kept(parent).device() is not None
-    assert "This also clears today's reminder mark." in section(page, "Tester actions")
-    assert "None today." in section(page, "Today's acknowledgments")
+    assert "Her reports stay." in section(page, "Tester actions")
+    assert section(page, "Today's check-in") == (
+        "Today's check-in Not checked in today. Version: 0. No homework saved today."
+    )
+    assert "Not reminded today." in section(page, "Today's list")
 
 
-def test_dropping_the_next_response_keeps_her_review_and_answers_503_once(
+def test_clearing_today_holds_the_records_lock_while_it_clears(
+    parent: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reading for her pages holds the record's lock across its reads, so a clear that
+    holds it too cannot land between them. While the clear runs, another thread is refused
+    the lock."""
+    store = kept(parent)
+    lock = store_of(parent).exclusively()
+    clear_day = store.clear_day
+    free: list[bool] = []
+
+    def asked() -> None:
+        got = bool(lock.acquire(blocking=False))  # type: ignore[attr-defined]
+        free.append(got)
+        if got:
+            lock.release()  # type: ignore[attr-defined]
+
+    def watched(day: date) -> None:
+        other = threading.Thread(target=asked)
+        other.start()
+        other.join()
+        clear_day(day)
+
+    monkeypatch.setattr(store, "clear_day", watched)
+    pressed(parent, PRESSES[2])
+    assert free == [False]
+
+
+def test_dropping_the_next_response_keeps_her_check_in_and_answers_503_once(
     parent: TestClient,
 ) -> None:
     store_of(parent).upsert_assignments([SKETCH])
@@ -483,19 +609,24 @@ def test_dropping_the_next_response_keeps_her_review_and_answers_503_once(
     form = drawn(hers)
     page = pressed(parent, PRESSES[3])
     assert said(page) == [
-        "Her next review press will be saved and answered with an error on purpose."
+        "Her next Save or All good! will be saved and answered with an error on purpose."
     ]
-    dropped = hers.post(REVIEW, data=form)
+    assert "A dropped response is her next Save or All good! alone" in section(
+        page, "Tester actions"
+    )
+    dropped = hers.post(ALL_GOOD, data=form)
     assert dropped.status_code == 503
-    assert (SKETCH.assignment_id, None) in kept(parent).acknowledged(TODAY)
-    assert hers.post(REVIEW, data=form).status_code == 303
+    record, version, standing = checked_in(parent)
+    assert record is not None
+    assert (version, standing) == (1, 0)
+    assert hers.post(ALL_GOOD, data=form).status_code == 303
+    assert checked_in(parent) == (record, 1, 0)
 
 
-def test_an_added_assignment_is_open_today_and_stays_quiet_after_completion(
+def test_an_added_assignment_is_on_todays_list_and_stays_quiet_after_a_check_in(
     parent: TestClient,
 ) -> None:
     enrolled(parent)
-    hers = device(parent.app, HERS)
     before = {item.assignment_id for item in on_record(parent)}
     page = pressed(parent, PRESSES[4])
     assert said(page) == ["One made-up assignment was added, due today."]
@@ -503,19 +634,18 @@ def test_an_added_assignment_is_open_today_and_stays_quiet_after_completion(
     assert [(item.course, item.title, item.due_date) for item in added] == [
         ("Trial", "Added assignment 1", TODAY)
     ]
-    assert f"Trial: Added assignment 1 {OPEN}" in section(page, "Open now")
-    assert hers.post(REVIEW, data=drawn(hers)).status_code == 303
-    assert kept(parent).day(TODAY).completed_at is not None
+    assert f"Trial: Added assignment 1 {NO_UPDATE}" in section(page, "Today's list")
+    all_good(parent)
+    record, _, _ = checked_in(parent)
+    assert record is not None
     page = pressed(parent, PRESSES[4])
     assert len(on_record(parent)) == len(before) + 2
-    assert f"Trial: Added assignment 2 {OPEN}" in section(page, "Open now")
-    week = hers.get(WEEK, headers=PAGE).text
-    line = week[week.index('id="check-in-line"') :].split("</p>", 1)[0]
-    assert "Today's check-in: done. 1 added since your check-in." in unescape(line)
+    assert f"Trial: Added assignment 2 {NO_UPDATE}" in section(page, "Today's list")
+    assert checked_in(parent) == (record, 1, 0)
     page = pressed(parent, PRESSES[0])
-    assert said(page) == ["Today's check-in is completed, so nothing was sent."]
+    assert said(page) == [routes.NOT_SENT[rules.CHECKED_IN]]
     assert stand_in(parent).sent == []
-    assert "Badge by the rule: 0." in section(page, "Open now")
+    assert "Badge by the rule: 0." in section(page, "Today's list")
 
 
 def test_the_page_says_before_any_press_whether_sends_are_simulated(parent: TestClient) -> None:
@@ -549,25 +679,18 @@ def test_the_page_says_before_any_press_whether_sends_are_simulated(parent: Test
     )
 
 
-def test_a_view_of_the_trial_page_never_completes_her_day(parent: TestClient) -> None:
-    """Completion is recorded by an evaluation made for her or for a send. With every row
-    reviewed and the day not yet found complete, a parent's view of the trial page leaves it
-    so, and her own status request is the one that records it."""
+def test_a_view_of_the_trial_page_never_checks_her_in(parent: TestClient) -> None:
+    """Only her own Save or All good! checks her in. A parent's views of the trial page,
+    with a list waiting and a device enrolled, leave the day with no check-in, no version
+    and no reminder mark."""
     enrolled(parent)
-    hers = device(parent.app, HERS)
-    state = state_of(parent)
-    check_in = todays_check_in(routes.read_record(state), TODAY, frozenset())
-    assert check_in.open
-    kept(parent).acknowledge(
-        TODAY,
-        [(row.assignment.assignment_id, row.standing_id) for row in check_in.open],
-        FOUR_O_CLOCK,
-    )
-    page = shown(parent)
-    assert "Not completed today." in section(page, "Open now")
-    assert kept(parent).day(TODAY).completed_at is None
-    assert hers.get(STATUS).status_code == 200
-    assert kept(parent).day(TODAY).completed_at is not None
+    store_of(parent).upsert_assignments([SKETCH])
+    before = reports_table(parent)
+    for _ in range(2):
+        assert "Not checked in today." in section(shown(parent), "Today's check-in")
+    assert checked_in(parent) == (None, 0, 0)
+    assert kept(parent).day(TODAY).reminded_at is None
+    assert reports_table(parent) == before
 
 
 def test_the_page_lists_status_refreshes_by_the_first_of_a_devices_id(parent: TestClient) -> None:

@@ -95,7 +95,6 @@ from blossom.agent.steps import NOTHING_TO_SCHEDULE as NOTHING_TO_SCHEDULE_OUTCO
 from blossom.anthropic_client import model_configured
 from blossom.assignment_status import AssignmentStatus, statuses_for
 from blossom.captures import derived_assignment_id, what_remains
-from blossom.check_in import STILL_OPEN
 from blossom.clock import local_now
 from blossom.dependencies import ApplicationState, get_application_state
 from blossom.evening import (
@@ -4373,19 +4372,12 @@ class Origin:
     back: ReturnTo
     valid: bool
     """Whether the form said where it came from in words these pages make."""
-    check_in: bool = False
-    """Whether the form was a row of today's check-in, which only a check-in trial copy
-    draws, and only for her."""
 
 
 CHECK_IN_PAGE: Final = "check_in_page"
 """Where the application keeps, on a check-in trial copy alone, what draws today's check-in
 on her week: called with the request, the state, the page's reading of the record and the
 day. Absent anywhere else, and then her week shows no check-in and reads nothing for one."""
-CHECK_IN_VIEW: Final = "check_in"
-"""What a row of today's check-in says its update form came from."""
-CHECK_IN_ANCHOR: Final = "check-in"
-"""The id of today's check-in, unfolded, where a save from one of its rows lands."""
 CheckInDrawn = Callable[[date], Mapping[str, object]]
 """What works out the check-in's part of her week for the household day it is handed."""
 
@@ -4399,17 +4391,9 @@ def check_in_drawn(request: Request, state: ApplicationState) -> CheckInDrawn | 
     return partial(draws, request, state)
 
 
-def still_open(today: date) -> Mapping[str, object]:
-    """The check-in's part of a page that says an update from one of its rows was not saved:
-    the one line that says the check-in is still open."""
-    return {"still_open": STILL_OPEN}
-
-
 def origin_of(request: Request, fields: Mapping[str, str]) -> Origin:
     """Read where a report form came from. A form that says nothing is a card on her week, as
-    it always was. One from an assignment's details says so and carries its way back. One
-    from a row of today's check-in says so too, and is read as that only on a check-in trial
-    copy and never for a parent; anywhere else its words are words these pages do not make.
+    it always was. One from an assignment's details says so and carries its way back.
 
     A card's week is blank, for her current week, or a day her week page can
     show. Anything else, words that are no day or a day past either edge of
@@ -4423,14 +4407,6 @@ def origin_of(request: Request, fields: Mapping[str, str]) -> Origin:
     stray = any(fields.get(name, "").strip() for name in ("return_to", "plan_id"))
     given = fields.get("week", "").strip()
     week = week_named(given)
-    if shown == CHECK_IN_VIEW and check_in_drawn(request, get_application_state(request)):
-        return Origin(
-            detail=False,
-            week=None,
-            back=safe_default(viewer),
-            valid=not stray and not given,
-            check_in=True,
-        )
     return Origin(
         detail=False,
         week=week,
@@ -4471,7 +4447,6 @@ def result_page(
         pressed=True,
         in_place=in_place,
         status_code=status_code,
-        check_in=still_open if origin.check_in else None,
     )
 
 
@@ -4487,15 +4462,6 @@ def after(origin: Origin, said: str, assignment_id: str, undo_event: str | None 
             said=said,
             undo_event=undo_event,
             **origin.back.fields(),
-        )
-    if origin.check_in:
-        # From a row of today's check-in: her week with the check-in unfolded, landing on it.
-        return address(
-            PAGE,
-            fragment=CHECK_IN_ANCHOR,
-            check_in="open",
-            **{said: assignment_id},
-            undo_event=undo_event,
         )
     return back_to_the_card(origin.week, said, assignment_id, undo_event)
 
