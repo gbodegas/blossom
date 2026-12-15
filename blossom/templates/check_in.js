@@ -19,9 +19,14 @@
   Every request for the status and every press about reminders names this
   device in one header, by the digest of its push subscription's address. The
   server lets only the enrolled device send itself a test or stop its
-  reminders, so on any other device both controls are hidden. A device is
-  enrolled only by her press of the button that says so: nothing else here
-  subscribes or sends a subscription.
+  reminders. While a device is enrolled her week is drawn with both controls
+  hidden and without saying which device it is. Each status answer sets that
+  part: on the enrolled device both controls are shown; on any other device
+  neither is, and the button that enrolls this one is; with none enrolled the
+  page says so and offers the same button. A status request that fails, gets
+  no answer within the wait or gets any answer but the status itself brings
+  back what the page drew. A device is enrolled only by her press of the
+  button that says so: nothing else here subscribes or sends a subscription.
 
   On a homework's card it keeps the inputs the way one answer leaves them: the
   square and its opposite clear each other, so do the two turn-in rows, a
@@ -124,6 +129,11 @@
     const remindButton = document.getElementById("remind-me");
     const testButton = document.getElementById("send-test");
     const stopForm = document.getElementById("stop-reminders");
+    // What the part drawn for an enrolled device shows: nothing known of this
+    // device, as the page drew it, until a status answer says more.
+    let shows = "";
+    // How many times the status was asked: only the last asking's answer is used.
+    let turn = 0;
 
     const say = (text) => {
       if (said) said.textContent = text;
@@ -132,28 +142,43 @@
       navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
     const canSubscribe = () => standalone() && Boolean(window.pushManager);
 
+    // The part drawn for an enrolled device, set to one of four states: this
+    // device's own reminders, with the test and the stop that are its alone;
+    // another device's, or nobody's, with the button that enrolls this one;
+    // or nothing known, as the page drew it. A part drawn with no device
+    // enrolled holds neither control and is left alone, and so is a state
+    // already shown, with whatever a press said under it.
+    const redraw = (state) => {
+      if (!remindButton || !testButton || !stopForm || state === shows) return;
+      shows = state;
+      say({ mine: words.on, other: words.other, off: words.off }[state] || words.unconfirmed);
+      testButton.hidden = state !== "mine";
+      stopForm.hidden = state !== "mine";
+      remindButton.hidden = state !== "other" && state !== "off";
+      if (state === "other") remindButton.textContent = words.instead;
+      if (state === "off") remindButton.textContent = words.toCheckIn;
+    };
+
     const refresh = async () => {
+      turn += 1;
+      const asked = turn;
+      // No answer in time, a request that fails and any answer but the status
+      // itself leave nothing known of this device.
+      const status = await within(statusAt(place.dataset.status));
+      if (asked !== turn) return;
+      if (!status) return redraw("");
+      if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
+      else redraw("off");
       try {
-        const status = await statusAt(place.dataset.status);
-        if (!status) return;
         if (typeof status.block === "string") {
           const drawn = document.createElement("template");
           drawn.innerHTML = status.block;
           if (drawn.innerHTML !== place.innerHTML) place.innerHTML = status.block;
         }
-        // A test and a stop are the enrolled device's alone: any other device
-        // is shown neither, and is offered to take the enrolled one's place.
-        const others = Boolean(status.enrolled && !status.this_device);
-        if (testButton) testButton.hidden = others;
-        if (stopForm) stopForm.hidden = others;
-        if (others && remindButton && testButton) {
-          say(words.other);
-          remindButton.hidden = false;
-        }
-        showBadge(status.badge);
       } catch (error) {
-        // A refresh that fails leaves the badge and the card as they were.
+        // A card that cannot be drawn stays as it was.
       }
+      showBadge(status.badge);
     };
 
     const post = async (address, body) => {

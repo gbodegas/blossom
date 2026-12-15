@@ -69,7 +69,7 @@ AUTH = bytes(range(16))
 REMIND = "/student/check-in/remind"
 TEST = "/student/check-in/test"
 SCRIPT = "/student/check-in/script.js"
-SCRIPT_SHA256 = "9cbbef81bb3c01ba23c822dc67f9145a31bdd0f28a9c81d33699fa6c147d0a9a"
+SCRIPT_SHA256 = "5cc8ca06709ea8160bd50d6195a10f2f949b0322561d54ccbf46f06b9a949dca"
 """The script as served. When it changes, run the browser journeys of the check-in again,
 then pin the new value."""
 MURAL = Assignment(
@@ -198,7 +198,9 @@ def test_she_enrolls_one_device_and_a_second_takes_its_place(hers: TestClient) -
     assert replaced is not None
     assert replaced.device_id == device_id_of(OTHER_ENDPOINT)
     page = hers.get("/student/due-this-week", headers={"Accept": "text/html"}).text
-    assert "Reminders are on for this device." in page
+    # Drawn neutral for every phone; the script says "this device" once the status confirms it.
+    assert f'role="status">{routes.ON_FOR_A_PHONE}</p>' in page
+    assert f'data-on="{routes.ON}"' in page
     for secret in (ENDPOINT, OTHER_ENDPOINT, P256DH, padless(AUTH)):
         assert secret not in page
         assert secret not in status.text

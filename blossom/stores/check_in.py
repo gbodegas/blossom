@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
-"""What the homework check-in trial keeps, in tables of its own.
+"""What the homework check-in keeps, in tables of its own.
 
-The trial runs on a sample week with ``BLOSSOM_CHECK_IN_TRIAL`` on, and only then is this
-store opened, on the sample's database file. It keeps the key reminders are signed with, the
+This store is opened only where the check-in is served: with ``BLOSSOM_CHECK_IN`` on, on
+the household's database file, or with ``BLOSSOM_CHECK_IN_TRIAL`` on, on the database file
+of the trial's sample week. It keeps the key reminders are signed with, the
 one device she enrolled, each day's reminder mark and check-in version, the day's check-in
 record, each save's key with a digest of the answers its card held, the one row a save
 wrote with the two statuses that stood after it and whether it keeps its homework on that
 day's list, the last sends and their answers, and the time before which her sign-ins have
-ended. Every table's name starts ``check_in_``, and nothing here reads or writes any other
-table.
+ended, which only a trial copy sets or reads. Every table's name starts ``check_in_``, and
+nothing here reads or writes any other table.
 
-The store makes each table that is not there when it opens, and alters none that is: a
-trial copy is set up on a fresh file. The four a check-in is kept in, the days, the records, the
+The store makes each table that is not there when it opens, and alters none that is.
+The four a check-in is kept in, the days, the records, the
 saves and the saved rows, are written through the record store's connection by
 ``blossom.stores.check_in_saves``, so a save's row lands in the transaction that writes
 her homework reports. Through its own connection this store writes them in three ways

@@ -232,7 +232,7 @@ def test_a_plain_form_never_stops_and_her_week_says_they_were_not_stopped(
     assert everything(hers) == before
     week = hers.get(f"{WEEK}?check_in=not-stopped", headers=PAGE).text
     assert routes.NOT_STOPPED in week
-    assert routes.OFF not in week
+    assert week.count(routes.OFF) == week.count(f'data-off="{routes.OFF}"') == 1
     assert 'id="stop-reminders"' in week
     assert routes.NOT_STOPPED not in hers.get(WEEK, headers=PAGE).text
 
@@ -354,15 +354,17 @@ def test_the_script_subscribes_and_enrolls_only_from_the_remind_press() -> None:
 def test_the_script_names_its_device_on_each_press_and_hides_what_is_not_its_own() -> None:
     """Closed world, by the names the script uses: the device header is written in one
     place, every request from her week and her list carries it, and Send me a test and
-    Stop reminders are hidden by the status answer on a phone that is not the enrolled
+    Stop reminders are shown by the status answer only on the phone that is the enrolled
     one."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     assert script.count('"X-Check-In-Device"') == 1
     assert script.count("await named()") == 2
-    assert script.count("await statusAt(") == 2
-    assert "const others = Boolean(status.enrolled && !status.this_device);" in script
-    assert "testButton.hidden = others;" in script
-    assert "stopForm.hidden = others;" in script
+    assert script.count("statusAt(") == 2
+    assert script.count("await within(statusAt(place.dataset.status))") == 1
+    assert script.count("await statusAt(list.dataset.status)") == 1
+    assert 'if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");' in script
+    assert 'testButton.hidden = state !== "mine";' in script
+    assert 'stopForm.hidden = state !== "mine";' in script
 
 
 def test_her_list_carries_the_status_hook_and_the_script_sets_the_badge_from_it(

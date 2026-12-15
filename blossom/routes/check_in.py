@@ -319,6 +319,10 @@ allows: a reserved name nothing can be written to, in a message that is never se
 
 NOT_HERS: Final = "Sign in as the student to use the check-in."
 ON: Final = "Reminders are on for this device."
+ON_FOR_A_PHONE: Final = "Reminders are on for a phone."
+"""What her week says while a device is enrolled and the status has not said which: the
+sentence of the parent's page, which takes its routes from this module and so holds its
+own copy. A test keeps the two the same."""
 OTHER_DEVICE: Final = "Reminders are on for another device."
 OFF: Final = "Reminders are off for this device."
 DENIED: Final = "Reminders are off. To turn them on, allow notifications for Blossom in Settings."
@@ -1607,8 +1611,10 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
             "enrolled": found.device is not None,
             "said": OFF if asked == STOPPED_MARK else HOME_SCREEN,
             "not_stopped": NOT_STOPPED if asked == NOT_STOPPED_MARK else None,
+            "unconfirmed": ON_FOR_A_PHONE,
             "on": ON,
             "other": OTHER_DEVICE,
+            "off": OFF,
             "denied": DENIED,
             "home_screen": HOME_SCREEN,
             "failed": DID_NOT_GO_THROUGH,

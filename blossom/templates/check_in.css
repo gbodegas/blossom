@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Copyright (C) 2026 Gerardo Bodegas Martinez */
 /*
-  The daily homework check-in's own style, served only on a check-in trial copy
-  and loaded after Blossom's stylesheet, whose tokens it uses. Phone first: one
+  The daily homework check-in's own style, served only where the check-in or its
+  trial is on, and loaded after Blossom's stylesheet, whose tokens it uses. Phone first: one
   column from 320px, text that wraps, controls at least 44px tall, and a bar of
   forward actions that stays in view without covering the last row.
 */

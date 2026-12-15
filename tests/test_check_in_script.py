@@ -44,7 +44,7 @@ TODAY = date(2026, 12, 14)
 AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
 HOME = "/student/check-in"
 SCRIPT = f"{HOME}/script.js"
-SCRIPT_SHA256 = "9cbbef81bb3c01ba23c822dc67f9145a31bdd0f28a9c81d33699fa6c147d0a9a"
+SCRIPT_SHA256 = "5cc8ca06709ea8160bd50d6195a10f2f949b0322561d54ccbf46f06b9a949dca"
 """The SHA-256 of the script as served. Run its browser journeys again before pinning a new
 value."""
 MATH = "assignment-made-up-fractions"
