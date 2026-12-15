@@ -24,7 +24,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from blossom.agent.runs import worker_to_the_end
 from blossom.dependencies import ApplicationState, get_application_state
-from blossom.routes.check_in import kept
+from blossom.routes.check_in import STYLE, kept
 from blossom.routes.navigation import address
 from blossom.templating import page_templates
 
@@ -78,6 +78,7 @@ async def reminders(request: Request, state: State, reminders: str | None = None
         {
             "page": "parent",
             "marks": state.settings.page_marks,
+            "style": STYLE,
             "heading": LINK_WORDS,
             "on": enrolled,
             "said": TURNED_OFF if reminders == OFF_WORD and not enrolled else None,

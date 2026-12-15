@@ -612,3 +612,19 @@
     transition: background-color 0.12s ease;
   }
 }
+
+/* The parent's page of the reminders, on a phone with large text. Its card reaches into the
+   page's side margin as a page's heading does, until it is 0.3rem from the screen's edge,
+   and the card's side padding gives way to 0.5rem, so the button keeps to the card and the
+   page never scrolls sideways. On a screen wider than about 17.3 times the text's size, an
+   ordinary phone with ordinary text among them, the card is as every card is. */
+.panel.reminders-panel {
+  margin-inline: clamp(-0.95rem, 26vw - 4.5rem, 0px);
+  padding-inline: clamp(0.5rem, 26vw - 3.3rem, 1.6rem);
+}
+
+@media (max-width: 30rem) {
+  .panel.reminders-panel {
+    padding-inline: clamp(0.5rem, 26vw - 3.3rem, 1.2rem);
+  }
+}
