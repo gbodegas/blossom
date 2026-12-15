@@ -1,35 +1,39 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
-"""The check-in's Save, All good!, Stop that save and Undo, on the record store's own
-connection.
+"""The check-in's writes on the record store's own connection: the Save of one homework's
+card, Stop that save, Undo, and the press under the list that checks her in.
 
-A Save is one transaction: its key is looked up, the page it came from is compared with the
-record as it stands, every card is read, and then her work reports, her hand-in reports, the
-key, the rows the save wrote with the statuses that stand after them, the day's version
-and, for a Save made through the day's list on a day that has none, the check-in record
-all land, or nothing does. The Save of one homework's card is a correction: it writes the
-same and never a check-in record. The check-in store and the record store share the
-household file, so reading and writing the check-in's tables here, on the connection that
-holds the writer, puts the whole save in the record store's ``comparing_and_writing`` block.
-Her reports are written by the record store's own ``report_status`` and ``record_hand_in``,
-and taken back by its own ``undo_report`` and ``undo_hand_in``, which join that block. An
-answer from one of them that is not the expected save or undo is raised inside the block,
-so everything written so far is rolled back, and is handed to the caller as a plain result.
+A Save is one transaction about one homework: its key is looked up, the homework is read,
+both of its chains' heads are compared with the heads the card was drawn over, the card is
+read, and then her one or two reports, the key with the digest of the card's answers, the
+row the save wrote and the day's version all land, or nothing does. A Save never writes,
+replaces or removes a check-in record, and neither does an Undo or a Stop. The day's
+check-in is written by one press only, over exactly the list its page showed, once a day.
+
+The check-in store and the record store share the household file, so reading and writing
+the check-in's tables here, on the connection that holds the writer, puts each write in the
+record store's ``comparing_and_writing`` block. Her reports are written by the record
+store's own ``report_status`` and ``record_hand_in``, and taken back by its own
+``undo_report`` and ``undo_hand_in``, which join that block. An answer from one of them that
+is not the expected save or undo is raised inside the block, so everything written so far
+is rolled back, and is handed to the caller as a plain result. An error a store raises is
+never caught here: it rolls the block back and reaches the caller as the error it is.
 
 A key has one outcome: saved, with a receipt that never changes, or stopped. The first to
-commit decides, and the key is looked up before anything else is compared. With a saved
-key go the sitting its form named and a digest of the answers the form held, written in
-the save's own transaction: a hash the caller hands in, which holds no answer. Nothing
-here writes through the check-in store's own connection, and nothing is kept between
-calls.
+commit decides, and the key is looked up before anything else is compared. A saved key
+answers its receipt only to the digest it was saved with: a hash the caller hands in, which
+holds no answer. A saved row says whether it keeps its homework on its day's list: it does
+when the save was stored on a school day while the homework was on that day's list, by a
+rule or kept. Nothing here writes through the check-in store's own connection, and nothing
+is kept between calls.
 """
 
 import re
 import secrets
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Final
 
 from blossom.check_in import (
@@ -42,12 +46,14 @@ from blossom.check_in import (
     Row,
     card_says,
     compare,
+    is_school_day,
     row_of,
+    row_words,
     todays_check_in,
 )
 from blossom.hand_in import HandInSaved, HandInUndone
 from blossom.noticing import Everything
-from blossom.stores.check_in import ALL_GOOD, CORRECTION, SAVE, SAVED, STOPPED, kept_time
+from blossom.stores.check_in import KEPT_DAYS, LIST, SAVED, STOPPED, kept_time
 from blossom.stores.project_state import DONE, ProjectStateStore, Saved, Undone
 
 KEY_BYTES: Final = 32
@@ -55,52 +61,47 @@ KEY_BYTES: Final = 32
 KEY_SHAPE: Final = re.compile(r"[A-Za-z0-9_-]{43}")
 """A save key as it is made: 32 random bytes in URL-safe text."""
 MOST_ROWS: Final = 500
-"""The most rows this store reads from one page, on the list and off it together. A page's
-form is bounded lower where it is read, in the routes, so this bound is met only by a
-caller that hands the store a page of its own making."""
+"""The most rows this store reads from one list's page. A page's form is bounded lower where
+it is read, in the routes, so this bound is met only by a caller that hands the store a page
+of its own making."""
 
-RECEIPT_OF: Final = (
-    "SELECT state, day, at, how, sitting, digest FROM check_in_saves WHERE save_key = ?"
-)
-MOST_KEPT_WITH: Final = 50
-"""The most saves read for one form: the newest of its sitting and its own key's."""
-KEPT_WITH: Final = (
-    "SELECT save_key FROM check_in_saves WHERE state = ? AND (sitting = ? OR save_key = ?) "
-    "ORDER BY rowid DESC LIMIT ?"
-)
-"""The keys of the saves of one sitting and of one key, newest first."""
+SETTLED: Final = "SELECT state, day, at, digest FROM check_in_saves WHERE save_key = ?"
+"""What is kept under one key."""
 SAVED_ROWS: Final = (
     "SELECT r.save_key, r.assignment_id, r.work_report_id, r.hand_in_event_id, r.undone_at, "
-    "r.work_after, r.hand_in_after, s.at "
+    "r.work_after, r.hand_in_after, r.kept, s.at "
     "FROM check_in_saved_rows r JOIN check_in_saves s ON s.save_key = r.save_key "
 )
 """What every read of saved rows selects, in the order ``saved_row_from`` takes it."""
-ROWS_OF: Final = SAVED_ROWS + "WHERE r.save_key = ? ORDER BY r.rowid"
-ROWS_ON: Final = (
-    SAVED_ROWS
-    + "WHERE s.day = ? AND s.state = ? AND r.undone_at IS NULL ORDER BY s.rowid DESC, r.rowid"
-)
-"""A day's saved rows that are not taken back, newest save first."""
+ROW_OF: Final = SAVED_ROWS + "WHERE r.save_key = ?"
+"""The one row a saved key wrote."""
 ROW_TO_UNDO: Final = (
     SAVED_ROWS
     + "WHERE r.save_key = ? AND r.assignment_id = ? AND s.state = ? AND r.undone_at IS NULL"
 )
-NEWEST_ON: Final = (
-    "SELECT save_key FROM check_in_saves WHERE day = ? AND state = ? ORDER BY rowid DESC LIMIT 1"
-)
-"""The key of a day's newest save."""
+"""The row a saved key wrote for an assignment, while it is not taken back."""
 NEWEST_OF: Final = (
-    "SELECT save_key FROM check_in_saves WHERE sitting = ? AND state = ? "
-    "ORDER BY rowid DESC LIMIT 1"
+    SAVED_ROWS
+    + "WHERE r.assignment_id = ? AND s.state = ? AND r.undone_at IS NULL AND s.day >= ? "
+    + "ORDER BY s.rowid DESC LIMIT 1"
 )
-"""The key of a sitting's newest save."""
+"""The newest save of one assignment that is not taken back, from a day on."""
+SAVED_ON: Final = SAVED_ROWS + "WHERE s.day = ? AND s.state = ? ORDER BY s.rowid DESC"
+"""Every row the saves of one day wrote, newest save first."""
+KEPT_ON: Final = (
+    "SELECT DISTINCT r.assignment_id FROM check_in_saved_rows r "
+    "JOIN check_in_saves s ON s.save_key = r.save_key "
+    "WHERE s.day = ? AND s.state = ? AND r.kept = 1 AND r.undone_at IS NULL"
+)
+"""The assignments a day's saves keep on its list."""
 RAISE_VERSION: Final = "UPDATE check_in_days SET version = version + 1 WHERE day = ?"
 """An accepted write's one raise of its day's check-in version."""
 
 
 @dataclass(frozen=True)
 class SavedRow:
-    """One assignment a save wrote about: the ids of the reports it wrote, never their words."""
+    """The one homework a save wrote about: the ids of the reports it wrote, never their
+    words."""
 
     save_key: str
     assignment_id: str
@@ -114,6 +115,9 @@ class SavedRow:
     """The work status that stood right after the save: ``done``, ``not_yet`` or none."""
     hand_in_after: str | None
     """The turn-in state that stood right after the save, or ``None`` for none."""
+    kept: bool
+    """Whether the save keeps its homework on its day's list: it was stored on a school day
+    while the homework was on that day's list, by a rule or kept."""
     saved_at: datetime
     """When the save was written."""
 
@@ -125,47 +129,45 @@ class SavedRow:
 
 @dataclass(frozen=True)
 class Receipt:
-    """What is kept for a saved key: its day, its time, how it was made, and its rows."""
+    """What is kept for a saved key: its day, its time, the digest of its answers and the
+    one row it wrote."""
 
     key: str
     day: date
     at: datetime
-    how: str
-    """``save`` for a Save through the day's list, ``all_good``, or ``correction`` for the
-    Save of one homework's card, which is no check-in."""
-    rows: tuple[SavedRow, ...]
-    """The rows the save wrote, in the order of its cards; none for All good!."""
-    sitting: str | None = None
-    """The sitting the save was made in, or ``None`` when its form named none."""
-    digest: str | None = None
-    """The digest of the answers the saved form held, written with the key, or ``None``
-    when the save was handed none. It is a hash and holds no answer."""
+    digest: str
+    """The digest of the answers the saved card held. It is a hash and holds no answer."""
+    row: SavedRow
 
 
 @dataclass(frozen=True)
 class CheckInRecord:
-    """A day's one check-in: the time of the first accepted All good! or Save through the
-    day's list, and which."""
+    """A day's one check-in: the time of the first accepted press under the list."""
 
     day: date
     checked_in_at: datetime
     how: str
+    """``list``: the button under the list, whichever word it carried."""
 
 
 @dataclass(frozen=True)
 class SaveWritten:
-    """This call wrote the save. ``record`` is the day's check-in, its own or an earlier
-    one, or ``None`` on a day that has no check-in."""
+    """This call wrote the save."""
 
     receipt: Receipt
-    record: CheckInRecord | None
 
 
 @dataclass(frozen=True)
 class SavedAlready:
-    """The key was saved before this call; nothing was written."""
+    """The key was saved before this call with these same answers; nothing was written."""
 
     receipt: Receipt
+
+
+@dataclass(frozen=True)
+class SavedOtherwise:
+    """The key was saved before this call with other answers; nothing was written, and the
+    receipt of that save is not given to these."""
 
 
 @dataclass(frozen=True)
@@ -185,26 +187,46 @@ class Malformed:
 
 
 @dataclass(frozen=True)
-class ListChanged:
-    """The page is not of this day, this version and this record; nothing was written."""
-
-    difference: Difference
+class HomeworkGone:
+    """The homework is not on record, or cannot be read; nothing was written."""
 
 
 @dataclass(frozen=True)
-class CardsRefused:
-    """One or more cards say nothing or contradict themselves; nothing was written."""
+class HeadsMoved:
+    """One of the homework's two chains has another head than the card was drawn over;
+    nothing was written."""
 
-    cards: tuple[tuple[str, str], ...]
-    """Each refused card's assignment id and the reason: ``untouched``, ``two_finished`` or
-    ``two_turn_ins``."""
+    row: Row
+    """The homework as it stands at this reading, with both heads."""
+
+
+@dataclass(frozen=True)
+class WordsMoved:
+    """Both chains' heads are the ones the card was drawn over, and the homework's title,
+    class or due words read otherwise than the card showed them; nothing was written."""
+
+    row: Row
+    """The homework as it stands at this reading."""
+
+
+@dataclass(frozen=True)
+class CardRefused:
+    """The card says nothing or contradicts itself; nothing was written."""
+
+    reason: str
+    """``untouched``, ``two_finished`` or ``two_turn_ins``."""
 
 
 @dataclass(frozen=True)
 class NotSaved:
     """A report was answered as anything but saved, and everything was rolled back."""
 
-    assignment_id: str
+
+@dataclass(frozen=True)
+class ListChanged:
+    """The page is of another day, or its rows are not today's list; nothing was written."""
+
+    difference: Difference
 
 
 @dataclass(frozen=True)
@@ -213,8 +235,22 @@ class NoCheckIn:
 
 
 @dataclass(frozen=True)
+class CheckedIn:
+    """This press made the day's check-in."""
+
+    record: CheckInRecord
+
+
+@dataclass(frozen=True)
+class CheckedInAlready:
+    """The day had its check-in before this press; nothing was written."""
+
+    record: CheckInRecord
+
+
+@dataclass(frozen=True)
 class TakenBack:
-    """An Undo took back the reports one save wrote for one assignment."""
+    """An Undo took back the reports one save wrote."""
 
     parts: int
     """How many reports were taken back: one or two."""
@@ -226,25 +262,32 @@ class NotTakenBack:
 
 
 SaveOutcome = (
-    SaveWritten | SavedAlready | KeyStopped | Malformed | ListChanged | CardsRefused | NotSaved
+    SaveWritten
+    | SavedAlready
+    | SavedOtherwise
+    | KeyStopped
+    | Malformed
+    | HomeworkGone
+    | HeadsMoved
+    | WordsMoved
+    | CardRefused
+    | NotSaved
 )
 """Every way a Save ends."""
-AllGoodOutcome = SaveWritten | SavedAlready | KeyStopped | Malformed | ListChanged | NoCheckIn
-"""Every way an All good! ends."""
+KeyOutcome = SavedAlready | SavedOtherwise | KeyStopped | NotKnown | Malformed
+"""Everything a key can be asked to have come to."""
+FinishOutcome = CheckedIn | CheckedInAlready | ListChanged | NoCheckIn | Malformed
+"""Every way the press under the list ends."""
 
 
 class _Unexpected(Exception):
     """A writer of the record answered with anything but the expected value: raised inside
     the transaction so that it is rolled back whole."""
 
-    def __init__(self, assignment_id: str) -> None:
-        super().__init__(assignment_id)
-        self.assignment_id = assignment_id
-
 
 def new_key() -> str:
-    """A fresh save key for a page that is being drawn: random and URL-safe. It is kept
-    nowhere until a Save, an All good! or a Stop that save is committed under it."""
+    """A fresh save key for a card that is being drawn: random and URL-safe. It is kept
+    nowhere until a Save or a Stop that save is committed under it."""
     return secrets.token_urlsafe(KEY_BYTES)
 
 
@@ -253,25 +296,11 @@ def well_formed(key: str) -> bool:
     return KEY_SHAPE.fullmatch(key) is not None
 
 
-def form_is_whole(page: Page, cards: Mapping[str, CardInputs] | None) -> bool:
-    """Whether a page's fields are whole and within bounds: each row once, on the list or off
-    it, every picked row one the page showed, and, for a Save, exactly one card for each
-    picked row, with turn-in answers that are states."""
-    shown = [row.assignment_id for row in (*page.rows, *page.off_list)]
-    if len(shown) > MOST_ROWS or len(set(shown)) != len(shown) or page.version < 0:
-        return False
-    if len(set(page.picked)) != len(page.picked) or not set(page.picked) <= set(shown):
-        return False
-    if cards is None:
-        return True
-    if not cards or set(cards) != set(page.picked):
-        return False
-    try:
-        for inputs in cards.values():
-            card_says(None, None, inputs)
-    except ValueError:
-        return False
-    return True
+def page_is_whole(page: Page) -> bool:
+    """Whether a list's page is whole and within bounds: each row once, and no more rows
+    than the store reads."""
+    shown = [row.assignment_id for row in page.rows]
+    return len(shown) <= MOST_ROWS and len(set(shown)) == len(shown)
 
 
 class CheckInSaves:
@@ -290,93 +319,87 @@ class CheckInSaves:
     def save(
         self,
         key: str,
-        page: Page,
-        cards: Mapping[str, CardInputs],
+        assignment_id: str,
+        inputs: CardInputs,
         *,
-        correction: bool,
-        sitting: str | None,
+        work_head: str | None,
+        hand_in_head: str | None,
+        seen: str,
+        digest: str,
         read: Callable[[], Everything],
         now: datetime,
         today: date,
-        digest: str | None = None,
     ) -> SaveOutcome:
-        """Save what the picked cards say, once, in one transaction.
+        """Save what one homework's card says, once, in one transaction.
 
-        ``correction`` says which of two things the Save is. A Save made through the day's
-        list is a check-in: on a school day with a readable list and no check-in, it keeps
-        the day's check-in record. A correction, the Save of one homework's card, writes
-        everything else a Save writes and never writes, replaces or changes a check-in
-        record, on any day. ``sitting`` is kept with the key when it has a key's shape, and
-        ``digest``, a hash of the answers the form held, is kept with it in the same
-        transaction; neither decides anything here.
+        ``work_head`` and ``hand_in_head`` are the heads of the homework's two chains that
+        the card was drawn over, and ``digest`` is the digest of the card's answers, which
+        is kept as handed in. ``seen`` is the digest of the row's words the card was drawn
+        with. Under heads that compare equal, a row whose words for ``today`` have another
+        digest is answered with the homework as it stands and nothing written.
 
-        In this order, with the writer reserved: the key, whose receipt is answered when it
-        is saved and which is refused when it is stopped or malformed; the form, which must
-        be whole; then the day, the version, the list and every row's heads and words,
-        compared with what ``read`` reads inside this same hold; then what each card says,
-        where one card that says nothing or contradicts itself refuses them all. Then the
-        writes: each work report with the note that stands, each hand-in report with no
-        note, the key, the rows with the two statuses that stand after them, the day's
-        version and, for a check-in on a day that has one to make and no record of one, the
-        record. ``cards`` is in the order the page showed them. A refusal
-        of the record store's own, ``CouldNotSave`` or words it will not keep, is raised with
-        everything rolled back.
+        In this order, with the writer reserved: the key, which is refused when it is
+        malformed or stopped, answers its receipt when it was saved with this digest, and
+        says so when it was saved with another; the homework, read by ``read`` inside this
+        same hold, which is gone when it is not on record or cannot be read; both heads,
+        where either one differing from the card's is answered with the homework as it
+        stands and nothing written; then
+        what the card says over what stands, where a card that says nothing or contradicts
+        itself is refused. Then the writes: the work report with the note that stands, the
+        hand-in report with no note, the key with its digest, the saved row with the two
+        statuses that stand after it and whether it keeps the homework on the day's list,
+        and the day's version. The row keeps the homework exactly when ``today`` is a
+        school day and the homework is on today's list at this reading, by a rule or kept.
+
+        No check-in record is read or written. A report the record store answers as
+        anything but saved rolls everything back and is answered as not saved. A refusal
+        or an error of a store's own is raised with everything rolled back.
         """
         if not well_formed(key):
             return Malformed()
         try:
+            card_says(None, None, inputs)
+        except ValueError:
+            return Malformed()
+        try:
             with self._records.comparing_and_writing():
-                settled = self._settled(key)
-                if settled is not None:
+                settled = self._settled(key, digest)
+                if not isinstance(settled, NotKnown):
                     return settled
-                if not form_is_whole(page, cards):
-                    return Malformed()
                 everything = read()
-                check_in = todays_check_in(everything, today)
-                difference = compare(page, check_in, everything, version=self._version(today))
-                if not difference.same:
-                    return ListChanged(difference)
-                intents: list[tuple[Row, Intent]] = []
-                refused: list[tuple[str, str]] = []
-                for name, inputs in cards.items():
-                    row = row_of(everything, name, today)
-                    if row is None:
-                        return ListChanged(Difference(gone=(name,)))
-                    said = card_says(row.work, row.hand_in, inputs)
-                    if isinstance(said, Intent):
-                        intents.append((row, said))
-                    else:
-                        refused.append(
-                            (name, said.reason if isinstance(said, Refused) else UNTOUCHED)
-                        )
-                if refused:
-                    return CardsRefused(tuple(refused))
-                rows = [self._write_card(row, said, now, today) for row, said in intents]
-                how = CORRECTION if correction else SAVE
-                self._keep_key(key, SAVED, today, now, how, sitting, digest)
-                for (row, said), (work_id, hand_in_id) in zip(intents, rows, strict=True):
-                    self._connection.execute(
-                        "INSERT INTO check_in_saved_rows VALUES (?, ?, ?, ?, NULL, ?, ?)",
-                        (
-                            key,
-                            row.assignment_id,
-                            work_id,
-                            hand_in_id,
-                            row.work if said.work is None else said.work,
-                            row.hand_in if said.hand_in is None else said.hand_in,
-                        ),
-                    )
+                kept = self._kept_on(today)
+                row = row_of(everything, assignment_id, today, kept)
+                if row is None:
+                    return HomeworkGone()
+                if (row.work_head, row.hand_in_head) != (work_head, hand_in_head):
+                    return HeadsMoved(row)
+                if row_words(row, today).seen != seen:
+                    return WordsMoved(row)
+                said = card_says(row.work, row.hand_in, inputs)
+                if not isinstance(said, Intent):
+                    return CardRefused(said.reason if isinstance(said, Refused) else UNTOUCHED)
+                listed = todays_check_in(everything, today, kept).listed
+                keeps = is_school_day(today) and assignment_id in listed
+                work_id, hand_in_id = self._write_card(row, said, now, today)
+                self._keep_key(key, SAVED, today, now, digest)
+                self._keep_row(
+                    key,
+                    assignment_id,
+                    work_id,
+                    hand_in_id,
+                    row.work if said.work is None else said.work,
+                    row.hand_in if said.hand_in is None else said.hand_in,
+                    keeps=keeps,
+                )
                 self._raise_version(today)
-                if not correction and check_in.school_day and check_in.rows:
-                    self._keep_record(today, now, SAVE)
-                return SaveWritten(self._receipt(key), self._record(today))
-        except _Unexpected as unexpected:
-            return NotSaved(unexpected.assignment_id)
+                return SaveWritten(self._receipt(key))
+        except _Unexpected:
+            return NotSaved()
 
     def _write_card(
         self, row: Row, said: Intent, now: datetime, today: date
     ) -> tuple[str | None, str | None]:
-        """Write one card's reports through the record store's own writers, after the heads
+        """Write the card's reports through the record store's own writers, after the heads
         the comparison read; the ids of what was written."""
         name = row.assignment_id
         work_id: str | None = None
@@ -391,7 +414,7 @@ class CheckInSaves:
                 today=today,
             )
             if not isinstance(reported, Saved):
-                raise _Unexpected(name)
+                raise _Unexpected
             work_id = reported.report.report_id
         if said.hand_in is not None:
             handed = self._records.record_hand_in(
@@ -404,50 +427,43 @@ class CheckInSaves:
                 today=today,
             )
             if not isinstance(handed, HandInSaved):
-                raise _Unexpected(name)
+                raise _Unexpected
             hand_in_id = handed.event.event_id
         return work_id, hand_in_id
 
-    def all_good(
-        self,
-        key: str,
-        page: Page,
-        *,
-        sitting: str | None,
-        read: Callable[[], Everything],
-        now: datetime,
-        today: date,
-        digest: str | None = None,
-    ) -> AllGoodOutcome:
-        """Check her in over exactly the list the page showed, with no homework report.
+    def finish(
+        self, page: Page, *, read: Callable[[], Everything], now: datetime, today: date
+    ) -> FinishOutcome:
+        """Check her in over exactly the list the page showed, in one transaction.
 
-        The key, the form and the comparison are a Save's, in the same order and the same
-        hold. Then, on a day with a check-in to make and no record of one, the key, the
-        day's version and the record are written. On a day that has a record already, only
-        the key is written, and the standing check-in is answered. ``sitting`` is kept with
-        the key when it has a key's shape, and ``digest`` with it in the same transaction;
-        neither decides anything here.
+        In this order, with the writer reserved: a page that is not whole is refused; a page
+        of another day is answered with that difference alone; a day that is no school day,
+        or whose list has no readable row, has no check-in to make; a day that has its
+        check-in answers the standing one, whatever moved since; a page whose rows differ
+        from today's list in any row, new, gone or changed by either head or by its words,
+        kept rows among them, is answered with the differences. Only then are the day's
+        record and its version written. No homework report, key or saved row is written.
         """
-        if not well_formed(key):
+        if not page_is_whole(page):
             return Malformed()
+        if page.day != today:
+            return ListChanged(Difference(day=True))
         with self._records.comparing_and_writing():
-            settled = self._settled(key)
-            if settled is not None:
-                return settled
-            if not form_is_whole(page, None):
-                return Malformed()
-            everything = read()
-            check_in = todays_check_in(everything, today)
-            difference = compare(page, check_in, everything, version=self._version(today))
-            if not difference.same:
-                return ListChanged(difference)
+            check_in = todays_check_in(read(), today, self._kept_on(today))
             if not (check_in.school_day and check_in.rows):
                 return NoCheckIn()
-            self._keep_key(key, SAVED, today, now, ALL_GOOD, sitting, digest)
-            if self._record(today) is None:
-                self._raise_version(today)
-                self._keep_record(today, now, ALL_GOOD)
-            return SaveWritten(self._receipt(key), self._record(today))
+            standing = self._record(today)
+            if standing is not None:
+                return CheckedInAlready(standing)
+            difference = compare(page, check_in)
+            if not difference.same:
+                return ListChanged(difference)
+            self._connection.execute(
+                "INSERT INTO check_in_records VALUES (?, ?, ?)",
+                (today.isoformat(), kept_time(now), LIST),
+            )
+            self._raise_version(today)
+            return CheckedIn(self._record(today) or CheckInRecord(today, now, LIST))
 
     def stop(
         self, key: str, *, now: datetime, today: date
@@ -458,29 +474,34 @@ class CheckInSaves:
         if not well_formed(key):
             return Malformed()
         with self._records.comparing_and_writing():
-            settled = self._settled(key)
-            if settled is not None:
-                return settled
-            self._keep_key(key, STOPPED, today, now, None, None, None)
-            return KeyStopped()
+            kept = self._connection.execute(SETTLED, (key,)).fetchone()
+            if kept is None:
+                self._keep_key(key, STOPPED, today, now, None)
+                return KeyStopped()
+            if str(kept[0]) != SAVED:
+                return KeyStopped()
+            return SavedAlready(self._receipt(key))
 
-    def outcome(self, key: str) -> SavedAlready | KeyStopped | NotKnown | Malformed:
-        """What is kept under a key: its receipt, that it is stopped, or nothing. Reads only."""
+    def outcome(self, key: str, digest: str) -> KeyOutcome:
+        """What a key came to, for a card whose answers have this digest: its receipt when it
+        was saved with them, that it was saved with others, that it is stopped, or that
+        nothing is kept under it. Reads only."""
         if not well_formed(key):
             return Malformed()
         with self._records.reading():
-            return self._settled(key) or NotKnown()
+            return self._settled(key, digest)
 
     def undo(
         self, key: str, assignment_id: str, *, now: datetime, today: date
     ) -> TakenBack | NotTakenBack:
-        """Take back what one save wrote for one assignment, in one transaction.
+        """Take back what one save wrote, in one transaction.
 
-        Every report that save wrote for the assignment must still be the head of its chain;
-        then each is taken back by the record store's own undo, the row is marked, and the
-        version of ``today`` is raised. Otherwise nothing is written: a part changed since,
-        a row taken back already, and a key or an assignment with nothing saved all answer
-        the same. The day's check-in and every other assignment are left as they are.
+        Every report that save wrote must still be the head of its chain; then each is
+        taken back by the record store's own undo, the row is marked, and the version of
+        ``today`` is raised. Otherwise nothing is written: a part changed since, a row
+        taken back already, and a key or an assignment with nothing saved all answer the
+        same. An undo the record store answers as anything but undone rolls back the one
+        before it. The day's check-in and every other assignment are left as they are.
         """
         if not well_formed(key):
             return NotTakenBack()
@@ -494,17 +515,16 @@ class CheckInSaves:
                         assignment_id, row.work_report_id, now=now, today=today
                     )
                     if not isinstance(undone, Undone):
-                        raise _Unexpected(assignment_id)
+                        raise _Unexpected
                 if row.hand_in_event_id is not None:
                     taken = self._records.undo_hand_in(
                         assignment_id, row.hand_in_event_id, now=now, today=today
                     )
                     if not isinstance(taken, HandInUndone):
-                        raise _Unexpected(assignment_id)
+                        raise _Unexpected
                 self._connection.execute(
-                    "UPDATE check_in_saved_rows SET undone_at = ? "
-                    "WHERE save_key = ? AND assignment_id = ?",
-                    (kept_time(now), key, assignment_id),
+                    "UPDATE check_in_saved_rows SET undone_at = ? WHERE save_key = ?",
+                    (kept_time(now), key),
                 )
                 self._raise_version(today)
                 return TakenBack(row.parts)
@@ -512,8 +532,8 @@ class CheckInSaves:
             return NotTakenBack()
 
     def undo_parts(self, key: str, assignment_id: str) -> int:
-        """How many reports an Undo of this saved row would take back now, one or two, or 0
-        when it would not be accepted and so is not offered."""
+        """How many reports an Undo of this saved row would take back at this reading, one
+        or two, or 0 when it would not be accepted and so is not offered."""
         if not well_formed(key):
             return 0
         with self._records.reading():
@@ -526,8 +546,32 @@ class CheckInSaves:
         if not well_formed(key):
             return None
         with self._records.reading():
-            settled = self._settled(key)
-        return settled.receipt if isinstance(settled, SavedAlready) else None
+            kept = self._connection.execute(SETTLED, (key,)).fetchone()
+            if kept is None or str(kept[0]) != SAVED:
+                return None
+            return self._receipt(key)
+
+    def newest_of(self, assignment_id: str, today: date) -> SavedRow | None:
+        """The newest save of one homework that is not taken back, among the saves of the
+        seven days up to ``today``, or ``None`` when there is none."""
+        oldest = (today - timedelta(days=KEPT_DAYS)).isoformat()
+        with self._records.reading():
+            values = self._connection.execute(NEWEST_OF, (assignment_id, SAVED, oldest)).fetchone()
+        return None if values is None else saved_row_from(values)
+
+    def saved_on(self, day: date) -> tuple[SavedRow, ...]:
+        """Every row the saves of ``day`` wrote, newest save first, taken back or not: each
+        with its key, its homework, when it was saved, whether it keeps the homework on the
+        day's list and when it was taken back. No title and no answer is among them."""
+        with self._records.reading():
+            found = self._connection.execute(SAVED_ON, (day.isoformat(), SAVED)).fetchall()
+        return tuple(saved_row_from(values) for values in found)
+
+    def kept_on(self, day: date) -> frozenset[str]:
+        """The homework the saves of ``day`` keep on its list: each assignment with a saved
+        row of that day that is marked kept and not taken back."""
+        with self._records.reading():
+            return self._kept_on(day)
 
     def record(self, day: date) -> CheckInRecord | None:
         """The check-in of ``day``, or ``None`` when she has not checked in on it."""
@@ -537,92 +581,37 @@ class CheckInSaves:
     def version(self, day: date) -> int:
         """The check-in version of ``day``: 0 with nothing kept."""
         with self._records.reading():
-            return self._version(day)
-
-    def saved_on(self, day: date) -> tuple[SavedRow, ...]:
-        """The assignments saved in the check-in of ``day`` and not taken back, newest save
-        first, each once, by the newest save that wrote about it and still stands."""
-        with self._records.reading():
-            found = self._connection.execute(ROWS_ON, (day.isoformat(), SAVED)).fetchall()
-        newest: dict[str, SavedRow] = {}
-        for values in found:
-            row = saved_row_from(values)
-            newest.setdefault(row.assignment_id, row)
-        return tuple(newest.values())
-
-    def shown_with(self, receipt: Receipt) -> tuple[SavedRow, ...]:
-        """The rows the result of a receipt shows, from one read. The newest save of its
-        day, with no row taken back, shows the day: every assignment saved that day, each
-        by its newest save that stands. An earlier save, or one with a row taken back,
-        shows its own rows, a row taken back among them."""
-        with self._records.reading():
-            newest = self._connection.execute(
-                NEWEST_ON, (receipt.day.isoformat(), SAVED)
+            kept = self._connection.execute(
+                "SELECT version FROM check_in_days WHERE day = ?", (day.isoformat(),)
             ).fetchone()
-            taken_back = any(row.undone_at is not None for row in receipt.rows)
-            if newest is None or str(newest[0]) != receipt.key or taken_back:
-                return receipt.rows
-            return self.saved_on(receipt.day)
+        return 0 if kept is None else int(kept[0])
 
-    def newest_of(self, sitting: str) -> str | None:
-        """The key of the newest save kept with a sitting, or ``None`` when no save was
-        made in it or it has no key's shape. Reads only."""
-        if not well_formed(sitting):
-            return None
-        with self._records.reading():
-            newest = self._connection.execute(NEWEST_OF, (sitting, SAVED)).fetchone()
-        return None if newest is None else str(newest[0])
-
-    def kept_with(self, sitting: str, key: str) -> tuple[Receipt, ...]:
-        """The receipts of the saves made in a sitting and of the save under a key, newest
-        first, from one read. A sitting or a key that has no key's shape names none."""
-        named = [one if well_formed(one) else None for one in (sitting, key)]
-        if named == [None, None]:
-            return ()
-        with self._records.reading():
-            asked = (SAVED, *named, MOST_KEPT_WITH)
-            found = self._connection.execute(KEPT_WITH, asked).fetchall()
-            return tuple(self._receipt(str(one[0])) for one in found)
-
-    def wrote_step(self, row: SavedRow, step: str | None) -> bool:
-        """Whether the turn-in report a saved row names was written with exactly this next
-        step, ``None`` for none. A row whose save wrote no turn-in report wrote no next
-        step. A chain that cannot be read, or that does not hold the report, says no."""
-        if row.hand_in_event_id is None:
-            return step is None
-        name = row.assignment_id
-        try:
-            events = self._records.hand_in_chains([name]).get(name, [])
-        except ValueError:
-            return False
-        return any(
-            one.event_id == row.hand_in_event_id and one.next_action == step for one in events
-        )
-
-    def _settled(self, key: str) -> SavedAlready | KeyStopped | None:
-        """What a key came to, read with the store held: its receipt, stopped, or ``None``
-        while nothing is kept under it."""
-        kept = self._connection.execute(RECEIPT_OF, (key,)).fetchone()
+    def _settled(self, key: str, digest: str) -> KeyOutcome:
+        """What a key came to for answers of this digest, read with the store held."""
+        kept = self._connection.execute(SETTLED, (key,)).fetchone()
         if kept is None:
-            return None
+            return NotKnown()
         if str(kept[0]) != SAVED:
             return KeyStopped()
+        if kept[3] is None or str(kept[3]) != digest:
+            return SavedOtherwise()
         return SavedAlready(self._receipt(key))
 
     def _receipt(self, key: str) -> Receipt:
         """The receipt of a key that is saved."""
-        kept = self._connection.execute(RECEIPT_OF, (key,)).fetchone()
-        _, day, at, how, sitting, digest = kept
-        rows = self._connection.execute(ROWS_OF, (key,)).fetchall()
+        _, day, at, digest = self._connection.execute(SETTLED, (key,)).fetchone()
+        row = self._connection.execute(ROW_OF, (key,)).fetchone()
         return Receipt(
             key=key,
             day=date.fromisoformat(str(day)),
             at=datetime.fromisoformat(str(at)),
-            how=str(how),
-            rows=tuple(saved_row_from(values) for values in rows),
-            sitting=None if sitting is None else str(sitting),
-            digest=None if digest is None else str(digest),
+            digest=str(digest),
+            row=saved_row_from(row),
         )
+
+    def _kept_on(self, day: date) -> frozenset[str]:
+        found = self._connection.execute(KEPT_ON, (day.isoformat(), SAVED)).fetchall()
+        return frozenset(str(one[0]) for one in found)
 
     def _record(self, day: date) -> CheckInRecord | None:
         kept = self._connection.execute(
@@ -632,36 +621,30 @@ class CheckInSaves:
             return None
         return CheckInRecord(day, datetime.fromisoformat(str(kept[0])), str(kept[1]))
 
-    def _version(self, day: date) -> int:
-        kept = self._connection.execute(
-            "SELECT version FROM check_in_days WHERE day = ?", (day.isoformat(),)
-        ).fetchone()
-        return 0 if kept is None else int(kept[0])
-
-    def _keep_key(
-        self,
-        key: str,
-        state: str,
-        day: date,
-        at: datetime,
-        how: str | None,
-        sitting: str | None,
-        digest: str | None,
-    ) -> None:
-        """Keep a key with its outcome, its sitting and the digest of its form's answers,
-        inside the caller's transaction. A key kept already fails the insert, which rolls
-        the transaction back. A sitting that has no key's shape is kept as none."""
-        named = sitting if sitting is not None and well_formed(sitting) else None
+    def _keep_key(self, key: str, state: str, day: date, at: datetime, digest: str | None) -> None:
+        """Keep a key with its outcome and the digest of its card's answers, inside the
+        caller's transaction. A key kept already fails the insert, which rolls the
+        transaction back."""
         self._connection.execute(
-            "INSERT INTO check_in_saves VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (key, state, day.isoformat(), kept_time(at), how, digest, named),
+            "INSERT INTO check_in_saves VALUES (?, ?, ?, ?, ?)",
+            (key, state, day.isoformat(), kept_time(at), digest),
         )
 
-    def _keep_record(self, day: date, at: datetime, how: str) -> None:
-        """Keep the day's check-in if it has none; one kept already is left as it is."""
+    def _keep_row(
+        self,
+        key: str,
+        assignment_id: str,
+        work_id: str | None,
+        hand_in_id: str | None,
+        work_after: str | None,
+        hand_in_after: str | None,
+        *,
+        keeps: bool,
+    ) -> None:
+        """Keep the one row a save wrote, inside the caller's transaction."""
         self._connection.execute(
-            "INSERT OR IGNORE INTO check_in_records VALUES (?, ?, ?)",
-            (day.isoformat(), kept_time(at), how),
+            "INSERT INTO check_in_saved_rows VALUES (?, ?, ?, ?, NULL, ?, ?, ?)",
+            (key, assignment_id, work_id, hand_in_id, work_after, hand_in_after, int(keeps)),
         )
 
     def _raise_version(self, day: date) -> None:
@@ -695,8 +678,8 @@ class CheckInSaves:
 
 
 def saved_row_from(values: tuple[object, ...]) -> SavedRow:
-    """Build a saved row from one row of ``ROWS_OF``, ``ROWS_ON`` or ``ROW_TO_UNDO``."""
-    key, name, work_id, hand_in_id, undone_at, work_after, hand_in_after, saved_at = values
+    """Build a saved row from one row of a read that selects ``SAVED_ROWS``."""
+    key, name, work_id, hand_in_id, undone_at, work_after, hand_in_after, kept, saved_at = values
     return SavedRow(
         save_key=str(key),
         assignment_id=str(name),
@@ -705,5 +688,6 @@ def saved_row_from(values: tuple[object, ...]) -> SavedRow:
         undone_at=None if undone_at is None else datetime.fromisoformat(str(undone_at)),
         work_after=None if work_after is None else str(work_after),
         hand_in_after=None if hand_in_after is None else str(hand_in_after),
+        kept=bool(kept),
         saved_at=datetime.fromisoformat(str(saved_at)),
     )

@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
-"""Tests for one homework's card left open over a change of day: its form becomes one of
-the day it is sent on, with her answers and the same sitting, the first Save of it writes
-nothing, an answer on a row that moved is asked about first, and the Save after it is a
-correction that checks nobody in. A new day alone, which changes only the due words, asks
-nothing. A list's form of another day is still told it was for that day. Every press is a
-plain form post built from the fields the page drew, and the tables are read back."""
+"""Tests for one homework's card left open over a change of day: its first Save on another
+day writes nothing and draws the card for that day, with her answers, a new key and the
+day it was started on; an answer on a row that moved is said beside what Blossom has; and
+the Save after it stores her answers and checks nobody in. A new day alone, which changes
+only the due words, says nothing more. Every press is a plain form post built from the
+fields the page drew, and the tables are read back."""
 
-import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -18,14 +17,12 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 
 from blossom.app import create_app
-from blossom.check_in import Difference
 from blossom.settings import (
     CHECK_IN_TRIAL_VARIABLE,
     PARENT_PASSPHRASE_VARIABLE,
     SAMPLE_VARIABLE,
     STUDENT_PASSPHRASE_VARIABLE,
 )
-from blossom.stores.check_in_saves import CheckInSaves, ListChanged
 from blossom.stores.project_state import Assignment
 from tests.support import (
     HERS,
@@ -68,11 +65,11 @@ TABLES = (
     "hand_in_events",
 )
 """Every table a press of the check-in may write."""
-CHANGED = "Your list just changed"
-NOT_SAVED = "You have changes that are not saved."
+CHANGED_HERE = "This changed while you were here."
+WORDS_CHANGED = "Its title, class or due day changed."
 LEAVE = "Leave without saving?"
-NOTHING_CHANGED = "Nothing changed here. Update it or skip."
-WAS_FOR_MONDAY = "That page was for Monday. Today is Tuesday."
+NOTHING_YET = "You haven't changed anything yet."
+STARTED_ON_MONDAY = "You started this on Monday. Press Save to keep it."
 CARD_ON_HER_WEEK = "Time for your check-in"
 
 
@@ -101,11 +98,6 @@ class Sheet:
     sent: dict[str, str] = field(default_factory=dict)
     names: set[str] = field(default_factory=set)
     buttons: dict[str, tuple[str, str, str | None]] = field(default_factory=dict)
-
-    def at(self, item: Assignment) -> int:
-        """The position of an assignment among the rows the form carries."""
-        carried = [row[0] for row in json.loads(self.sent["rows"])]
-        return carried.index(item.assignment_id)
 
 
 class _Forms(HTMLParser):
@@ -166,16 +158,12 @@ def forms_of(page: Response | str) -> list[Sheet]:
     return list(reader.forms.values())
 
 
-def sheet(page: Response | str, button: str) -> Sheet:
-    """The form of a page that holds the button read as ``button``."""
+def sheet(page: Response | str, button: str = "Save") -> Sheet:
+    """The form of a page that holds the button read as ``button``: a card's own, unless
+    another button is named."""
     found = [one for one in forms_of(page) if button in one.buttons]
     assert len(found) == 1, (button, [list(one.buttons) for one in forms_of(page)])
     return found[0]
-
-
-def buttons(page: Response | str) -> list[str]:
-    """Every button of a page, by the name it is read by."""
-    return [name for one in forms_of(page) for name in one.buttons]
 
 
 def press(
@@ -184,17 +172,14 @@ def press(
     button: str,
     *,
     tick: tuple[str, ...] = (),
-    choose: dict[str, str] | None = None,
 ) -> Response:
     """Press a button of a form as a browser with scripts off does: everything the form
-    would send, with these boxes ticked and these answers chosen, each of which must be a
-    control the page drew."""
+    would send, with these boxes ticked, each of which must be a control the page drew."""
     name, value, formaction = form.buttons[button]
     data = dict(form.sent)
-    for one in (*tick, *(choose or {})):
+    for one in tick:
         assert one in form.names, (one, sorted(form.names))
     data.update(dict.fromkeys(tick, "1"))
-    data.update(choose or {})
     if name:
         data[name] = value
     return client.post(formaction or form.action, data=data, headers=PAGE)
@@ -289,7 +274,7 @@ def card(client: TestClient, item: Assignment) -> Sheet:
     """The card of one assignment, opened by its address."""
     drawn = client.get(f"{HOME}/homework/{item.assignment_id}", headers=PAGE)
     assert drawn.status_code == 200, drawn.text
-    return sheet(drawn, "Save")
+    return sheet(drawn)
 
 
 def said(page: Response) -> str:
@@ -297,73 +282,56 @@ def said(page: Response) -> str:
     return words(page.text[page.text.index('class="check-in"') :])
 
 
-def asked(page: Response) -> list[str]:
-    """The homework a page asks about, by its "Keep mine" buttons."""
-    return [
-        name.removeprefix("Keep mine: ") for name in buttons(page) if name.startswith("Keep mine")
-    ]
-
-
 def on_her_week(client: TestClient) -> bool:
     """Whether her week shows the card of a pending check-in."""
     return CARD_ON_HER_WEEK in words(client.get(WEEK, headers=PAGE).text)
 
 
-def to_save(client: TestClient, page: Response) -> Sheet:
-    """The form with Save that a settled changed page leads to."""
-    for onward in ("Look at the list again", "Resume changes"):
-        if onward in buttons(page):
-            page = press(client, sheet(page, onward), onward)
-    return sheet(page, "Save")
-
-
 def her_tick(form: Sheet) -> tuple[str | None, str | None]:
-    """History's square and the mark of her answer about its work, as a form carries them
-    at the row's own position in that form."""
-    at = form.at(HISTORY)
-    return form.sent.get(f"f.{at}"), form.sent.get(f"a.{at}")
+    """History's square and the mark of her answer about its work, as a form carries them."""
+    return form.sent.get("f"), form.sent.get("a")
 
 
 def a_card_drawn_for(day: date, page: Response, first: Sheet) -> Sheet:
-    """The form of a page that must be History's card as ``day`` draws it, from the same
-    sitting as the form ``first``, with no word of another day and no question."""
-    assert 'data-kind="update"' in page.text, said(page)
-    for absent in ("That page was for", NOT_SAVED, CHANGED):
-        assert absent not in page.text, absent
-    assert asked(page) == []
-    form = sheet(page, "Save")
-    assert [name for name in buttons(page) if name.startswith("Skip")] == []
-    assert (form.sent["day"], form.sent["from"]) == (day.isoformat(), "card")
-    assert form.sent["sitting"] == first.sent["sitting"]
+    """The form of a page that must be History's card as ``day`` draws it after a Save of
+    the form ``first``, which was drawn on the Monday: it says the day it was started on,
+    carries the day it is drawn on and a new key, and says nothing of another day's
+    list."""
+    assert page.status_code == 409, said(page)
+    assert 'data-kind="card"' in page.text, said(page)
+    assert STARTED_ON_MONDAY in said(page)
+    assert "That page was for" not in page.text
+    form = sheet(page)
+    assert form.sent["day"] == day.isoformat()
+    assert form.sent["assignment"] == first.sent["assignment"]
     assert form.sent["key"] != first.sent["key"]
     return form
 
 
 @pytest.mark.parametrize("when", LATER)
-def test_a_card_saved_on_a_later_day_is_drawn_for_that_day_and_its_next_save_is_a_correction(
+def test_a_card_saved_on_a_later_day_is_drawn_for_that_day_and_its_next_save_checks_nobody_in(
     hers: TestClient, when: str
 ) -> None:
     day, moment = LATER[when]
     first = card(hers, HISTORY)
-    at = first.at(HISTORY)
     at_time(hers, day, moment)
     before = tables(hers)
     pending = on_her_week(hers)
     assert pending is (day != SATURDAY)
-    late = press(hers, first, "Save", tick=(f"f.{at}",))
-    assert late.status_code == 409
+    late = press(hers, first, "Save", tick=("f",))
     form = a_card_drawn_for(day, late, first)
+    assert CHANGED_HERE not in said(late)
     assert her_tick(form) == ("1", "done")
     assert tables(hers) == before
     saved = press(hers, form, "Save")
     assert saved.status_code == 303, said(saved)
-    receipt = CheckInSaves(store_of(hers)).receipt(saved.headers["location"].partition("key=")[2])
-    assert receipt is not None
-    assert (receipt.how, receipt.day) == ("correction", day)
+    assert saved.headers["location"] == f"{HOME}?saved={form.sent['key']}"
     assert reports(hers, HISTORY) == ["done"]
     assert hand_ins(hers, HISTORY) == []
-    assert tables(hers)["check_in_records"] == before["check_in_records"]
+    after = tables(hers)
+    assert after["check_in_records"] == before["check_in_records"]
     assert len(before["check_in_records"]) == 1
+    assert [row for row in after["check_in_saves"] if day.isoformat() in row] != []
     assert on_her_week(hers) is pending
 
 
@@ -374,52 +342,48 @@ def test_a_card_left_as_it_was_and_saved_the_next_day_is_drawn_again_and_then_sa
     at_time(hers, *LATER["the next day"])
     before = tables(hers)
     late = press(hers, first, "Save")
-    assert late.status_code == 409
     form = a_card_drawn_for(TUESDAY, late, first)
+    assert her_tick(form) == (None, None)
     again = press(hers, form, "Save")
     assert again.status_code == 422
-    assert NOTHING_CHANGED in again.text
+    assert NOTHING_YET in said(again)
     assert tables(hers) == before
 
 
 @pytest.mark.parametrize(
-    ("how", "title", "now"),
+    ("how", "title", "box"),
     [
-        ("work", HISTORY.title, "Not yet"),
-        ("turn-in", HISTORY.title, "No update yet, Not sure"),
-        ("title", "Iron age timeline", "No update yet"),
-        ("date", HISTORY.title, "No update yet"),
+        ("work", HISTORY.title, "Blossom now has: Not yet Your answer: Done"),
+        (
+            "turn-in",
+            HISTORY.title,
+            "Blossom now has: No update yet, Not sure Your answer: Done, Not sure",
+        ),
+        ("title", "Iron age timeline", WORDS_CHANGED),
+        ("date", HISTORY.title, WORDS_CHANGED),
     ],
 )
-def test_an_answer_on_a_card_whose_row_moved_overnight_is_asked_about_before_any_save(
-    hers: TestClient, how: str, title: str, now: str
+def test_an_answer_on_a_card_whose_row_moved_overnight_is_said_before_any_save(
+    hers: TestClient, how: str, title: str, box: str
 ) -> None:
     first = card(hers, HISTORY)
-    at = first.at(HISTORY)
     moved(hers, how)
     at_time(hers, *LATER["the next day"])
     before = tables(hers)
-    late = press(hers, first, "Save", tick=(f"f.{at}",))
-    assert late.status_code == 409
-    assert CHANGED in late.text
-    assert "That page was for" not in late.text
-    assert asked(late) == [title]
-    assert f"Blossom now has: {now} Your answer: Done" in said(late)
+    late = press(hers, first, "Save", tick=("f",))
+    form = a_card_drawn_for(TUESDAY, late, first)
+    assert CHANGED_HERE in said(late)
+    assert box in said(late)
+    assert title in said(late)
+    assert her_tick(form) == ("1", "done")
     assert tables(hers) == before
-    changed = sheet(late, "Look at the list again")
-    assert (changed.sent["day"], changed.sent["from"]) == (TUESDAY.isoformat(), "card")
-    assert changed.sent["sitting"] == first.sent["sitting"]
-    kept = press(hers, changed, f"Keep mine: {title}")
-    saved = press(hers, to_save(hers, kept), "Save")
+    saved = press(hers, form, "Save")
     assert saved.status_code == 303, said(saved)
-    receipt = CheckInSaves(store_of(hers)).receipt(saved.headers["location"].partition("key=")[2])
-    assert receipt is not None
-    assert (receipt.how, receipt.day) == ("correction", TUESDAY)
     assert reports(hers, HISTORY)[-1] == "done"
     assert tables(hers)["check_in_records"] == before["check_in_records"]
 
 
-def test_a_row_that_moved_overnight_under_a_card_she_left_alone_asks_nothing(
+def test_a_row_that_moved_overnight_under_a_card_she_left_alone_says_nothing_of_it(
     hers: TestClient,
 ) -> None:
     first = card(hers, HISTORY)
@@ -427,9 +391,9 @@ def test_a_row_that_moved_overnight_under_a_card_she_left_alone_asks_nothing(
     at_time(hers, *LATER["the next day"])
     before = tables(hers)
     late = press(hers, first, "Save")
-    assert late.status_code == 409
     form = a_card_drawn_for(TUESDAY, late, first)
-    assert f"f.{form.at(HISTORY)}" not in form.sent
+    assert CHANGED_HERE not in said(late)
+    assert her_tick(form) == (None, None)
     assert "Saved: Not yet" in said(late)
     assert tables(hers) == before
 
@@ -439,124 +403,68 @@ def test_a_card_whose_homework_cannot_be_drawn_the_next_day_writes_nothing(
     hers: TestClient, how: str
 ) -> None:
     first = card(hers, HISTORY)
-    at = first.at(HISTORY)
     moved(hers, how)
     at_time(hers, *LATER["the next day"])
     before = tables(hers)
     for button in ("Save", "< Back"):
-        late = press(hers, first, button, tick=(f"f.{at}",))
-        assert late.status_code == 409, (button, said(late))
-        assert 'data-kind="changed"' in late.text
-        assert asked(late) == []
-        assert "Save" not in buttons(late)
+        late = press(hers, first, button, tick=("f",))
+        assert (late.status_code, late.headers.get("location")) == (
+            303,
+            f"{HOME}?gone=1",
+        ), (button, late.text)
+    told = hers.get(f"{HOME}?gone=1", headers=PAGE)
+    assert "This can't be saved. That homework is not in Blossom." in said(told)
     assert tables(hers) == before
 
 
 @pytest.mark.parametrize("answered", [True, False])
 @pytest.mark.parametrize("button", ["< Back", "Undo my changes", "Clear turn-in answer"])
-def test_each_press_of_a_card_of_an_earlier_day_is_carried_out_on_a_form_of_today(
+def test_each_press_of_a_card_of_an_earlier_day_that_only_draws_writes_nothing(
     hers: TestClient, button: str, answered: bool
 ) -> None:
     first = card(hers, HISTORY)
-    at = first.at(HISTORY)
     at_time(hers, *LATER["the next day"])
     before = tables(hers)
-    name = button if button == "< Back" else f"{button}: {HISTORY.title}"
-    late = press(hers, first, name, tick=(f"f.{at}",) if answered else ())
+    late = press(hers, first, button, tick=("f",) if answered else ())
     if button == "< Back" and not answered:
         assert (late.status_code, late.headers.get("location")) == (303, HOME)
     elif button == "< Back":
         assert late.status_code == 200
-        assert LEAVE in late.text
+        assert LEAVE in said(late)
         keep = sheet(late, "Keep editing")
-        assert (keep.sent["day"], keep.sent["from"]) == (TUESDAY.isoformat(), "card")
-        assert her_tick(keep) == ("1", "done")
+        assert keep.sent.get("f") == "1"
+        assert keep.sent["key"] == first.sent["key"]
     else:
         assert late.status_code == 200
-        form = a_card_drawn_for(TUESDAY, late, first)
+        form = sheet(late)
         kept = answered and button == "Clear turn-in answer"
-        assert her_tick(form) == (("1", "done") if kept else (None, None))
+        assert form.sent.get("f") == ("1" if kept else None)
+        saved = press(hers, form, "Save")
+        if kept:
+            assert her_tick(a_card_drawn_for(TUESDAY, saved, first)) == ("1", "done")
+        else:
+            assert saved.status_code == 409
+            assert her_tick(sheet(saved)) == (None, None)
     assert tables(hers) == before
 
 
-def test_a_card_of_an_earlier_day_kept_by_the_sign_in_is_drawn_for_today(hers: TestClient) -> None:
+def test_a_card_of_an_earlier_day_kept_by_the_sign_in_is_drawn_for_today_at_its_save(
+    hers: TestClient,
+) -> None:
     first = card(hers, HISTORY)
-    at = first.at(HISTORY)
     at_time(hers, *LATER["the next day"])
     before = tables(hers)
     hers.cookies.clear()
-    gate = press(hers, first, "Save", tick=(f"f.{at}",))
+    gate = press(hers, first, "Save", tick=("f",))
     assert gate.status_code == 401
     (keeps,) = [one for one in forms_of(gate) if "passphrase" in one.names]
     back = hers.post(KEEPS, data={**keeps.sent, "passphrase": HERS}, headers=PAGE)
     assert back.status_code == 200, said(back)
-    form = a_card_drawn_for(TUESDAY, back, first)
+    kept = sheet(back)
+    assert kept.sent.get("f") == "1"
+    assert tables(hers) == before
+    form = a_card_drawn_for(TUESDAY, press(hers, kept, "Save"), first)
     assert her_tick(form) == ("1", "done")
     assert tables(hers) == before
-
-
-def update_page(client: TestClient, *items: Assignment) -> Sheet:
-    """The update page for these assignments, reached from the result of the day's
-    check-in: Make changes, a pick for each, Next."""
-    result = client.get(HOME, headers=PAGE)
-    picker = sheet(press(client, sheet(result, "Make changes"), "Make changes"), "Next")
-    drawn = press(client, picker, "Next", tick=tuple(f"p.{picker.at(item)}" for item in items))
-    assert drawn.status_code == 200, drawn.text
-    return sheet(drawn, "Save")
-
-
-def test_a_lists_form_of_an_earlier_day_is_still_told_it_was_for_that_day(
-    hers: TestClient,
-) -> None:
-    update = update_page(hers, HISTORY)
-    at = update.at(HISTORY)
-    at_time(hers, *LATER["the next day"])
-    before = tables(hers)
-    for button in ("Save", "< Back"):
-        late = press(hers, update, button, tick=(f"f.{at}",))
-        assert late.status_code == 409
-        assert WAS_FOR_MONDAY in said(late)
-        assert "Save" not in buttons(late)
-    assert tables(hers) == before
-
-
-def midnight_at_the_store(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the day change between the route's reading of it and the store's: the store's
-    Save moves the clocks the press is already reading to the Tuesday, and answers that
-    the form is of another day."""
-    day, moment = LATER["the next day"]
-    running = state_of(client)
-
-    def save(self: CheckInSaves, *given: object, **named: object) -> ListChanged:
-        for clock in (running.clock, running.real_clock):
-            assert isinstance(clock, SetClock)
-            clock.day, clock.at = day, moment
-        return ListChanged(Difference(day=True))
-
-    monkeypatch.setattr(CheckInSaves, "save", save)
-
-
-def test_a_card_saved_as_the_day_changes_is_drawn_for_the_new_day_and_nothing_is_written(
-    hers: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    first = card(hers, HISTORY)
-    at = first.at(HISTORY)
-    before = tables(hers)
-    midnight_at_the_store(hers, monkeypatch)
-    late = press(hers, first, "Save", tick=(f"f.{at}",))
-    assert late.status_code == 409
-    form = a_card_drawn_for(TUESDAY, late, first)
-    assert her_tick(form) == ("1", "done")
-    assert tables(hers) == before
-
-
-def test_a_lists_form_saved_as_the_day_changes_is_told_the_day_it_was_for_and_the_new_day(
-    hers: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    update = update_page(hers, HISTORY)
-    before = tables(hers)
-    midnight_at_the_store(hers, monkeypatch)
-    late = press(hers, update, "Save", tick=(f"f.{update.at(HISTORY)}",))
-    assert late.status_code == 409
-    assert WAS_FOR_MONDAY in said(late)
-    assert tables(hers) == before
+    assert press(hers, form, "Save").status_code == 303
+    assert reports(hers, HISTORY) == ["done"]

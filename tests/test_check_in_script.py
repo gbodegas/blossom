@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
 """Tests for what the check-in's script is handed: the file as pinned text, its route, the
-sentences and addresses the pages carry for it, and the JSON answers it reads. What the
-script does with them is shown by browser journeys, not here."""
+sentences and addresses the pages carry for it, and that the application answers each
+address it asks. What the script does with them is shown by browser journeys, not here."""
 
 import hashlib
-import json
 import re
+import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from html import unescape
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx2 import Response
 
 from blossom.app import create_app
 from blossom.routes import check_in as routes
@@ -22,7 +23,7 @@ from blossom.settings import (
     SAMPLE_VARIABLE,
     STUDENT_PASSPHRASE_VARIABLE,
 )
-from blossom.stores.check_in_saves import well_formed
+from blossom.stores.check_in_saves import CheckInSaves
 from blossom.stores.project_state import Assignment
 from tests.support import (
     HERS,
@@ -36,41 +37,37 @@ from tests.support import (
 )
 
 PAGE = {"Accept": "text/html"}
-JSON = {"Accept": "application/json"}
 ORIGIN = "https://testserver"
 TODAY = date(2026, 12, 14)
 """A Monday: a school day."""
 AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
 HOME = "/student/check-in"
 SCRIPT = f"{HOME}/script.js"
-SCRIPT_SHA256 = "cb3021a8c4bb5863a195ed263ab763becf2edc47fece0aac0d891af188dbecb6"
+SCRIPT_SHA256 = "317e4e2087d6c090152657d0a24fc8aa523cc10ba772ebf25ad8b6d14c828fb9"
 """The SHA-256 of the script as served. Run its browser journeys again before pinning a new
 value."""
 MATH = "assignment-made-up-fractions"
+WEEK = "/student/due-this-week"
 STATES = {
+    "data-home": HOME,
+    "data-week": WEEK,
+    "data-save": f"{HOME}/save",
+    "data-finish": f"{HOME}/finish",
     "data-outcome": f"{HOME}/outcome",
     "data-stop": f"{HOME}/stop-save",
-    "data-result": f"{HOME}/result",
-    "data-week": "/student/due-this-week",
     "data-unknown": "Not sure that saved",
-    "data-checking": "Still checking",
-    "data-stopped": "Stopped. Nothing changed. Your answers are still here.",
-    "data-stopped-alone": "Stopped. Nothing changed.",
     "data-check-again": "Check again",
     "data-back-to-week": "Back to my week",
-    "data-stop-save": "Stop that save",
-    "data-save": "Save",
-    "data-make-changes": "Make changes",
 }
-"""Everything the unknown-save states say and every address they use, as the page that
-holds a Save or an All good! carries it for the script."""
-UPDATE_WORDS = {
+"""Everything the script says and every address it asks while a press's outcome is not
+known, as each page that holds a Save, a look-up, a stop or the button under the list
+carries it."""
+CARD_WORDS = {
     "data-back-to-not-yet": "Back to Not yet. Your turn-in answer stays.",
     "data-off-the-list": "This comes off your turn-in list.",
-    "data-not-yet": "Not yet",
     "data-to-turn-in": "needs_hand_in",
 }
-"""What the update page's form carries for the notes that come and go as she taps."""
+"""What a card's form carries for the notes that come and go as she taps."""
 NEVER_IN_THE_SCRIPT = (
     "/student",
     "Not sure that saved",
@@ -79,13 +76,29 @@ NEVER_IN_THE_SCRIPT = (
     "Check again",
     "Stop that save",
     "Back to my week",
-    "Make changes",
     "Back to Not yet",
     "comes off",
-    " picked",
     "needs_hand_in",
+    "Saved:",
 )
 """Sentences, addresses and a state's name that the script reads from the page."""
+GONE_FROM_THE_SCRIPT = (
+    "picker",
+    "counts",
+    "picked",
+    "sitting",
+    "result",
+    "next-step",
+    "nextstep",
+    "skip",
+    "version",
+    "not_known",
+    "makechanges",
+    "stoppedalone",
+)
+"""Names of what the check-in does not have: a picker and its counts, sittings, a page of
+its own for what a save came to, a next step, Skip, the day's version, and the answers a
+look-up gave as data. Compared with the script in lower case."""
 
 
 @pytest.fixture
@@ -135,15 +148,18 @@ def attributes(page: str, opening: str) -> dict[str, str]:
     return {name: unescape(value) for name, value in re.findall(r'([\w-]+)="([^"]*)"', tags[0])}
 
 
-def update_page(client: TestClient) -> str:
-    """The update page with the one assignment picked, by plain presses."""
-    opening = carried(client.get(HOME, headers=PAGE).text)
-    picker = client.post(f"{HOME}/page", data=opening | {"go": "picker"}, headers=PAGE)
-    drawn = client.post(
-        f"{HOME}/page", data=carried(picker.text) | {"p.0": "1", "go": "next"}, headers=PAGE
-    )
+def card_page(client: TestClient) -> str:
+    """The card of the one assignment, as its address draws it."""
+    drawn = client.get(f"{HOME}/homework/{MATH}", headers=PAGE)
     assert drawn.status_code == 200
     return drawn.text
+
+
+def is_a_page_of_the_check_in(answer: Response) -> bool:
+    """Whether an answer is a page these routes draw, or the way to the list."""
+    if answer.status_code == 303:
+        return answer.headers["location"].split("?")[0] == HOME
+    return answer.status_code in (200, 409, 422, 500) and '<div class="check-in"' in answer.text
 
 
 def dataset_name(attribute: str) -> str:
@@ -175,7 +191,7 @@ def test_with_the_flag_off_the_script_has_no_address_and_no_page_names_it() -> N
     with TestClient(create_app(settings), follow_redirects=False, headers=SAME_ORIGIN) as client:
         signed_in(client, HERS)
         assert client.get(SCRIPT).status_code == 404
-        week = client.get("/student/due-this-week", headers=PAGE)
+        week = client.get(WEEK, headers=PAGE)
         assert week.status_code == 200
         assert "script.js" not in week.text
         assert "check-in" not in week.text
@@ -184,151 +200,167 @@ def test_with_the_flag_off_the_script_has_no_address_and_no_page_names_it() -> N
 def test_the_script_holds_no_sentence_and_no_address_of_its_own() -> None:
     source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     assert not [words for words in NEVER_IN_THE_SCRIPT if words in source]
-    for attribute in (*STATES, *UPDATE_WORDS, "data-counts", "data-status", "data-home"):
+    for attribute in (*STATES, *CARD_WORDS):
         assert dataset_name(attribute) in source, attribute
 
 
-def test_the_script_sends_a_save_from_one_place_and_a_plain_form_from_one_other() -> None:
-    """What the script holds for an ended sign-in and for a page the browser brought back:
-    one request to a button's own address, one plain submit of a form to the form's own
-    address, the gate's status read where a save is answered and where a key is looked up
-    or stopped, and one way to the check-in's own address for a page with no form."""
+def test_the_script_names_nothing_the_check_in_does_not_have() -> None:
+    source = routes.SCRIPT_FILE.read_text(encoding="utf-8").lower()
+    assert not [name for name in GONE_FROM_THE_SCRIPT if name in source]
+
+
+def test_ten_seconds_is_the_one_wait_the_script_names() -> None:
+    """The one timer of the script is the wait for an answer, and the wait is the only
+    number of four digits or more its code holds."""
+    source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert source.count("const WAIT = 10000;") == 1
+    assert source.count("setTimeout(") == 1
+    assert source.count("setTimeout(() => done(null), WAIT)") == 1
+    assert re.findall(r"\d{4,}", source.split("*/", 1)[1]) == ["10000"]
+    assert "setInterval" not in source
+
+
+def test_the_script_sends_a_press_from_one_place_and_a_plain_form_from_one_other() -> None:
+    """What the script holds for a press it sends itself: one request, to the address the
+    press names; the four addresses whose presses it takes, each read from the page; one
+    look-up of a press that got no answer, with what that press sent; one plain submit of
+    a form, to the form's own address; and no request it stops."""
     source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     assert source.count("fetch(attempt.address") == 1
+    assert source.count("fetch(") == 3
     assert source.count('getAttribute("formaction")') == 1
+    assert source.count("[words.save, words.outcome, words.stop, words.finish]") == 1
+    assert source.count("words.save") == 1
     assert source.count(".submit()") == 1
-    assert source.count("status === 401") == 2
-    assert source.count('outcome: "ended"') == 1
-    assert source.count('read.outcome === "ended"') == 1
-    assert source.count("location.replace(root.dataset.home)") == 1
-    assert source.count("if (form) return plain(form);") == 1
-
-
-def test_the_script_claims_no_save_itself_and_asks_with_the_whole_form() -> None:
-    """What the script holds for a save whose answer it cannot trust: a redirect is the
-    result only when its address names the attempt, by the receipt's own key or beside
-    it; a look-up and a stop are each one request that carries the attempt's whole form;
-    no key is put in an address; and the answer that asks for the page sends the form
-    plainly, by the one plain submit, never to a button's own address."""
-    source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
-    assert source.count('at.searchParams.get("key") === attempt.key ||') == 1
-    assert source.count('at.searchParams.get("attempt") === attempt.key') == 1
-    assert source.count("if (result) return location.replace(answer.url);") == 1
-    assert source.count("location.replace(") == 3
-    look_up = 'asked(states.dataset.outcome, { method: "POST", body: attempt.body })'
-    stop = 'asked(states.dataset.stop, { method: "POST", body: attempt.body })'
-    assert (source.count(look_up), source.count(stop)) == (1, 1)
-    assert source.count("states.dataset.outcome,") == 1
-    assert source.count("states.dataset.stop,") == 1
-    assert source.count("body: attempt.body") == 3
+    assert source.count("address: words.outcome") == 1
     assert "encodeURIComponent" not in source
-    assert '"?key="' not in source
-    asks = 'if (read && (read.outcome === "ended" || read.outcome === "page")) {\n'
-    assert source.count(asks + "        plainly(attempt);") == 1
-    assert source.count('"page"') == 1
-    assert source.count("fetch(attempt.address") == 1
-    assert source.count(".submit()") == 1
+    assert "abort" not in source.lower()
 
 
-def test_a_look_up_and_a_stop_that_meet_an_ended_sign_in_are_the_gates_and_write_nothing(
-    hers: TestClient,
-) -> None:
-    form = carried(update_page(hers))
-    key = form["key"]
-    sent = form | {"f.0": "1", "go": "save"}
-    hers.cookies.clear()
-    gate = {"detail": "Sign in first."}
-    looked = hers.post(f"{HOME}/outcome", data=sent, headers=JSON)
-    assert (looked.status_code, looked.json()) == (401, gate)
-    stopped = hers.post(f"{HOME}/stop-save", data=sent, headers=JSON)
-    assert (stopped.status_code, stopped.json()) == (401, gate)
-    plain = hers.post(f"{HOME}/page", data=form | {"go": "update"}, headers=PAGE)
-    assert plain.status_code == 401
-    assert "data-check-in-kept" in plain.text
-    assert f'name="key" value="{key}"' in plain.text
-    signed_in(hers, HERS)
-    assert hers.post(f"{HOME}/outcome", data=sent, headers=JSON).json() == {"outcome": "not_known"}
-    assert store_of(hers).student_reports(MATH) == []
+def test_the_script_claims_no_save_itself() -> None:
+    """What the script holds for an answer it follows: a redirect is followed only to this
+    application's list, and one that names a save only when it names this press's key;
+    every other page it shows is one the server drew."""
+    source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert source.count('at.searchParams.get("saved")') == 1
+    assert source.count("at.origin === location.origin") == 1
+    assert source.count("at.pathname === words.home") == 1
+    assert source.count("(named === null || named === attempt.key)") == 1
+    assert source.count("location.replace(answer.url)") == 1
+    assert source.count("location.replace(") == 2
+    assert source.count("location.replace(words.home)") == 1
+    assert source.count('querySelector(".check-in[data-kind]")') == 2
+    assert source.count('querySelector("form[data-check-in-kept]")') == 1
 
 
-def test_every_page_with_a_save_or_all_good_carries_the_unknown_states_words_and_addresses(
-    hers: TestClient,
+def test_every_page_with_a_press_the_script_takes_carries_its_words_and_addresses(
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     opening = hers.get(HOME, headers=PAGE).text
-    update = update_page(hers)
-    for page in (opening, update):
+    card = card_page(hers)
+    form = carried(card) | {"go": "save"}
+    checking = hers.post(f"{HOME}/outcome", data=form, headers=PAGE)
+    assert (checking.status_code, "Still checking" in checking.text) == (200, True)
+
+    def fails(*_: object, **__: object) -> object:
+        raise sqlite3.OperationalError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(CheckInSaves, "outcome", fails)
+        unsure = hers.post(f"{HOME}/save", data=form, headers=PAGE)
+    assert (unsure.status_code, "Not sure that saved" in unsure.text) == (500, True)
+    assert f'action="{HOME}/outcome"' in unsure.text
+    for page in (opening, card, checking.text, unsure.text):
         said = attributes(page, '<template id="check-in-states"')
         assert {name: value for name, value in said.items() if name != "id"} == STATES
         assert "<template" not in page.replace('<template id="check-in-states"', "", 1)
     root = attributes(opening, '<div class="check-in"')
-    assert root["data-status"] == f"{HOME}/status"
-    assert root["data-home"] == HOME
-    assert root["data-kind"] == "question"
-    picker = hers.post(f"{HOME}/page", data=carried(opening) | {"go": "picker"}, headers=PAGE)
-    assert 'id="check-in-states"' not in picker.text
+    assert root["data-kind"] == "list"
+    assert f'<form method="post" action="{STATES["data-finish"]}"' in opening
+    assert f'formaction="{STATES["data-save"]}"' in card
+    assert f'formaction="{STATES["data-stop"]}"' in checking.text
+    assert f'action="{STATES["data-outcome"]}"' in checking.text
 
 
-def test_the_update_page_carries_both_notes_and_the_picker_every_count(hers: TestClient) -> None:
-    form = attributes(update_page(hers), '<form method="post" action="/student/check-in/page"')
-    assert {name: form[name] for name in UPDATE_WORDS} == UPDATE_WORDS
-    opening = carried(hers.get(HOME, headers=PAGE).text)
-    picker = hers.post(f"{HOME}/page", data=opening | {"go": "picker"}, headers=PAGE)
-    counts = re.findall(r"data-counts='([^']*)'", picker.text)
-    rows = len(re.findall(r'<input type="checkbox" name="p\.', picker.text))
-    said = ["One picked", "Two picked", "Three picked"]
-    assert 1 <= rows <= len(said)
-    assert [json.loads(unescape(one)) for one in counts] == [said[:rows]]
+def test_a_page_with_no_such_press_carries_nothing_for_the_script(hers: TestClient) -> None:
+    leave = hers.post(
+        f"{HOME}/page", data=carried(card_page(hers)) | {"f": "1", "go": "back"}, headers=PAGE
+    )
+    assert (leave.status_code, "Leave without saving?" in leave.text) == (200, True)
+    assert 'id="check-in-states"' not in leave.text
+    pressed = hers.post(f"{HOME}/finish", data=carried(hers.get(HOME, headers=PAGE).text))
+    assert pressed.status_code == 303
+    checked_in = hers.get(HOME, headers=PAGE).text
+    assert "You're checked in" in unescape(checked_in)
+    assert 'id="check-in-states"' not in checked_in
 
 
-def test_the_status_answer_draws_the_card_as_her_week_does_and_says_the_version(
+def test_the_application_answers_every_address_the_script_asks(hers: TestClient) -> None:
+    """A well-formed request to each address the pages hand the script is answered by a
+    page of the check-in or the way to its list, never as an address or a method the
+    application does not have."""
+    card = carried(card_page(hers))
+    answers = {
+        "data-outcome": hers.post(STATES["data-outcome"], data=card | {"go": "save"}, headers=PAGE),
+        "data-save": hers.post(STATES["data-save"], data=card | {"go": "save"}, headers=PAGE),
+        "data-stop": hers.post(STATES["data-stop"], data=card | {"go": "stop"}, headers=PAGE),
+        "data-home": hers.get(STATES["data-home"], headers=PAGE),
+    }
+    listed = carried(answers["data-home"].text)
+    answers["data-finish"] = hers.post(STATES["data-finish"], data=listed, headers=PAGE)
+    addresses = {name for name, value in STATES.items() if value.startswith("/")}
+    assert set(answers) | {"data-week"} == addresses
+    for name, answer in answers.items():
+        assert is_a_page_of_the_check_in(answer), (name, answer.status_code)
+    assert "Still checking" in answers["data-outcome"].text
+    assert "You haven't changed anything yet." in unescape(answers["data-save"].text)
+    assert "Stopped. Nothing changed." in answers["data-stop"].text
+    assert answers["data-finish"].status_code == 303
+    assert hers.get(STATES["data-week"], headers=PAGE).status_code == 200
+    assert store_of(hers).student_reports(MATH) == []
+
+
+def test_a_press_the_script_sends_that_meets_an_ended_sign_in_is_the_gates_and_writes_nothing(
     hers: TestClient,
 ) -> None:
-    week = hers.get("/student/due-this-week", headers=PAGE).text
+    """Each press the script sends itself, and the plain form it sends after one, is
+    answered 401 by the sign-in page that keeps the form, which is how the script knows
+    that nothing ran."""
+    card = carried(card_page(hers))
+    key = card["key"]
+    listed = carried(hers.get(HOME, headers=PAGE).text)
+    hers.cookies.clear()
+    sent = card | {"f": "1", "go": "save"}
+    for name in ("data-save", "data-outcome", "data-stop"):
+        gate = hers.post(STATES[name], data=sent, headers=PAGE)
+        assert (gate.status_code, "data-check-in-kept" in gate.text) == (401, True), name
+        assert '<div class="check-in"' not in gate.text
+    finish = hers.post(STATES["data-finish"], data=listed, headers=PAGE)
+    assert (finish.status_code, "data-check-in-kept" in finish.text) == (401, True)
+    plain = hers.post(f"{HOME}/page", data=card | {"f": "1", "go": "keep"}, headers=PAGE)
+    assert plain.status_code == 401
+    assert "data-check-in-kept" in plain.text
+    assert f'name="key" value="{key}"' in plain.text
+    signed_in(hers, HERS)
+    looked = hers.post(STATES["data-outcome"], data=sent, headers=PAGE)
+    assert "Still checking" in looked.text
+    assert store_of(hers).student_reports(MATH) == []
+    assert "Time for your check-in" in hers.get(f"{HOME}/status").json()["block"]
+
+
+def test_a_card_carries_both_notes_and_the_state_that_stays_to_turn_in(hers: TestClient) -> None:
+    form = attributes(card_page(hers), f'<form method="post" action="{HOME}/page"')
+    assert {name: form[name] for name in CARD_WORDS} == CARD_WORDS
+
+
+def test_the_status_answer_draws_the_card_as_her_week_does(hers: TestClient) -> None:
+    week = hers.get(WEEK, headers=PAGE).text
     pending = hers.get(f"{HOME}/status").json()
-    assert pending["version"] == 0
     assert "Time for your check-in" in pending["block"]
     assert f'<div id="todays-check-in" data-status="{HOME}/status">{pending["block"]}</div>' in week
-    good = hers.post(
-        f"{HOME}/all-good", data=carried(hers.get(HOME, headers=PAGE).text) | {"go": "good"}
-    )
+    good = hers.post(f"{HOME}/finish", data=carried(hers.get(HOME, headers=PAGE).text))
     assert good.status_code == 303
     after = hers.get(f"{HOME}/status").json()
-    assert after["version"] == 1
     assert "Checked in at 4:03 PM." in after["block"]
     assert "Time for your check-in" not in after["block"]
-    assert after["block"] in hers.get("/student/due-this-week", headers=PAGE).text
-
-
-def test_a_script_is_told_where_a_saved_key_shows_and_handed_a_new_key_for_a_stopped_one(
-    hers: TestClient,
-) -> None:
-    form = carried(update_page(hers)) | {"f.0": "1", "go": "save"}
-    key = form["key"]
-    asked = f"{HOME}/outcome"
-    assert hers.post(asked, data=form, headers=JSON).json() == {"outcome": "not_known"}
-    stopped = hers.post(f"{HOME}/stop-save", data=form, headers=JSON).json()
-    assert stopped["outcome"] == "stopped"
-    assert well_formed(stopped["key"])
-    assert stopped["key"] != key
-    read = hers.post(asked, data=form, headers=JSON).json()
-    assert read["outcome"] == "stopped"
-    assert well_formed(read["key"])
-    assert read["key"] not in (key, stopped["key"])
-    late = hers.post(f"{HOME}/save", data=form, headers=PAGE)
-    assert late.status_code == 409
-    assert store_of(hers).student_reports(MATH) == []
-    fresh = form | {"key": stopped["key"]}
-    saved = hers.post(f"{HOME}/save", data=fresh, headers=PAGE)
-    assert saved.status_code == 303
-    result = f"{HOME}/result?key={stopped['key']}"
-    assert saved.headers["location"] == result
-    assert len(store_of(hers).student_reports(MATH)) == 1
-    answer = {"outcome": "saved", "result": result}
-    assert hers.post(asked, data=fresh, headers=JSON).json() == answer
-    again = hers.post(f"{HOME}/stop-save", data=fresh, headers=JSON)
-    assert again.json() == answer
-    assert len(store_of(hers).student_reports(MATH)) == 1
-    for path in ("outcome", "stop-save"):
-        bare = hers.post(f"{HOME}/{path}", data={"key": stopped["key"]}, headers=JSON)
-        assert bare.status_code == 422
-        assert "outcome" not in bare.json()
+    assert after["block"] in hers.get(WEEK, headers=PAGE).text

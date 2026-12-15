@@ -23,7 +23,15 @@ from fastapi.testclient import TestClient
 
 from blossom import check_in as rules
 from blossom.app import create_app
-from blossom.check_in import CardInputs, Page, shown_row, todays_check_in
+from blossom.check_in import (
+    CardInputs,
+    Page,
+    answers_digest,
+    row_of,
+    row_words,
+    shown_row,
+    todays_check_in,
+)
 from blossom.clock import Clock
 from blossom.dependencies import STATE_ATTRIBUTE, ApplicationState
 from blossom.household import issue
@@ -37,7 +45,13 @@ from blossom.settings import (
     STUDENT_PASSPHRASE_VARIABLE,
 )
 from blossom.stores.check_in import CheckInStore, device_id_of
-from blossom.stores.check_in_saves import CheckInSaves, SaveWritten, new_key
+from blossom.stores.check_in_saves import (
+    CheckedIn,
+    CheckInSaves,
+    SaveWritten,
+    TakenBack,
+    new_key,
+)
 from blossom.stores.project_state import Assignment
 from blossom.web_push import ApplePushTransport, StandInTransport
 from tests.support import (
@@ -80,7 +94,11 @@ PRESSES = (
 """Every address a button of the trial page posts to."""
 WEEK = "/student/due-this-week"
 CHECK_IN = "/student/check-in"
-ALL_GOOD = "/student/check-in/all-good"
+FINISH = "/student/check-in/finish"
+"""Where the button under her list sends its form."""
+HOW = "How: the button under her list."
+FIVE_PAST = datetime(2026, 8, 19, 20, 5, tzinfo=UTC)
+TEN_PAST = datetime(2026, 8, 19, 20, 10, tzinfo=UTC)
 STATUS = "/student/check-in/status"
 SUBSCRIPTION_PATH = "/MadeUpSubscriptionSentinel7"
 ENDPOINT = f"https://web.push.apple.com{SUBSCRIPTION_PATH}"
@@ -219,11 +237,11 @@ def said(page: str) -> list[str]:
 
 
 def drawn(client: TestClient) -> dict[str, str]:
-    """What the form of her opening question carries, with the All good! button pressed."""
+    """What the form under her list carries: the fields its one button sends."""
     page = client.get(CHECK_IN, headers=PAGE)
     assert page.status_code == 200, page.text
     carried = re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page.text)
-    return {**{name: unescape(value) for name, value in carried}, "go": "good"}
+    return {name: unescape(value) for name, value in carried}
 
 
 def saves(client: TestClient) -> CheckInSaves:
@@ -238,51 +256,48 @@ def record_now(client: TestClient) -> Everything:
         return read_everything(store, store)
 
 
-def page_shown(client: TestClient, *picked: str) -> Page:
-    """What a page of hers drawn at this moment would carry, with these rows picked."""
-    check_in = todays_check_in(record_now(client), TODAY)
-    return Page(
-        day=TODAY,
-        version=saves(client).version(TODAY),
-        rows=tuple(shown_row(row, TODAY) for row in check_in.rows),
-        picked=picked,
-    )
+def page_shown(client: TestClient) -> Page:
+    """What her list drawn at this moment would carry."""
+    check_in = todays_check_in(record_now(client), TODAY, saves(client).kept_on(TODAY))
+    return Page(day=TODAY, rows=tuple(shown_row(row, TODAY) for row in check_in.rows))
 
 
 def all_good(client: TestClient) -> None:
     """Check her in over the list as it stands, at four in the afternoon."""
-    outcome = saves(client).all_good(
-        new_key(),
-        page_shown(client),
-        sitting=None,
-        read=lambda: record_now(client),
-        now=FOUR_O_CLOCK,
-        today=TODAY,
+    outcome = saves(client).finish(
+        page_shown(client), read=lambda: record_now(client), now=FOUR_O_CLOCK, today=TODAY
     )
-    assert isinstance(outcome, SaveWritten), outcome
+    assert isinstance(outcome, CheckedIn), outcome
 
 
-def saved_done(client: TestClient, item: Assignment) -> None:
-    """Save Done alone for one assignment on the list, at four in the afternoon."""
+def saved_done(client: TestClient, item: Assignment, at: datetime = FOUR_O_CLOCK) -> str:
+    """Save Done alone on one homework's card, at four in the afternoon; the save's key."""
     name = item.assignment_id
+    row = row_of(record_now(client), name, TODAY)
+    assert row is not None
+    key = new_key()
     outcome = saves(client).save(
-        new_key(),
-        page_shown(client, name),
-        {name: CardInputs(drawn=True, finished=True, not_finished=False, quick=None, more=None)},
-        correction=False,
-        sitting=None,
+        key,
+        name,
+        CardInputs(drawn=True, finished=True, not_finished=False, quick=None, more=None),
+        work_head=row.work_head,
+        hand_in_head=row.hand_in_head,
+        seen=row_words(row, TODAY).seen,
+        digest=answers_digest(name, "done", None, None),
         read=lambda: record_now(client),
-        now=FOUR_O_CLOCK,
+        now=at,
         today=TODAY,
     )
     assert isinstance(outcome, SaveWritten), outcome
+    return key
 
 
 def checked_in(client: TestClient) -> tuple[object, int, int]:
     """What the day's check-in comes to in the record: its record, its version, and how
     many saved rows stand."""
     kept_saves = saves(client)
-    return kept_saves.record(TODAY), kept_saves.version(TODAY), len(kept_saves.saved_on(TODAY))
+    standing = [row for row in kept_saves.saved_on(TODAY) if row.undone_at is None]
+    return kept_saves.record(TODAY), kept_saves.version(TODAY), len(standing)
 
 
 def on_record(client: TestClient) -> list[Assignment]:
@@ -452,13 +467,13 @@ def test_the_page_says_the_days_check_in_its_version_and_what_was_saved(
     assert before == "Today's check-in Not checked in today. Version: 0. No homework saved today."
     all_good(parent)
     read = section(shown(parent), "Today's check-in")
-    assert "Checked in today, Wednesday, August 19 at 4:00 PM. How: All good!" in read
+    assert f"Checked in today, Wednesday, August 19 at 4:00 PM. {HOW}" in read
     assert "Version: 1." in read
     assert "No homework saved today." in read
     saved_done(parent, SKETCH)
     page = shown(parent)
     read = section(page, "Today's check-in")
-    assert "Checked in today, Wednesday, August 19 at 4:00 PM. How: All good!" in read
+    assert f"Checked in today, Wednesday, August 19 at 4:00 PM. {HOW}" in read
     assert "Version: 2." in read
     assert "Art: Sketch sentinel of a fern saved Wednesday, August 19 at 4:00 PM: work." in read
     assert "Leaf collage" not in read
@@ -468,12 +483,26 @@ def test_the_page_says_the_days_check_in_its_version_and_what_was_saved(
     )
 
 
-def test_a_first_save_checks_her_in_and_the_page_says_how(parent: TestClient) -> None:
-    store_of(parent).upsert_assignments([SKETCH])
-    saved_done(parent, SKETCH)
+def test_a_save_alone_checks_nobody_in_and_the_days_saves_are_listed_newest_first(
+    parent: TestClient,
+) -> None:
+    store_of(parent).upsert_assignments([SKETCH, COLLAGE])
+    first = saved_done(parent, SKETCH)
+    saved_done(parent, COLLAGE, FIVE_PAST)
+    undone = saves(parent).undo(first, SKETCH.assignment_id, now=TEN_PAST, today=TODAY)
+    assert undone == TakenBack(1)
+
     read = section(shown(parent), "Today's check-in")
-    assert "Checked in today, Wednesday, August 19 at 4:00 PM. How: Save." in read
-    assert "Version: 1." in read
+
+    assert "Not checked in today. Version: 3." in read
+    newest = "Art: Leaf collage saved Wednesday, August 19 at 4:05 PM: work. Kept on today's list."
+    oldest = (
+        "Art: Sketch sentinel of a fern saved Wednesday, August 19 at 4:00 PM: work. "
+        "Kept on today's list. Taken back Wednesday, August 19 at 4:10 PM."
+    )
+    assert read.index(newest) < read.index(oldest)
+    assert first not in shown(parent)
+    assert checked_in(parent) == (None, 3, 1)
 
 
 def test_a_send_press_applies_the_rule_and_says_what_came_of_it(parent: TestClient) -> None:
@@ -513,10 +542,10 @@ def test_a_send_press_applies_the_rule_and_says_what_came_of_it(parent: TestClie
     assert "Not checked in today." in section(page, "Today's check-in")
     # Checked in: one more comes onto the list and she says the list looks right.
     store_of(parent).upsert_assignments([COLLAGE])
-    assert hers.post(ALL_GOOD, data=drawn(hers)).status_code == 303
+    assert hers.post(FINISH, data=drawn(hers)).status_code == 303
     page = pressed(parent, PRESSES[0])
     assert said(page) == [routes.NOT_SENT[rules.CHECKED_IN]]
-    assert "Checked in today, Wednesday, August 19 at 4:00 PM. How: All good!" in section(
+    assert f"Checked in today, Wednesday, August 19 at 4:00 PM. {HOW}" in section(
         page, "Today's check-in"
     )
     assert len(stand_in(parent).sent) == 1
@@ -612,17 +641,18 @@ def test_dropping_the_next_response_keeps_her_check_in_and_answers_503_once(
     form = drawn(hers)
     page = pressed(parent, PRESSES[3])
     assert said(page) == [
-        "Her next Save or All good! will be saved and answered with an error on purpose."
+        "Her next Save, All good! or Finish check-in will be saved and answered with an "
+        "error on purpose."
     ]
-    assert "A dropped response is her next Save or All good! alone" in section(
+    assert "A dropped response is her next Save, All good! or Finish check-in alone" in section(
         page, "Tester actions"
     )
-    dropped = hers.post(ALL_GOOD, data=form)
+    dropped = hers.post(FINISH, data=form)
     assert dropped.status_code == 503
     record, version, standing = checked_in(parent)
     assert record is not None
     assert (version, standing) == (1, 0)
-    assert hers.post(ALL_GOOD, data=form).status_code == 303
+    assert hers.post(FINISH, data=form).status_code == 303
     assert checked_in(parent) == (record, 1, 0)
 
 
@@ -683,7 +713,7 @@ def test_the_page_says_before_any_press_whether_sends_are_simulated(parent: Test
 
 
 def test_a_view_of_the_trial_page_never_checks_her_in(parent: TestClient) -> None:
-    """Only her own Save or All good! checks her in. A parent's views of the trial page,
+    """Only her own press under her list checks her in. A parent's views of the trial page,
     with a list waiting and a device enrolled, leave the day with no check-in, no version
     and no reminder mark."""
     enrolled(parent)

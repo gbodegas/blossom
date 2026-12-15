@@ -7,7 +7,6 @@ would send as drawn. A press made after an earlier one wrote something is answer
 page that fell behind the record is, which is a page of Blossom's too. The kinds come from
 the template's own, so a kind with no case here fails."""
 
-import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -27,7 +26,8 @@ from blossom.settings import (
     SAMPLE_VARIABLE,
     STUDENT_PASSPHRASE_VARIABLE,
 )
-from blossom.stores.check_in_saves import CheckInSaves, new_key
+from blossom.stores.check_in_saves import CheckInSaves
+from blossom.stores.drafts import StoreBusy
 from blossom.stores.project_state import Assignment
 from tests.support import (
     HERS,
@@ -46,7 +46,6 @@ SECURE_ORIGIN = "https://testserver"
 """Where a trial copy's pages are reached: over TLS, so its Secure cookie comes back."""
 MONDAY = date(2026, 12, 14)
 TUESDAY = date(2026, 12, 15)
-WEDNESDAY = date(2026, 12, 16)
 FRIDAY_BEFORE = date(2026, 12, 11)
 BEFORE = datetime(2026, 12, 11, 20, 0, tzinfo=UTC)
 AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
@@ -57,6 +56,10 @@ NEVER = (404, 405, 500)
 """What no link and no button of the check-in may be answered."""
 OWN = (200, 409, 422)
 """What a page of the check-in's own is answered with: drawn, behind the record, refused."""
+SAID_ON_PURPOSE = {"unsure": 500, "dropped": 503}
+"""The kinds of page that are themselves the answer to a store that failed or to the trial
+page's switch, with the status each is drawn under. Their own links and buttons are held
+to the same rule as every other page's."""
 HOPS = 4
 """The most redirects one press or link is followed through."""
 DICT_METHODS = (
@@ -90,9 +93,9 @@ def work(name: str, title: str, course: str, due: date | None) -> Assignment:
 
 
 MATH = work("fractions", "Fractions practice sheet", "Math", MONDAY)
-HISTORY = work("timeline", "Bronze age timeline", "History", WEDNESDAY)
-SPELLING = work("spelling", "Spelling list", "English", date(2026, 12, 18))
+HISTORY = work("timeline", "Bronze age timeline", "History", TUESDAY)
 SCIENCE = work("plants", "Plant growth notes", "Science", date(2026, 12, 17))
+ITEMS = (MATH, HISTORY, SCIENCE)
 
 
 @dataclass
@@ -104,11 +107,6 @@ class Sheet:
     sent: dict[str, str] = field(default_factory=dict)
     names: set[str] = field(default_factory=set)
     buttons: dict[str, tuple[str, str, str | None]] = field(default_factory=dict)
-
-    def at(self, item: Assignment) -> int:
-        """The position of an assignment among the rows the form carries."""
-        carried = [row[0] for row in json.loads(self.sent["rows"])]
-        return carried.index(item.assignment_id)
 
 
 class _Controls(HTMLParser):
@@ -188,11 +186,13 @@ def press(
     *,
     tick: tuple[str, ...] = (),
     choose: dict[str, str] | None = None,
-    change: dict[str, str] | None = None,
+    to: str | None = None,
+    go: str | None = None,
 ) -> Response:
     """Press a button of a form as a browser with scripts off does: everything the form
     would send, with these boxes ticked and these answers chosen, each of which must be a
-    control the page drew. ``change`` replaces a field as no page would."""
+    control the page drew. ``to`` and ``go`` send the same form as another page of the
+    check-in carries it, with that page's own press."""
     name, value, formaction = form.buttons[button]
     data = dict(form.sent)
     for one in (*tick, *(choose or {})):
@@ -200,16 +200,15 @@ def press(
     data.update(dict.fromkeys(tick, "1"))
     data.update(choose or {})
     if name:
-        data[name] = value
-    data.update(change or {})
-    return client.post(formaction or form.action, data=data, headers=PAGE)
+        data[name] = go or value
+    return client.post(to or formaction or form.action, data=data, headers=PAGE)
 
 
 @pytest.fixture
 def hers() -> Iterator[TestClient]:
-    """A trial copy at 4:03 PM of the Monday with her signed in and four made-up
-    assignments: Math at Not yet, History and Spelling with no update, Science Done and
-    still to turn in."""
+    """A trial copy at 4:03 PM of the Monday with her signed in and exactly three made-up
+    assignments: Math at Not yet, History with no update, Science Done and still to turn
+    in."""
     settings = fixture_settings(
         **{
             CHECK_IN_TRIAL_VARIABLE: "yes",
@@ -229,7 +228,9 @@ def hers() -> Iterator[TestClient]:
     with client:
         signed_in(client, HERS)
         records = store_of(client)
-        records.upsert_assignments([MATH, HISTORY, SPELLING, SCIENCE])
+        records._connection.execute("DELETE FROM assignments")
+        records._connection.commit()
+        records.upsert_assignments(list(ITEMS))
         with_real_clock(client, SetClock(MONDAY, AT_403))
         for item, status in ((MATH, "not_yet"), (SCIENCE, "done")):
             records.report_status(
@@ -252,68 +253,116 @@ def hers() -> Iterator[TestClient]:
         yield client
 
 
-def turn_in_elsewhere(client: TestClient, item: Assignment, state: str) -> None:
-    """A hand-in report made outside the check-in, after whatever stands."""
+def work_elsewhere(client: TestClient, item: Assignment, status: str) -> None:
+    """A work report made outside the check-in, after whatever stands."""
     name = item.assignment_id
     records = store_of(client)
-    chain = records.hand_in_chains([name]).get(name, [])
+    chain = records.student_reports(name)
     clock = state_of(client)
-    records.record_hand_in(
+    records.report_status(
         name,
-        state,  # type: ignore[arg-type]
+        status,  # type: ignore[arg-type]
         None,
-        None,
-        expected_head=chain[-1].event_id if chain else None,
+        expected_head=chain[-1].report_id if chain else None,
         now=clock.real_clock.now(),
         today=clock.clock.today(),
     )
 
 
+def on_tuesday(client: TestClient) -> None:
+    """Turn the household's day over to the Tuesday."""
+    with_clock(client, SetClock(TUESDAY, TUESDAY_403))
+    with_real_clock(client, SetClock(TUESDAY, TUESDAY_403))
+
+
 def opening(client: TestClient) -> Response:
-    """The check-in's own address."""
+    """The check-in's own address: the list."""
     return client.get(HOME, headers=PAGE)
 
 
-def picker(client: TestClient) -> Response:
-    """The picker, reached by Make changes."""
-    return press(client, sheet(opening(client), "Make changes"), "Make changes")
+def card(client: TestClient, item: Assignment = HISTORY) -> Response:
+    """One homework's card, by the address its row opens."""
+    return client.get(f"{routes.CARD}/{item.assignment_id}", headers=PAGE)
 
 
-def update(client: TestClient, *items: Assignment) -> Response:
-    """The update page for these assignments."""
-    form = sheet(picker(client), "Next")
-    return press(client, form, "Next", tick=tuple(f"p.{form.at(item)}" for item in items))
-
-
-def saved(client: TestClient, *items: Assignment) -> str:
-    """A Save through today's list that says each of these is finished: its result's
-    address."""
-    form = sheet(update(client, *items), "Save")
-    answer = press(client, form, "Save", tick=tuple(f"f.{form.at(item)}" for item in items))
+def saved(client: TestClient, item: Assignment = HISTORY) -> str:
+    """A Save of one homework's card as finished and turned in: its line's address."""
+    answer = press(
+        client, sheet(card(client, item), "Save"), "Save", tick=("f",), choose={"q": "turned_in"}
+    )
     assert answer.status_code == 303, answer.text
     return answer.headers["location"]
 
 
-def row_card(client: TestClient, result: str, item: Assignment) -> Response:
-    """The card a result's row of one assignment opens."""
-    page = client.get(result, headers=PAGE).text
-    found = re.search(rf'href="({HOME}/homework/{item.assignment_id}\?saved=[^"&]*)"', page)
-    assert found is not None, item.title
-    return client.get(unescape(found[1]), headers=PAGE)
+def saved_line(client: TestClient) -> Response:
+    """The list with the line of a save that stands, and its Undo."""
+    page = client.get(saved(client), headers=PAGE)
+    assert f'aria-label="Undo: {HISTORY.title}"' in page.text
+    return page
 
 
-def not_saved(client: TestClient) -> Response:
-    """The opening question with a draft that is not saved."""
-    form = sheet(update(client, MATH), "Save")
-    back = press(client, form, "< Back", tick=(f"f.{form.at(MATH)}",))
-    return press(client, sheet(back, "Next"), "< Back")
+def undone_line(client: TestClient) -> Response:
+    """The list with the line of a save that was taken back."""
+    line = saved_line(client)
+    name = f"Undo: {HISTORY.title}"
+    answer = press(client, sheet(line, name), name)
+    assert answer.status_code == 303, answer.text
+    page = client.get(answer.headers["location"], headers=PAGE)
+    assert f"Undone: {HISTORY.title}" in page.text
+    return page
+
+
+def line_changed_since(client: TestClient) -> Response:
+    """The list with the line of a save that a later report changed."""
+    place = saved(client)
+    work_elsewhere(client, HISTORY, "not_yet")
+    page = client.get(place, headers=PAGE)
+    assert routes.CHANGED_AFTER in page.text
+    return page
+
+
+def list_changed(client: TestClient) -> Response:
+    """The list that answers a press made over a list that fell behind."""
+    form = sheet(opening(client), routes.ALL_GOOD)
+    saved(client)
+    page = press(client, form, routes.ALL_GOOD)
+    assert routes.LIST_CHANGED in page.text
+    return page
+
+
+def earlier_day(client: TestClient) -> Response:
+    """Monday's list, pressed on Tuesday."""
+    form = sheet(opening(client), routes.ALL_GOOD)
+    on_tuesday(client)
+    page = press(client, form, routes.ALL_GOOD)
+    assert "That page was for Monday." in page.text
+    return page
+
+
+def checked_in(client: TestClient) -> Response:
+    """The list once she has checked in."""
+    form = sheet(opening(client), routes.ALL_GOOD)
+    assert press(client, form, routes.ALL_GOOD).status_code == 303
+    page = opening(client)
+    assert routes.CHECKED_IN_TITLE in unescape(page.text)
+    return page
+
+
+def nothing_today(client: TestClient) -> Response:
+    """The list of a day with no homework on it."""
+    records = store_of(client)
+    records._connection.execute("DELETE FROM assignments")
+    records._connection.commit()
+    page = opening(client)
+    assert routes.NOTHING_TODAY in page.text
+    return page
 
 
 def not_possible(client: TestClient) -> Response:
-    """The opening question of a day whose list has no row that can be read."""
+    """The list of a day whose homework has no row that can be read."""
     records = store_of(client)
-    names = records._connection.execute("SELECT assignment_id FROM assignments").fetchall()
-    for (name,) in names:
+    for item in ITEMS:
+        name = item.assignment_id
         if not records.hand_in_chains([name]).get(name):
             records.record_hand_in(
                 name,
@@ -326,172 +375,154 @@ def not_possible(client: TestClient) -> Response:
             )
     records._connection.execute("UPDATE hand_in_events SET state = 'invalid-state'")
     records._connection.commit()
-    return opening(client)
+    page = opening(client)
+    assert routes.NOT_POSSIBLE in page.text
+    return page
 
 
-def every_more_open(client: TestClient) -> Response:
-    """The update page with every card's More open: a Save of three cards left alone."""
-    form = sheet(update(client, MATH, HISTORY, SCIENCE), "Save")
-    page = press(client, form, "Save")
-    assert page.text.count('<details class="more" open>') == 3
+def failing(*_: object, **__: object) -> object:
+    """A store that is busy at every call."""
+    raise StoreBusy
+
+
+def list_unsure(client: TestClient) -> Response:
+    """What answers a check-in press the store failed under."""
+    form = sheet(opening(client), routes.ALL_GOOD)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(CheckInSaves, "finish", failing)
+        page = press(client, form, routes.ALL_GOOD)
+    assert routes.NOT_SURE_SAVED in page.text
+    return page
+
+
+def card_unsure(client: TestClient) -> Response:
+    """What answers a card's Save the store failed under."""
+    form = sheet(card(client), "Save")
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(CheckInSaves, "save", failing)
+        page = press(client, form, "Save", tick=("f",))
+    assert routes.NOT_SURE_SAVED in page.text
     return page
 
 
 def card_with_undo(client: TestClient) -> Response:
-    """One homework's card, opened from its saved row, with its Undo."""
-    page = row_card(client, saved(client, HISTORY), HISTORY)
+    """One homework's card with its newest save and its Undo."""
+    saved(client)
+    page = card(client)
     assert f'aria-label="Undo: {HISTORY.title}"' in page.text
     return page
 
 
 def card_changed_after(client: TestClient) -> Response:
-    """One homework's card, opened from its saved row after a later report of the same
-    part, which leaves that save nothing to undo."""
-    result = saved(client, HISTORY)
-    name = HISTORY.assignment_id
-    records = store_of(client)
-    clock = state_of(client)
-    records.report_status(
-        name,
-        "not_yet",
-        None,
-        expected_head=records.student_reports(name)[-1].report_id,
-        now=clock.real_clock.now(),
-        today=clock.clock.today(),
-    )
-    page = row_card(client, result, HISTORY)
+    """One homework's card after a later report of the same part, which leaves its newest
+    save nothing to undo."""
+    saved(client)
+    work_elsewhere(client, HISTORY, "not_yet")
+    page = card(client)
     assert routes.CHANGED_AFTER in page.text
     return page
 
 
-def result_with_options(client: TestClient) -> Response:
-    """A result whose row offers its turn-in options."""
-    page = client.get(saved(client, HISTORY), headers=PAGE)
-    assert "Update status" in page.text
+def card_that_moved(client: TestClient) -> Response:
+    """A card whose homework another device changed under her answer: the box with "Use
+    Blossom's"."""
+    form = sheet(card(client), "Save")
+    work_elsewhere(client, HISTORY, "not_yet")
+    page = press(client, form, "Save", tick=("f",), choose={"q": "turned_in"})
+    assert routes.CHANGED_HERE in page.text
+    assert f'aria-label="Use Blossom\'s: {HISTORY.title}"' in unescape(page.text)
     return page
 
 
-def sample_rows(client: TestClient) -> list[Assignment]:
-    """The sample week's own rows of today's list with no update, as assignments."""
-    ours = {item.assignment_id for item in (MATH, HISTORY, SPELLING, SCIENCE)}
-    rows = routes.evaluate(state_of(client), MONDAY).check_in.rows
-    return [row.assignment for row in rows if row.assignment_id not in ours and row.work is None]
-
-
-def result_of_many(client: TestClient, query: str = "") -> Response:
-    """A result with more saved rows than it first shows, or with all of them shown."""
-    result = saved(client, MATH, HISTORY, SPELLING, *sample_rows(client))
-    page = client.get(result + query, headers=PAGE)
-    assert ("Show all" in page.text) == (not query)
-    shown = page.text.count('class="check-in-row saved-row"')
-    assert shown > routes.SAVED_SHOWN if query else shown == routes.SAVED_SHOWN
+def card_with_other_words(client: TestClient) -> Response:
+    """A card whose homework got another title under it: the box that offers nothing."""
+    form = sheet(card(client), "Save")
+    store_of(client).upsert_assignments([work("timeline", "Iron age timeline", "History", TUESDAY)])
+    page = press(client, form, "Save", tick=("f",))
+    assert routes.WORDS_CHANGED in page.text
     return page
 
 
-def todays_result(client: TestClient) -> Response:
-    """Today's result, by the check-in's own address."""
-    saved(client, HISTORY)
-    return opening(client)
+def card_refused(client: TestClient) -> Response:
+    """A card that gives two turn-in answers at once."""
+    form = sheet(card(client), "Save")
+    page = press(client, form, "Save", tick=("f",), choose={"q": "turned_in", "m": "not_required"})
+    assert page.status_code == 422
+    return page
 
 
-def source_of(name: str) -> str:
-    """The text of one of the check-in's templates."""
-    return (routes.SCRIPT_FILE.parent / name).read_text(encoding="utf-8")
+def card_of_another_day(client: TestClient) -> Response:
+    """A card drawn on Monday and saved on Tuesday."""
+    form = sheet(card(client), "Save")
+    on_tuesday(client)
+    page = press(client, form, "Save", tick=("f",))
+    assert "You started this on Monday." in page.text
+    return page
 
 
-def another_days_result(client: TestClient) -> Response:
-    """Monday's result, opened on Tuesday."""
-    result = saved(client, HISTORY)
-    with_clock(client, SetClock(TUESDAY, TUESDAY_403))
-    with_real_clock(client, SetClock(TUESDAY, TUESDAY_403))
-    return client.get(result, headers=PAGE)
-
-
-def changed_with_a_question(client: TestClient) -> Response:
-    """The changed page, asking about an answer of hers on a row that moved."""
-    form = sheet(update(client, MATH, SCIENCE), "Save")
-    turn_in_elsewhere(client, SCIENCE, "turned_in")
-    choose = {f"q.{form.at(SCIENCE)}": "not_required"}
-    page = press(client, form, "Save", tick=(f"f.{form.at(MATH)}",), choose=choose)
-    assert f'aria-label="Keep mine: {SCIENCE.title}"' in page.text
+def card_stopped(client: TestClient) -> Response:
+    """A card whose save was stopped before it arrived."""
+    form = sheet(card(client), "Save")
+    page = press(client, form, "Save", tick=("f",), to=routes.STOP_SAVE_ACTION, go="stop")
+    assert routes.STOPPED_SAID in page.text
     return page
 
 
 def leaving(client: TestClient) -> Response:
-    """The page that asks before she leaves with a draft."""
-    form = sheet(update(client, MATH), "Save")
-    back = press(client, form, "< Back", tick=(f"f.{form.at(MATH)}",))
-    return press(client, sheet(back, "Next"), "Find homework by week")
+    """The page that asks before she leaves a card with an answer that is not saved."""
+    form = sheet(card(client), "Save")
+    page = press(client, form, "< Back", tick=("f",))
+    assert routes.LEAVE in page.text
+    return page
 
 
 def checking(client: TestClient) -> Response:
-    """What a browser is shown of a key with nothing kept."""
-    return client.get(f"{HOME}/outcome?key={new_key()}", headers=PAGE)
-
-
-def stopped(client: TestClient) -> Response:
-    """What a browser is shown of a stopped key."""
-    key = new_key()
-    clock = state_of(client)
-    CheckInSaves(store_of(client)).stop(key, now=clock.real_clock.now(), today=clock.clock.today())
-    return client.get(f"{HOME}/outcome?key={key}", headers=PAGE)
-
-
-def refused_with_answers(client: TestClient) -> Response:
-    """The certain refusal of a form that keeps her answers: a Save under no key."""
-    form = sheet(update(client, MATH), "Save")
-    return press(client, form, "Save", tick=(f"f.{form.at(MATH)}",), change={"key": "none"})
-
-
-def refused_alone(client: TestClient) -> Response:
-    """The certain refusal that keeps no answers: an All good! under no key, over a list
-    that stands as the page showed it."""
-    form = sheet(opening(client), "All good!")
-    return press(client, form, "All good!", change={"key": "none"})
-
-
-def earlier_day(client: TestClient) -> Response:
-    """Monday's page, pressed on Tuesday."""
-    form = sheet(opening(client), "All good!")
-    with_clock(client, SetClock(TUESDAY, TUESDAY_403))
-    with_real_clock(client, SetClock(TUESDAY, TUESDAY_403))
-    return press(client, form, "All good!")
+    """What a look-up of a key with nothing kept is answered."""
+    form = sheet(card(client), "Save")
+    page = press(client, form, "Save", tick=("f",), to=routes.OUTCOME_ACTION, go="check")
+    assert routes.STILL_CHECKING in page.text
+    return page
 
 
 def dropped(client: TestClient) -> Response:
-    """The one answer the trial page's switch puts in place of a save's."""
-    form = sheet(opening(client), "All good!")
+    """The one answer the trial page's switch puts in place of a press's."""
+    form = sheet(opening(client), routes.ALL_GOOD)
     routes.kept(state_of(client)).drop_next_response()
-    return press(client, form, "All good!")
+    return press(client, form, routes.ALL_GOOD)
 
 
 CASES: dict[str, dict[str, Callable[[TestClient], Response]]] = {
-    "question": {"plain": opening, "not saved": not_saved, "not possible": not_possible},
-    "picker": {"plain": picker},
-    "update": {
-        "two cards": lambda client: update(client, MATH, SCIENCE),
-        "every More open": every_more_open,
-        "one homework": lambda client: client.get(
-            f"{HOME}/homework/{SPELLING.assignment_id}", headers=PAGE
+    "list": {
+        "plain": opening,
+        "a saved line": saved_line,
+        "an undone line": undone_line,
+        "a line changed since": line_changed_since,
+        "homework that is not in Blossom": lambda client: client.get(
+            f"{HOME}?gone=1", headers=PAGE
         ),
-        "one homework, add to the turn-in list": lambda client: client.get(
-            f"{HOME}/homework/{SCIENCE.assignment_id}?turn_in=add", headers=PAGE
+        "Blossom already has this": lambda client: client.get(
+            f"{HOME}?has={HISTORY.assignment_id}", headers=PAGE
         ),
-        "one homework with Undo": card_with_undo,
-        "one homework changed after": card_changed_after,
+        "the list just changed": list_changed,
+        "Monday's page on Tuesday": earlier_day,
+        "checked in": checked_in,
+        "nothing today": nothing_today,
+        "not possible": not_possible,
     },
-    "result": {
-        "with options": result_with_options,
-        "more than it shows": result_of_many,
-        "all of them": lambda client: result_of_many(client, "&all=1"),
-        "another day's": another_days_result,
-        "today's, by the check-in's own address": todays_result,
+    "card": {
+        "plain": card,
+        "homework with a status": lambda client: card(client, SCIENCE),
+        "with Undo": card_with_undo,
+        "changed after": card_changed_after,
+        "moved under her answer": card_that_moved,
+        "other words": card_with_other_words,
+        "refused": card_refused,
+        "another day's": card_of_another_day,
+        "stopped": card_stopped,
     },
-    "changed": {"with a question": changed_with_a_question},
-    "leave": {"with a draft": leaving},
-    "earlier": {"Monday's page on Tuesday": earlier_day},
-    "refused": {"with her answers": refused_with_answers, "alone": refused_alone},
-    "checking": {"still checking": checking, "stopped": stopped},
+    "leave": {"with an answer": leaving},
+    "checking": {"still checking": checking},
+    "unsure": {"a card's Save": card_unsure, "the check-in press": list_unsure},
     "dropped": {"the dropped answer": dropped},
 }
 """Every kind of page the check-in's template draws, each as she can reach it."""
@@ -529,10 +560,15 @@ def every_control(client: TestClient, text: str, said: str) -> int:
     return len(read.links) + pressed
 
 
+def source_of(name: str) -> str:
+    """The text of one of the check-in's templates."""
+    return (routes.SCRIPT_FILE.parent / name).read_text(encoding="utf-8")
+
+
 def test_every_kind_of_page_the_template_draws_has_a_case() -> None:
     kinds = set(re.findall(r'kind == "([a-z]+)"', source_of(routes.TEMPLATE)))
     assert kinds == set(CASES)
-    assert len(kinds) >= 10
+    assert len(kinds) >= 6
 
 
 @pytest.mark.parametrize(
@@ -542,7 +578,8 @@ def test_every_link_and_button_of_a_page_leads_to_a_page_of_blossoms(
     hers: TestClient, kind: str, case: str
 ) -> None:
     page = CASES[kind][case](hers)
-    assert page.status_code not in NEVER, page.text
+    assert page.status_code == SAID_ON_PURPOSE.get(kind, page.status_code)
+    assert kind in SAID_ON_PURPOSE or page.status_code not in NEVER, page.text
     assert f'data-kind="{kind}"' in page.text
     part = page.text[page.text.index('<div class="check-in"') : page.text.index("<script defer")]
     assert every_control(hers, part, f"{kind}, {case}") >= 1
@@ -561,20 +598,20 @@ def test_every_link_of_the_card_on_her_week_leads_to_a_page_of_blossoms(
     assert every_control(hers, checked_in, "her week's line") == 1
 
 
-def test_every_turn_in_answer_is_named_with_its_homework(hers: TestClient) -> None:
-    turn_in_elsewhere(hers, SPELLING, "unknown")
-    form = sheet(update(hers, MATH, SCIENCE, SPELLING), "Save")
-    page = update(hers, MATH, SCIENCE, SPELLING).text
-    titles = {form.at(item): item.title for item in (MATH, SCIENCE, SPELLING)}
-    said = {"turned_in": "Yes", "needs_hand_in": "Not yet", "not_required": "No need"}
-    said["unknown"] = "Not sure"
-    radios = re.findall(
-        r'<input type="radio" name="[qm]\.(\d+)" value="([a-z_]+)"[^>]*>(.*?)</label>', page
-    )
-    assert len(radios) >= 3 * (3 + 4)
-    for at, state, rest in radios:
-        named = f'<span>{said[state]}</span><span class="visually-hidden"> {titles[int(at)]}</span>'
-        assert rest.startswith(named), (at, state, rest)
+def test_every_answer_of_a_card_sits_in_the_one_section_named_with_its_homework(
+    hers: TestClient,
+) -> None:
+    page = card(hers, SCIENCE).text
+    assert page.count("<section") == 1
+    start = page.index('<section class="check-in-update')
+    section = page[start : page.index("</section>", start)]
+    assert section.startswith('<section class="check-in-update')
+    assert 'aria-labelledby="homework-title"' in section[: section.index(">")]
+    assert section.count(f'<h2 id="homework-title">{SCIENCE.title}</h2>') == 1
+    assert page.count('id="homework-title"') == 1
+    answers = re.findall(r'<input type="(?:radio|checkbox)" [^>]*name="([fnqm])"', page)
+    assert len(answers) >= 1 + 3 + 4
+    assert answers == re.findall(r'<input type="(?:radio|checkbox)" [^>]*name="([fnqm])"', section)
 
 
 def test_no_template_of_the_check_in_reads_a_key_named_as_a_dict_method() -> None:

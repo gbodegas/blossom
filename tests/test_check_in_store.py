@@ -9,8 +9,18 @@ import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from blossom.clock import FrozenClock
-from blossom.stores.check_in import KEPT_DAYS, SENDS_KEPT, TEST_EVERY, CheckInStore
+from blossom.stores.check_in import (
+    KEPT_DAYS,
+    LIST,
+    SAVED,
+    SENDS_KEPT,
+    STOPPED,
+    TEST_EVERY,
+    CheckInStore,
+)
 from blossom.stores.project_state import ProjectStateStore
 
 NOW = datetime(2026, 12, 10, 23, 30, tzinfo=UTC)
@@ -36,14 +46,14 @@ def a_day_of_everything(path: pathlib.Path, day: date, key: str) -> None:
             (day.isoformat(), NOW.isoformat()),
         )
         raw.execute(
-            "INSERT INTO check_in_records VALUES (?, ?, 'save')", (day.isoformat(), NOW.isoformat())
+            "INSERT INTO check_in_records VALUES (?, ?, 'list')", (day.isoformat(), NOW.isoformat())
         )
         raw.execute(
-            "INSERT INTO check_in_saves VALUES (?, 'saved', ?, ?, 'save', NULL, ?)",
-            (key, day.isoformat(), NOW.isoformat(), key),
+            "INSERT INTO check_in_saves VALUES (?, 'saved', ?, ?, 'digest')",
+            (key, day.isoformat(), NOW.isoformat()),
         )
         raw.execute(
-            "INSERT INTO check_in_saved_rows VALUES (?, 'a', 'r1', NULL, NULL, 'done', NULL)",
+            "INSERT INTO check_in_saved_rows VALUES (?, 'a', 'r1', NULL, NULL, 'done', NULL, 1)",
             (key,),
         )
 
@@ -318,7 +328,7 @@ def test_the_store_makes_and_writes_only_its_own_tables(tmp_path: pathlib.Path) 
     assert columns == {
         "check_in_days": ["day", "reminded_at", "version"],
         "check_in_records": ["day", "checked_in_at", "how"],
-        "check_in_saves": ["save_key", "state", "day", "at", "how", "digest", "sitting"],
+        "check_in_saves": ["save_key", "state", "day", "at", "digest"],
         "check_in_saved_rows": [
             "save_key",
             "assignment_id",
@@ -327,5 +337,24 @@ def test_the_store_makes_and_writes_only_its_own_tables(tmp_path: pathlib.Path) 
             "undone_at",
             "work_after",
             "hand_in_after",
+            "kept",
         ],
     }
+
+
+def test_a_saved_row_is_one_for_each_save_key_and_a_check_in_is_made_by_the_list(
+    tmp_path: pathlib.Path,
+) -> None:
+    store = opened(tmp_path)
+    path = tmp_path / "state.sqlite3"
+    a_day_of_everything(path, DAY, "key-today")
+
+    with sqlite3.connect(path) as raw, pytest.raises(sqlite3.IntegrityError):
+        raw.execute(
+            "INSERT INTO check_in_saved_rows VALUES ('key-today', 'b', NULL, 'h1', NULL, NULL, "
+            "'turned_in', 0)"
+        )
+
+    assert LIST == "list"
+    assert (SAVED, STOPPED) == ("saved", "stopped")
+    store.close()

@@ -48,7 +48,7 @@ from blossom.routes.check_in import (
     send_reminder,
 )
 from blossom.routes.navigation import address
-from blossom.stores.check_in import ALL_GOOD, SAVE, UNKNOWN, Device, Send
+from blossom.stores.check_in import LIST, UNKNOWN, Device, Send
 from blossom.stores.check_in_saves import SavedRow
 from blossom.stores.project_state import Assignment
 from blossom.templating import page_templates
@@ -82,10 +82,14 @@ NO_ANSWER: Final = "no answer"
 """The turn-in status of work she has given no turn-in answer about."""
 ROW_UNREADABLE: Final = "Blossom can't read this one, so it is not part of the check-in."
 """What the page says of work left out of today's list because it cannot be read."""
-HOW_SAID: Final = {ALL_GOOD: "All good!", SAVE: "Save."}
+HOW_SAID: Final = {LIST: "the button under her list."}
 """How she checked in, by the word the record keeps, as the page ends its sentence."""
 SAVED_SAYS: Final = "saved {when}: {parts}."
-"""One assignment saved in today's check-in and not taken back: when, and which reports."""
+"""One save of a homework's card made today: when, and which reports it wrote."""
+KEPT_SAYS: Final = " Kept on today's list."
+"""Said after a save that keeps its homework on today's list."""
+TAKEN_BACK_SAYS: Final = " Taken back {when}."
+"""Said after a save her Undo took back."""
 WORK_PART: Final = "work"
 TURN_IN_PART: Final = "turn-in"
 BOTH_PARTS: Final = "work and turn-in"
@@ -112,7 +116,10 @@ ADDED: Final = "added"
 TESTER_SAID: Final = {
     ENDED: "Every student sign-in made before this press has ended.",
     CLEARED: "Today's check-in, its saves and its reminder mark are cleared.",
-    DROP_SET: "Her next Save or All good! will be saved and answered with an error on purpose.",
+    DROP_SET: (
+        "Her next Save, All good! or Finish check-in will be saved and answered with an "
+        "error on purpose."
+    ),
     ADDED: "One made-up assignment was added, due today.",
 }
 """What the page says a tester's press did, by the word its redirect carried."""
@@ -165,15 +172,21 @@ def row_says(row: Row, today: date) -> str:
 
 
 def saved_says(saved: SavedRow, zone: ZoneInfo, today: date) -> str:
-    """One saved assignment of today's check-in: when it was saved, and whether the save
-    wrote a work report, a turn-in report or both."""
+    """One save of a homework's card made today: when it was saved, whether it wrote a
+    work report, a turn-in report or both, whether it keeps the homework on today's list,
+    and when it was taken back if it was. No answer of hers is said."""
     if saved.work_report_id is None:
         parts = TURN_IN_PART
     elif saved.hand_in_event_id is None:
         parts = WORK_PART
     else:
         parts = BOTH_PARTS
-    return SAVED_SAYS.format(when=when(saved.saved_at, zone, today), parts=parts)
+    said = SAVED_SAYS.format(when=when(saved.saved_at, zone, today), parts=parts)
+    if saved.kept:
+        said += KEPT_SAYS
+    if saved.undone_at is not None:
+        said += TAKEN_BACK_SAYS.format(when=when(saved.undone_at, zone, today))
+    return said
 
 
 def answer_words(send: Send) -> str:
@@ -214,8 +227,8 @@ def send_said(word: str | None, sends: list[Send]) -> str | None:
 
 def page_now(state: ApplicationState, did: str | None, sent: str | None) -> dict[str, object]:
     """Everything the page shows, read under the decision lock and writing nothing: one
-    evaluation, the homework saved in today's check-in with the titles the record has for
-    it, and what the check-in store keeps."""
+    evaluation, the day's saves of homework cards, newest first, with the titles the
+    record has for them, and what the check-in store keeps."""
     store = kept(state)
     today = state.clock.today()
     zone = state.clock.zone
@@ -287,10 +300,11 @@ async def check_in_trial(
 ) -> Response:
     """The trial page, as things stand: the enrolled device, today's list with both
     statuses of each row, the reminder mark, the day's check-in with its time, how it was
-    made and the day's version, the homework saved in it, the last sends and their answers,
-    the status refreshes remembered, and the tester's buttons. ``did`` and ``sent`` are the
-    words a press's redirect carried; a word outside the closed sets says nothing. A view
-    of this page records nothing: only her own Save or All good! checks her in."""
+    made and the day's version, the day's saves of homework cards, the last sends and their
+    answers, the status refreshes remembered, and the tester's buttons. ``did`` and ``sent``
+    are the words a press's redirect carried; a word outside the closed sets says nothing.
+    A view of this page records nothing: only her own press of the button under her list
+    checks her in."""
     async with state.decision_lock:
         shown = await worker_to_the_end(lambda: page_now(state, did, sent))
     return templates.TemplateResponse(
@@ -348,8 +362,8 @@ async def clear_today(state: State) -> Response:
 
 @router.post("/drop-next", response_class=HTMLResponse, include_in_schema=False)
 async def drop_next(state: State) -> Response:
-    """The "Drop the next response once" press: her next Save or All good! is saved and
-    then answered with an error on purpose, once."""
+    """The "Drop the next response once" press: her next Save, All good! or Finish check-in is
+    saved and then answered with an error on purpose, once."""
     return await tester_press(state, kept(state).drop_next_response, DROP_SET)
 
 

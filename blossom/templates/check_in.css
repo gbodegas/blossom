@@ -157,7 +157,6 @@
   border-bottom: 1px solid rgba(155, 184, 211, 0.28);
 }
 
-.check-in-row label,
 .check-in .opens {
   display: flex;
   flex: 1 1 60%;
@@ -187,7 +186,6 @@
 }
 
 .check-in .facts,
-.check-in .count,
 .check-in .time,
 .check-in .optional {
   margin: 0;
@@ -226,35 +224,106 @@
   color: var(--slate-ink);
 }
 
-.check-in .saved-row > .opens {
-  position: relative;
-  flex-wrap: wrap;
-  padding-right: 20px;
-}
-
-.check-in .saved-row > .opens .what {
-  flex: 1 1 8rem;
-}
-
 .check-in .opens .chips {
   flex: 0 1 auto;
-}
-
-.check-in .saved-row > .opens .chevron {
-  position: absolute;
-  right: 0;
 }
 
 .check-in-row:last-child {
   border-bottom: 0;
 }
 
-.check-in .turn-in-options {
-  flex: 1 1 100%;
+/* A row of the list is one raised link to its homework's card: the class, the title and
+   the due day in a column that takes the room it needs, then the statuses, then the mark
+   that it opens. The statuses go under the words before any word is cut in two. The class
+   and the due day are styled by Blossom's own rules for her week's homework card. */
+.check-in-list .check-in-row {
+  margin: 0 0 10px;
+  padding: 0;
+  border: 1px solid rgba(155, 184, 211, 0.4);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.85);
 }
 
-.check-in .turn-in-options .opens {
+.check-in-list .opens {
+  position: relative;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding: 10px 34px 10px 14px;
+}
+
+.check-in-list .what {
+  flex: 1 1 9rem;
+}
+
+.check-in-list .chips {
+  justify-content: flex-end;
+}
+
+.check-in-list .chevron {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+}
+
+.check-in-list .opens:focus-visible {
+  outline: 3px solid var(--blue-action);
+  outline-offset: 2px;
+  border-radius: var(--radius);
+}
+
+.check-in .says {
+  margin: 0 0 10px;
+}
+
+.check-in .find {
+  margin: 6px 0;
+}
+
+/* The line over the list says what came of one save, or that a homework is not in
+   Blossom. A save that stands is in the tint of Done, with its Undo beside the words or
+   under them. */
+.check-in-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: var(--slate-bg);
+  color: var(--slate-ink);
+  overflow-wrap: anywhere;
+}
+
+.check-in-line.stands {
+  background: var(--sage-bg);
+  color: var(--sage-ink);
+}
+
+.check-in-line .what {
+  flex: 1 1 9rem;
+}
+
+.check-in-line p {
+  margin: 0;
+}
+
+.check-in-line .title,
+.check-in-line .facts {
+  color: inherit;
+}
+
+.check-in-line form {
+  display: flex;
+  margin: 0;
+}
+
+.check-in-line .check-in-button {
+  flex: 0 0 auto;
+  border-color: currentColor;
+  color: inherit;
 }
 
 .check-in .chevron {
@@ -262,32 +331,16 @@
   font-size: 1.25rem;
 }
 
-/* The round pick control and the square: the box itself is the control, drawn by its state. */
-.check-in .pick input,
+/* The square: the box itself is the control, drawn by its state. */
 .check-in .finished input {
   flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
-  margin: 8px;
-  appearance: none;
-  border: 2px solid var(--blue-action);
-  border-radius: 50%;
-  background: #fff;
-}
-
-.check-in .finished input {
   width: 26px;
   height: 26px;
   margin: 9px 10px 9px 0;
+  appearance: none;
+  border: 2px solid var(--blue-action);
   border-radius: 7px;
-}
-
-.check-in .pick input {
-  margin: 8px 2px 8px 0;
-}
-
-.check-in .pick input:checked {
-  background: var(--blue-action);
+  background: #fff;
 }
 
 .check-in .finished input:checked {
@@ -295,7 +348,6 @@
   background: var(--sage-ink);
 }
 
-.check-in .pick input:checked::after,
 .check-in .finished input:checked::after {
   content: "";
   display: block;
@@ -305,19 +357,6 @@
   border: solid #fff;
   border-width: 0 3px 3px 0;
   transform: rotate(45deg);
-}
-
-.check-in .pick {
-  margin-inline: -8px;
-  padding-inline: 8px;
-}
-
-.check-in .pick:has(input:checked) {
-  background: var(--arrival-tint);
-}
-
-.check-in .round {
-  display: none;
 }
 
 .check-in-update,
@@ -406,14 +445,12 @@
 }
 
 .check-in .answer:has(input:focus-visible),
-.check-in .pick input:focus-visible,
 .check-in .finished input:focus-visible {
   outline: 3px solid var(--blue-action);
   outline-offset: 2px;
 }
 
-.check-in .more summary,
-.check-in .turn-in-options summary {
+.check-in .more summary {
   box-sizing: border-box;
   min-height: 44px;
   padding: 10px 0;
@@ -484,24 +521,66 @@
   background: var(--canvas);
 }
 
-.check-in-bar.stacked {
-  flex-direction: column;
-  align-items: stretch;
-  text-align: center;
-}
-
 .check-in .result {
   text-align: center;
 }
 
-.check-in .next-step input {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 44px;
-}
-
 .check-in .said,
 .check-in .problem {
+  overflow-wrap: anywhere;
+}
+
+/* One homework's card: the class, the title, the due line and what is saved, each on a
+   line of its own, as a row of the list stacks them. */
+.check-in-update .course,
+.check-in-update .due,
+.check-in-update .saved-line {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.check-in-update .saved-line {
+  margin-top: 2px;
+}
+
+.check-in-update .started {
+  margin: 10px 0 0;
+  font-weight: 700;
+}
+
+/* The box that says what changed under the card, in the tint of a date that is near. */
+.check-in .changed-box {
+  margin: 10px 0;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+  overflow-wrap: anywhere;
+}
+
+.check-in .changed-box p {
+  margin: 0 0 6px;
+}
+
+.check-in .changed-box .title {
+  color: inherit;
+}
+
+/* The newest save of the card's homework, with its Undo beside the words or under them. */
+.check-in .receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(155, 184, 211, 0.4);
+}
+
+.check-in .receipt p {
+  flex: 1 1 9rem;
+  margin: 0;
   overflow-wrap: anywhere;
 }
 

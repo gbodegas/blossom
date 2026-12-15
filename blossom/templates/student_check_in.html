@@ -7,8 +7,10 @@
   page's problem line, for the check-in's card, and once at the end of Today,
   for the reminders controls.
 
-  The card is there while a check-in is pending and holds its title and Start.
-  Once she is checked in, one link says the time and opens the result. Every
+  The card is there while a check-in is pending and holds its title and one
+  link to the list, which reads Start, or Finish check-in when every homework
+  on the list is there only because she saved it today. The link records
+  nothing. Once she is checked in, one link says the time and opens the list. Every
   sentence here is handed in, so each is written once, in Python. The status
   answer draws the card alone, as the part "card", for the page's script to
   put in the card's place.
@@ -17,7 +19,7 @@
       {%- if check_in.card -%}
         <section class="check-in-card" aria-labelledby="check-in-waiting">
           <h2 id="check-in-waiting">{{ check_in.card.title }}</h2>
-          <a class="check-in-button filled" href="{{ check_in.card.start }}">Start</a>
+          <a class="check-in-button filled" href="{{ check_in.card.start }}">{{ check_in.card.reads }}</a>
         </section>
       {%- elif check_in.not_possible -%}
         <p class="note" id="check-in-line">{{ check_in.not_possible }}</p>

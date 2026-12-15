@@ -53,7 +53,7 @@
     {% endif %}
     <p>Version: {{ version }}.</p>
     {% if saved %}
-      <p class="note">Homework saved in today's check-in and not taken back, newest save first:</p>
+      <p class="note">Saves of homework cards made today, newest first. A save never checks her in.</p>
       <ul>
         {% for row in saved %}
           <li><strong>{{ row.title }}</strong> {{ row.state }}</li>
@@ -114,7 +114,7 @@
     </div>
     <p class="note">Sign-ins name no device, so this ends all of hers on this copy.</p>
     <p class="note">Clearing removes the day's check-in, its saves, its version and its reminder mark. Her reports stay.</p>
-    <p class="note">A dropped response is her next Save or All good! alone: it is saved, then answered with an error on purpose.</p>
+    <p class="note">A dropped response is her next Save, All good! or Finish check-in alone: it is saved, then answered with an error on purpose.</p>
     <p class="note">An added assignment is for the class Trial and due today.</p>
   </section>
 {% endblock %}

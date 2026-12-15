@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
 """Tests for a check-in press that meets a sign-in that has ended: the sign-in page keeps
-what the form carried, a right student passphrase draws the page again, and the press
+what the form carried, a right student passphrase draws the card again, and the press
 itself is never carried out. Every case reads the tables back."""
 
 import hashlib
-import json
 import logging
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -26,7 +25,6 @@ from blossom.settings import (
     STUDENT_PASSPHRASE_VARIABLE,
     Settings,
 )
-from blossom.stores.check_in_saves import CheckInSaves
 from blossom.stores.project_state import Assignment
 from tests.support import (
     HERS,
@@ -48,9 +46,13 @@ AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
 """4:03 PM of that Monday in the fixtures' zone."""
 WEEK = "/student/due-this-week"
 HOME = "/student/check-in"
+CARD = f"{HOME}/homework/"
 DRAWS = f"{HOME}/page"
 SAVE = f"{HOME}/save"
-ALL_GOOD = f"{HOME}/all-good"
+UNDO = f"{HOME}/undo"
+FINISH = f"{HOME}/finish"
+OUTCOME = f"{HOME}/outcome"
+STOP_SAVE = f"{HOME}/stop-save"
 KEEPS = "/sign-in/check-in"
 """Where the sign-in page that keeps a check-in's fields sends its passphrase."""
 MARK = "data-check-in-kept"
@@ -66,8 +68,18 @@ SIGN_IN_PAGES_ON = (
     "e96dcf27486bf86c0dd170d1ca1a1f69725231c57f4bcd1dcdcfa34321c70348",
 )
 """The same two on a trial copy, at the sign-in's own address."""
-NEXT_STEP = 'bring the "blue" <folder> & pen'
-"""Words she typed, with every mark a page must escape."""
+HOSTILE = 'the "blue" <folder> & pen'
+"""Words in a field a form carries, with every mark a page must escape."""
+CHANGED_HERE = "This changed while you were here."
+TABLES = (
+    "check_in_days",
+    "check_in_records",
+    "check_in_saves",
+    "check_in_saved_rows",
+    "student_reports",
+    "hand_in_events",
+)
+"""Every table a press of these pages may touch: the check-in's four and her two chains."""
 
 
 def work(name: str, title: str, course: str, due: date | None) -> Assignment:
@@ -85,7 +97,6 @@ def work(name: str, title: str, course: str, due: date | None) -> Assignment:
 MATH = work("fractions", "Fractions practice sheet", "Math", TODAY)
 HISTORY = work("timeline", "Bronze age timeline", "History", date(2026, 12, 15))
 SCIENCE = work("plants", "Plant growth notes", "Science", date(2026, 12, 17))
-ADDED = work("map", "Map of the canal", "History", date(2026, 12, 15))
 
 
 class _Forms(HTMLParser):
@@ -183,46 +194,26 @@ def hers() -> Iterator[TestClient]:
         yield client
 
 
-def everything_kept(client: TestClient) -> tuple[object, ...]:
-    """All that a press could have written, for a before and after comparison."""
-    records = store_of(client)
-    saves = CheckInSaves(records)
-    names = [item.assignment_id for item in (MATH, HISTORY, SCIENCE, ADDED)]
-    return (
-        [[one.status for one in records.student_reports(name)] for name in names],
-        [[one.state for one in chain] for chain in records.hand_in_chains(names).values()],
-        saves.record(TODAY),
-        saves.version(TODAY),
-        saves.saved_on(TODAY),
-    )
+def everything_kept(client: TestClient) -> dict[str, list[tuple[object, ...]]]:
+    """Every row of every table a press could have written, for a before and after
+    comparison."""
+    raw = store_of(client)._connection
+    return {
+        table: raw.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()  # noqa: S608
+        for table in TABLES
+    }
 
 
-def at(form: dict[str, str], item: Assignment) -> int:
-    """The position of an assignment among the rows a form carries."""
-    return [row[0] for row in json.loads(form["rows"])].index(item.assignment_id)
+def card_form(client: TestClient, item: Assignment = HISTORY) -> dict[str, str]:
+    """What one homework's card would send as it is drawn, without a press."""
+    page = client.get(f"{CARD}{item.assignment_id}", headers=PAGE)
+    assert page.status_code == 200, page.text
+    return form_with(page.text, "seen")[1]
 
 
-def picker_form(client: TestClient) -> dict[str, str]:
-    """What the picker's form would send, reached from the opening question."""
-    opening = form_with(client.get(HOME, headers=PAGE).text, "rows")[1]
-    drawn = client.post(DRAWS, data={**opening, "go": "picker"}, headers=PAGE)
-    assert drawn.status_code == 200, drawn.text
-    return form_with(drawn.text, "rows")[1]
-
-
-def update_form(client: TestClient, *items: Assignment) -> dict[str, str]:
-    """What the update page's form would send for these assignments, untouched."""
-    picker = picker_form(client)
-    picks = {f"p.{at(picker, item)}": "1" for item in items}
-    drawn = client.post(DRAWS, data={**picker, **picks, "go": "next"}, headers=PAGE)
-    assert drawn.status_code == 200, drawn.text
-    return form_with(drawn.text, "rows")[1]
-
-
-def math_ticked(client: TestClient) -> dict[str, str]:
-    """Her Save of Math as finished, as the update page would send it."""
-    form = update_form(client, MATH)
-    return {**form, f"f.{at(form, MATH)}": "1", "go": "save"}
+def history_done(client: TestClient) -> dict[str, str]:
+    """Her Save of History as finished and turned in, as its card would send it."""
+    return {**card_form(client), "f": "1", "q": "turned_in", "go": "save"}
 
 
 def kept_by(answer: object) -> dict[str, str]:
@@ -235,10 +226,15 @@ def kept_by(answer: object) -> dict[str, str]:
     return fields
 
 
+def statuses(client: TestClient, item: Assignment = HISTORY) -> list[str | None]:
+    """Every work status her reports hold for one homework, oldest first."""
+    return [one.status for one in store_of(client).student_reports(item.assignment_id)]
+
+
 def test_a_save_that_meets_an_ended_sign_in_is_answered_with_the_fields_and_writes_nothing(
     hers: TestClient,
 ) -> None:
-    sent = math_ticked(hers)
+    sent = history_done(hers)
     before = everything_kept(hers)
     hers.cookies.clear()
     asked = hers.post(SAVE, data=sent, headers=PAGE)
@@ -248,18 +244,16 @@ def test_a_save_that_meets_an_ended_sign_in_is_answered_with_the_fields_and_writ
     assert "set-cookie" not in asked.headers
     assert "Who is this?" in asked.text
     fields = kept_by(asked)
-    assert (sent["go"], fields["go"]) == ("save", "update")
-    ticked = f"f.{at(sent, MATH)}"
-    for name in ("day", "version", "rows", "key", "from", f"p.{at(sent, MATH)}", ticked):
-        assert fields[name] == sent[name], name
-    assert set(fields) <= set(sent)
+    assert "go" not in fields
+    assert fields == {name: value for name, value in sent.items() if name != "go"}
+    assert (fields["f"], fields["q"]) == ("1", "turned_in")
     assert everything_kept(hers) == before
 
 
-def test_her_passphrase_draws_the_page_again_with_her_draft_and_saves_nothing(
+def test_her_passphrase_draws_the_card_again_with_her_answers_and_saves_nothing(
     hers: TestClient,
 ) -> None:
-    sent = math_ticked(hers)
+    sent = history_done(hers)
     before = everything_kept(hers)
     hers.cookies.clear()
     fields = kept_by(hers.post(SAVE, data=sent, headers=PAGE))
@@ -267,79 +261,82 @@ def test_her_passphrase_draws_the_page_again_with_her_draft_and_saves_nothing(
     assert back.status_code == 200, back.text
     assert back.headers["set-cookie"].startswith(f"{TRIAL_COOKIE}=")
     assert back.headers["cache-control"] == "no-store"
-    assert 'data-kind="update"' in back.text
+    assert "Update homework" in back.text
     assert HERS not in back.text
-    resumed = form_with(back.text, "rows")[1]
-    assert resumed[f"f.{at(resumed, MATH)}"] == "1"
-    assert resumed["key"] != sent["key"]
+    resumed = form_with(back.text, "seen")[1]
+    assert (resumed["f"], resumed["q"]) == ("1", "turned_in")
     assert everything_kept(hers) == before
     saved = hers.post(SAVE, data={**resumed, "go": "save"}, headers=PAGE)
     assert saved.status_code == 303, saved.text
-    assert [one.status for one in store_of(hers).student_reports(MATH.assignment_id)] == [
-        "not_yet",
-        "done",
-    ]
-    assert CheckInSaves(store_of(hers)).version(TODAY) == 1
+    assert saved.headers["location"] == f"{HOME}?saved={resumed['key']}"
+    assert statuses(hers) == ["done"]
 
 
-def test_a_save_that_did_arrive_shows_its_receipt_after_the_sign_in(hers: TestClient) -> None:
-    sent = math_ticked(hers)
+def test_a_save_that_did_arrive_is_stored_once_and_answered_its_line_after_the_sign_in(
+    hers: TestClient,
+) -> None:
+    sent = history_done(hers)
     assert hers.post(SAVE, data=sent, headers=PAGE).status_code == 303
     after = everything_kept(hers)
     hers.cookies.clear()
     fields = kept_by(hers.post(SAVE, data=sent, headers=PAGE))
     assert fields["key"] == sent["key"]
     back = hers.post(KEEPS, data={**fields, "passphrase": HERS}, headers=PAGE)
-    assert back.status_code == 303
-    assert back.headers["location"] == f"{HOME}/result?key={sent['key']}"
+    assert back.status_code == 200, back.text
     assert back.headers["set-cookie"].startswith(f"{TRIAL_COOKIE}=")
     assert everything_kept(hers) == after
+    resumed = form_with(back.text, "seen")[1]
+    assert resumed["key"] == sent["key"]
+    again = hers.post(SAVE, data={**resumed, "go": "save"}, headers=PAGE)
+    assert (again.status_code, again.headers["location"]) == (
+        303,
+        f"{HOME}?saved={sent['key']}",
+    )
+    assert everything_kept(hers) == after
+    assert statuses(hers) == ["done"]
 
 
-def test_all_good_is_not_carried_out_by_signing_in(hers: TestClient) -> None:
-    opening = form_with(hers.get(HOME, headers=PAGE).text, "rows")[1]
-    before = everything_kept(hers)
-    hers.cookies.clear()
-    asked = hers.post(ALL_GOOD, data={**opening, "go": "good"}, headers=PAGE)
-    assert asked.status_code == 401
-    back = hers.post(KEEPS, data={**kept_by(asked), "passphrase": HERS}, headers=PAGE)
-    assert back.status_code == 200, back.text
-    assert 'data-kind="question"' in back.text
-    assert "Does this list look right?" in back.text
-    assert everything_kept(hers) == before
-    assert CheckInSaves(store_of(hers)).record(TODAY) is None
-
-
-def test_a_press_that_only_draws_comes_back_to_its_own_page_with_her_picks(
+def test_a_press_that_only_draws_comes_back_as_its_card_with_her_answers(
     hers: TestClient,
 ) -> None:
-    picker = picker_form(hers)
-    pick = f"p.{at(picker, HISTORY)}"
+    sent = {**card_form(hers), "f": "1", "q": "turned_in", "go": "back"}
+    before = everything_kept(hers)
     hers.cookies.clear()
-    asked = hers.post(DRAWS, data={**picker, pick: "1", "go": "next"}, headers=PAGE)
+    asked = hers.post(DRAWS, data=sent, headers=PAGE)
     assert asked.status_code == 401
     back = hers.post(KEEPS, data={**kept_by(asked), "passphrase": HERS}, headers=PAGE)
     assert back.status_code == 200, back.text
-    assert 'data-kind="picker"' in back.text
-    assert form_with(back.text, "rows")[1][pick] == "1"
+    assert "Update homework" in back.text
+    resumed = form_with(back.text, "seen")[1]
+    assert (resumed["f"], resumed["q"]) == ("1", "turned_in")
+    assert everything_kept(hers) == before
 
 
-def test_the_page_is_compared_afresh_after_the_sign_in(hers: TestClient) -> None:
-    sent = math_ticked(hers)
+def test_a_card_kept_by_the_sign_in_is_compared_afresh_at_its_save(hers: TestClient) -> None:
+    sent = history_done(hers)
     hers.cookies.clear()
     fields = kept_by(hers.post(SAVE, data=sent, headers=PAGE))
-    store_of(hers).upsert_assignments([ADDED])
+    store_of(hers).report_status(
+        HISTORY.assignment_id, "not_yet", None, expected_head=None, now=AT_403, today=TODAY
+    )
     before = everything_kept(hers)
     back = hers.post(KEEPS, data={**fields, "passphrase": HERS}, headers=PAGE)
-    assert back.status_code == 409, back.text
-    assert "Your list just changed" in back.text
+    assert back.status_code == 200, back.text
+    resumed = form_with(back.text, "seen")[1]
+    refused = hers.post(SAVE, data={**resumed, "go": "save"}, headers=PAGE)
+    assert refused.status_code == 409, refused.text
+    assert CHANGED_HERE in refused.text
+    again = form_with(refused.text, "seen")[1]
+    assert (again["f"], again["q"]) == ("1", "turned_in")
+    assert again["key"] != sent["key"]
     assert everything_kept(hers) == before
+    assert statuses(hers) == ["not_yet"]
 
 
 def test_a_wrong_passphrase_shows_the_page_again_with_the_fields_and_is_counted(
     hers: TestClient,
 ) -> None:
-    sent = math_ticked(hers)
+    sent = history_done(hers)
     before = everything_kept(hers)
     hers.cookies.clear()
     fields = kept_by(hers.post(SAVE, data=sent, headers=PAGE))
@@ -363,7 +360,7 @@ def test_a_wrong_passphrase_shows_the_page_again_with_the_fields_and_is_counted(
 def test_wrong_tries_at_the_plain_sign_in_count_against_the_one_that_keeps_fields(
     hers: TestClient,
 ) -> None:
-    sent = math_ticked(hers)
+    sent = history_done(hers)
     hers.cookies.clear()
     fields = kept_by(hers.post(SAVE, data=sent, headers=PAGE))
     for _ in range(ATTEMPT_LIMIT):
@@ -376,7 +373,7 @@ def test_wrong_tries_at_the_plain_sign_in_count_against_the_one_that_keeps_field
 def test_a_parents_passphrase_goes_to_the_parents_home_and_drops_the_fields(
     hers: TestClient,
 ) -> None:
-    sent = math_ticked(hers)
+    sent = history_done(hers)
     before = everything_kept(hers)
     hers.cookies.clear()
     fields = kept_by(hers.post(SAVE, data=sent, headers=PAGE))
@@ -385,12 +382,12 @@ def test_a_parents_passphrase_goes_to_the_parents_home_and_drops_the_fields(
     assert back.headers["location"] == "/parent"
     assert back.headers["set-cookie"].startswith(f"{TRIAL_COOKIE}=")
     assert sent["key"] not in back.text
-    assert "rows" not in back.text
+    assert "seen" not in back.text
     assert everything_kept(hers) == before
 
 
 def test_a_sign_in_the_trial_page_ended_is_kept_the_same_way(hers: TestClient) -> None:
-    sent = math_ticked(hers)
+    sent = history_done(hers)
     before = everything_kept(hers)
     store = state_of(hers).check_in
     assert store is not None
@@ -401,20 +398,21 @@ def test_a_sign_in_the_trial_page_ended_is_kept_the_same_way(hers: TestClient) -
     assert everything_kept(hers) == before
 
 
-def test_what_she_typed_is_escaped_and_is_in_no_address_cookie_or_log(
+def test_what_a_form_carried_is_escaped_and_is_in_no_address_cookie_or_log(
     hers: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
-    form = update_form(hers, SCIENCE)
-    sent = {**form, f"s.{at(form, SCIENCE)}": NEXT_STEP, "go": "save"}
+    sent = {**history_done(hers), "assignment": HOSTILE}
+    before = everything_kept(hers)
     hers.cookies.clear()
     with caplog.at_level(logging.DEBUG):
         asked = hers.post(SAVE, data=sent, headers=PAGE)
         fields = kept_by(asked)
         back = hers.post(KEEPS, data={**fields, "passphrase": HERS}, headers=PAGE)
-    assert fields[f"s.{at(form, SCIENCE)}"] == NEXT_STEP
-    assert NEXT_STEP not in asked.text
-    assert "bring the &#34;blue&#34; &lt;folder&gt; &amp; pen" in asked.text
-    assert back.status_code == 200, back.text
+    assert fields["assignment"] == HOSTILE
+    assert HOSTILE not in asked.text
+    assert "the &#34;blue&#34; &lt;folder&gt; &amp; pen" in asked.text
+    assert back.status_code == 303, back.text
+    assert back.headers["location"] == f"{HOME}?gone=1"
     for answer in (asked, back):
         told = "\n".join(f"{name}: {value}" for name, value in answer.headers.items())
         assert "folder" not in told
@@ -424,10 +422,11 @@ def test_what_she_typed_is_escaped_and_is_in_no_address_cookie_or_log(
         assert "folder" not in line
         assert sent["key"] not in line
         assert HERS not in line
+    assert everything_kept(hers) == before
 
 
 def test_only_this_origin_is_answered_with_the_fields(hers: TestClient) -> None:
-    sent = math_ticked(hers)
+    sent = history_done(hers)
     hers.cookies.clear()
     fields = kept_by(hers.post(SAVE, data=sent, headers=PAGE))
     elsewhere = {**PAGE, "Origin": "https://elsewhere.example"}
@@ -440,40 +439,56 @@ def test_only_this_origin_is_answered_with_the_fields(hers: TestClient) -> None:
 
 
 def test_a_form_these_pages_do_not_make_is_sent_to_the_plain_sign_in(hers: TestClient) -> None:
-    sent = math_ticked(hers)
+    sent = history_done(hers)
     hers.cookies.clear()
     typed = {"Content-Type": "application/x-www-form-urlencoded", **PAGE}
     hostile: dict[str, bytes] = {
         "a field of another name": urlencode({**sent, "note": "words"}).encode(),
         "a field twice": (urlencode(sent) + "&day=2026-12-14").encode(),
-        "rows that cannot be read": urlencode({**sent, "rows": "[[1]]"}).encode(),
-        "a body past the bound": urlencode({**sent, "s.0": "a" * (routes.BODY_BYTES + 1)}).encode(),
+        "a key that has no key's shape": urlencode({**sent, "key": "short"}).encode(),
+        "an answer of no closed value": urlencode({**sent, "q": "handed over"}).encode(),
+        "a body past the bound": urlencode(
+            {**sent, "seen": "a" * (routes.BODY_BYTES + 1)}
+        ).encode(),
         "a body that is no form": b"\xff\xfe=%zz&&&",
         "nothing": b"",
     }
-    for name, body in hostile.items():
-        asked = hers.post(SAVE, content=body, headers=typed)
-        assert (asked.status_code, asked.headers.get("location")) == (303, "/sign-in"), name
-        assert asked.text == "", name
-    many = hers.post(SAVE, files={"rows": ("rows.txt", b"words")}, headers=PAGE)
+    for address in (SAVE, UNDO, DRAWS, OUTCOME, STOP_SAVE, FINISH):
+        for name, body in hostile.items():
+            asked = hers.post(address, content=body, headers=typed)
+            assert (asked.status_code, asked.headers.get("location")) == (303, "/sign-in"), (
+                address,
+                name,
+            )
+            assert asked.text == "", (address, name)
+    many = hers.post(SAVE, files={"seen": ("seen.txt", b"words")}, headers=PAGE)
     assert (many.status_code, many.headers.get("location")) == (303, "/sign-in")
     passphrase_only = hers.post(KEEPS, data={"passphrase": HERS}, headers=PAGE)
     assert passphrase_only.status_code == 303
     assert passphrase_only.headers["location"] == WEEK
 
 
-def test_every_other_press_and_page_meets_the_gate_as_it_does_without_this(
+def test_every_press_of_a_card_is_kept_and_every_other_press_and_page_meets_the_gate(
     hers: TestClient,
 ) -> None:
-    sent = math_ticked(hers)
+    sent = history_done(hers)
+    kept = {name: value for name, value in sent.items() if name != "go"}
     before = everything_kept(hers)
     hers.cookies.clear()
+    for address in (SAVE, UNDO, DRAWS, OUTCOME, STOP_SAVE):
+        asked = hers.post(address, data=sent, headers=PAGE)
+        assert asked.status_code == 401, address
+        assert kept_by(asked) == kept, address
+        back = hers.post(KEEPS, data={**kept, "passphrase": HERS}, headers=PAGE)
+        assert back.status_code == 200, address
+        assert "Update homework" in back.text, address
+        assert form_with(back.text, "seen")[1] == kept, address
+        assert everything_kept(hers) == before, address
+        hers.cookies.clear()
     for address in (
-        f"{HOME}/stop-save",
-        f"{HOME}/undo",
         f"{HOME}/stop",
-        f"{HOME}/elsewhere",
-        f"/student/assignments/{MATH.assignment_id}/update",
+        f"{HOME}/remind",
+        f"/student/assignments/{HISTORY.assignment_id}/update",
         "/parent/check-in-trial",
     ):
         asked = hers.post(address, data=sent, headers=PAGE)
@@ -503,9 +518,9 @@ def test_with_the_flag_off_the_gate_and_the_sign_in_page_are_what_they_were() ->
             "BLOSSOM_TODAY": TODAY.isoformat(),
         }
     )
-    form = {"day": TODAY.isoformat(), "version": "0", "rows": "[]", "key": "", "from": ""}
+    form = {"day": TODAY.isoformat(), "rows": "[]"}
     with device(off) as client:
-        for address in (SAVE, ALL_GOOD, DRAWS):
+        for address in (SAVE, UNDO, FINISH, DRAWS, OUTCOME, STOP_SAVE):
             asked = client.post(address, data=form, headers=PAGE)
             assert (asked.status_code, asked.headers["location"]) == (303, "/sign-in")
             assert asked.text == ""

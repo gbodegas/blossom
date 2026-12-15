@@ -14,31 +14,39 @@
   when it comes back into view, puts the check-in's card as the server draws
   it in place of the one on the page, and sets or clears the app's badge.
 
-  On the picker it keeps the count under Next. On the update page it keeps a
-  card's inputs the way one answer leaves them: the square and its opposite
-  clear each other, so do the two turn-in rows, a second tap on a chosen
-  turn-in answer goes back, and a card's own two presses work without a page
-  load. Each of these leaves the form as a plain submit would send it.
+  On a homework's card it keeps the inputs the way one answer leaves them: the
+  square and its opposite clear each other, so do the two turn-in rows, a
+  second tap on a chosen turn-in answer goes back, and the two presses inside
+  More that only change the card work without a page load. Each of these
+  leaves the form as a plain submit would send it.
 
-  A save press is sent once, with the form's one-time key. While it is on its
-  way the form takes no input. An answer that is this application's own is
-  shown. The server's own answer that the sign-in ended, made before anything
-  could be written, sends the form plainly to the address that only draws a
-  page, whether it answers the save, a look at what was kept or a press to
-  close the key. No answer in ten seconds, a broken connection or any other
-  answer leaves the outcome not known: the page then only reads what was
-  kept, or asks the server to close that key. The same key is never sent as a
-  save again, and a request that got no answer is never taken as canceled. A
-  key for a fresh save comes from the server.
+  Four presses are sent from here, each once and with its whole form: a card's
+  Save, the look-up and the stop of a save that got no answer, and the button
+  under the list. While one is on its way its form takes no input. An answer
+  is the application's own in two cases only. It is the way to the
+  application's list, which the browser then opens; when that address names a
+  save, it has to name this press's key. Or it is a page of the check-in the
+  server drew, which is put on the page as drawn. The server's own answer that
+  the sign-in ended, made before anything could run, sends a card's form
+  plainly to the form's own address, which writes nothing, and opens the list
+  for the button under it.
 
-  A page the browser shows again from its own keeping, whose day or version
-  the record has moved past, sends its form the same plain way, so her
-  answers are kept and compared with what stands.
+  No answer in ten seconds, a broken connection or any other answer leaves
+  the outcome not known. The page then says only that, in the words the page
+  carries. For a card it offers the look-up, which sends what the press sent
+  to the address that only reads, and the way to her week; the card's form is
+  kept whole meanwhile. For the button under the list it offers the list
+  itself. A Save is never sent again from here, nothing here says that a save
+  happened or did not, and a request that got no answer is never taken as
+  canceled.
+
+  Every other press is the browser's own: Back, the presses that only draw a
+  page, and taking a save back from the list or from a card.
 */
 (() => {
   "use strict";
   const WAIT = 10000;
-  const CERTAIN = [409, 422, 500];
+  const CERTAIN = [200, 409, 422, 500];
 
   // Called without waiting: one that fails or never answers holds up nothing.
   const showBadge = async (count) => {
@@ -47,7 +55,7 @@
       if (count === 0 && navigator.clearAppBadge) await navigator.clearAppBadge();
     } catch (error) {}
   };
-  // A request's answer, or null when it fails or takes longer than the wait.
+  // What was asked for, or null when it fails or takes longer than the wait.
   const within = (asked) =>
     Promise.race([
       Promise.resolve(asked).catch(() => null),
@@ -58,21 +66,6 @@
     if (look) element.className = look;
     if (text) element.textContent = text;
     return element;
-  };
-  // Takes an element out of the page and puts it back where it was. What is
-  // out of the page is not seen, not reached and not sent with its form.
-  const places = new WeakMap();
-  const fold = (element, away) => {
-    if (!element) return;
-    if (away && !places.has(element) && element.parentNode) {
-      const place = document.createComment("");
-      places.set(element, place);
-      element.replaceWith(place);
-    } else if (!away && places.has(element)) {
-      const place = places.get(element);
-      places.delete(element);
-      if (place.parentNode) place.replaceWith(element);
-    }
   };
   const land = (scope) => {
     const heading = scope.querySelector("#check-in-title");
@@ -198,52 +191,23 @@
     });
   };
 
-  // The count under Next, from the counts the page carries.
-  const picker = (form) => {
-    const counts = JSON.parse(form.dataset.counts);
-    const bar = form.querySelector(".check-in-bar");
-    const boxes = Array.from(form.querySelectorAll('input[type="checkbox"][name^="p."]'));
-    if (!bar || !boxes.length) return;
-    let line = bar.querySelector(".count");
-    const count = () => {
-      const ticked = boxes.filter((box) => box.checked).length;
-      const text = ticked ? counts[ticked - 1] : "";
-      if (!text) {
-        if (line) line.remove();
-        line = null;
-        return;
-      }
-      if (!line) {
-        line = made("p", "count");
-        line.setAttribute("role", "status");
-        bar.append(line);
-      }
-      if (line.textContent !== text) line.textContent = text;
-    };
-    boxes.forEach((box) => box.addEventListener("change", count));
-    count();
-  };
-
-  // One card of the update page. It answers what the card says as its inputs
-  // stand, read the way the server reads them, for the list of her choices.
+  // One homework's card: its inputs as one answer leaves them, and its notes
+  // as the server would draw them over the same inputs.
   const card = (section, form) => {
     const words = form.dataset;
     const one = (selector) => section.querySelector(selector);
     const all = (selector) => Array.from(section.querySelectorAll(selector));
     const box = one(".finished-box");
-    const opposite = one('input[type="checkbox"][name^="n."]');
-    const quick = all('input[type="radio"][name^="q."]');
-    const more = all('input[type="radio"][name^="m."]');
-    const over = one('input[type="hidden"][name^="h."]');
+    const opposite = one('input[type="checkbox"][name="n"]');
+    const quick = all('input[type="radio"][name="q"]');
+    const more = all('input[type="radio"][name="m"]');
+    const over = form.querySelector('input[type="hidden"][name="h"]');
     const saved = over ? over.value : "";
     const savedDone = section.classList.contains("saved-done");
-    const skip = one('button[name="go"][value^="skip."]');
-    const undo = one('button[name="go"][value^="undo."]');
-    const clear = one('button[name="go"][value^="clear."]');
-    const savedUndo = one("button[form]");
+    const mine = one('button[name="go"][value="mine"]');
+    const clear = one('button[name="go"][value="clear"]');
     const first = one("label.finished");
-    let step = one(".next-step");
-    if (!box || !first) return null;
+    if (!box || !first) return;
 
     const chosen = (group) => {
       const found = group.find((input) => input.checked);
@@ -258,6 +222,7 @@
     const moreSaved = savedDone ? "" : saved;
     const was = { quick: "", more: "" };
 
+    // What the card says as its inputs stand, read the way the server reads them.
     const says = () => {
       const ticked = box.checked && !savedDone;
       const unticked = !box.checked && savedDone;
@@ -266,7 +231,7 @@
       if (fast === saved || (!ticked && !savedDone)) fast = "";
       let slow = chosen(more);
       if (slow === saved) slow = "";
-      return { ticked, unticked, notFinished, turnIn: fast || slow, from: fast ? quick : more };
+      return { unticked, notFinished, turnIn: fast || slow };
     };
     const note = (text, shown) => {
       if (!text) return;
@@ -281,12 +246,8 @@
     };
     const render = () => {
       const said = says();
-      const changed = said.ticked || said.unticked || said.notFinished || said.turnIn !== "";
-      fold(skip, changed);
-      fold(savedUndo, changed);
       note(words.backToNotYet, said.unticked && !said.notFinished);
       note(words.offTheList, saved === words.toTurnIn && said.turnIn !== "");
-      if (step) fold(step, said.turnIn !== words.toTurnIn);
       was.quick = chosen(quick);
       was.more = chosen(more);
     };
@@ -334,18 +295,18 @@
     // answers they mark, so the form is what a plain submit of the press leaves.
     const unmark = (letters) =>
       letters.forEach((letter) =>
-        all('input[type="hidden"][name^="' + letter + '."]').forEach((mark) => mark.remove()),
+        form
+          .querySelectorAll('input[type="hidden"][name="' + letter + '"]')
+          .forEach((mark) => mark.remove()),
       );
-    // Each of the card's two presses stays a plain submit until its own work is done.
-    if (undo) {
-      undo.addEventListener("click", (event) => {
+    // Each of the two presses stays a plain submit until its own work is done.
+    if (mine) {
+      mine.addEventListener("click", (event) => {
         unmark(["a", "t"]);
         box.checked = savedDone;
         if (opposite) opposite.checked = false;
         choose(quick, asSaved());
         choose(more, moreSaved);
-        fold(step, true);
-        step = null;
         all("p.problem").forEach((line) => line.remove());
         render();
         event.preventDefault();
@@ -356,331 +317,169 @@
         unmark(["t"]);
         choose(quick, "");
         choose(more, "");
-        const typed = step && step.querySelector('input[type="text"]');
-        if (typed) typed.value = "";
         render();
         event.preventDefault();
       });
     }
     render();
-
-    return () => {
-      const said = says();
-      const answers = [];
-      const label = (input) => {
-        const text = input.closest("label").querySelector("span");
-        return text ? text.textContent.trim() : "";
-      };
-      if (said.ticked) answers.push(label(box));
-      if (said.notFinished) answers.push(label(opposite));
-      else if (said.unticked) answers.push(words.notYet);
-      if (said.turnIn) {
-        const given = said.from.find((input) => input.checked);
-        const asked = given.closest("fieldset").querySelector("legend span");
-        answers.push(((asked ? asked.textContent.trim() + " " : "") + label(given)).trim());
-      }
-      const title = one("h2");
-      return { title: title ? title.textContent.trim() : "", answers: answers.join(", ") };
-    };
   };
 
   const pages = (root) => {
-    const kind = root.dataset.kind;
-    const states = root.querySelector("#check-in-states");
-    let flight = false;
-    let panel = null;
-
-    const pickerForm = root.querySelector("form[data-counts]");
-    if (pickerForm) picker(pickerForm);
-    const choices = [];
     root.querySelectorAll("form .check-in-update").forEach((section) => {
-      const told = card(section, section.closest("form"));
-      if (told) choices.push(told);
+      card(section, section.closest("form"));
     });
+    const states = root.querySelector("#check-in-states");
+    if (!states) return;
+    const words = states.dataset;
+    let flight = false;
+    // The page's own content while the page says an outcome is not known.
+    let away = null;
 
-    // What one press would send, read before anything of the page is changed.
-    const prepared = (form, button) => {
+    // What one press sends, read before anything of the page is changed.
+    const prepared = (form, button, address) => {
       const body = new URLSearchParams();
       new FormData(form).forEach((value, name) => {
         if (typeof value === "string") body.append(name, value);
       });
-      body.append(button.name, button.value);
-      const key = body.get("key");
-      if (!key || !states.dataset.outcome || !states.dataset.stop) throw new Error("not ready");
-      const listed = choices.length
-        ? choices.map((told) => told()).filter((line) => line.answers)
-        : [{ title: button.textContent.trim(), answers: "" }];
-      return { form, button, body, key, address: button.getAttribute("formaction"), listed };
+      if (button.name) body.append(button.name, button.value);
+      const about = root.querySelector(".check-in-update h2");
+      return {
+        form,
+        body,
+        address,
+        key: body.get("key"),
+        title: about ? about.textContent.trim() : "",
+      };
     };
     const rest = (form) => {
       flight = false;
       form.inert = false;
       form.removeAttribute("aria-busy");
     };
-    const put = (next, attempt) => {
-      const old = panel || attempt.form;
-      if (old !== next) old.replaceWith(next);
-      panel = next === attempt.form ? null : next;
-      land(next);
+    const back = () => {
+      if (away) root.replaceChildren(away);
+      away = null;
     };
     const pressed = (text, look, work) => {
       const button = made("button", "check-in-button " + look, text);
       button.type = "button";
-      let busy = false;
-      button.addEventListener("click", async () => {
-        if (busy) return;
-        busy = true;
-        try {
-          await work();
-        } finally {
-          busy = false;
-        }
-      });
+      button.addEventListener("click", work);
       return button;
     };
-    const state = (name, attempt) => {
-      const words = states.dataset;
-      const next = made("section", "check-in-form");
-      next.dataset.state = name;
-      const heading = made("h1", name === "stopped" ? "sentence" : "", words[name]);
+
+    // The page for a press whose outcome is not known, in the page's words.
+    // For a card it names the homework and offers the look-up, which sends
+    // what the press sent to the address that only reads. For the button
+    // under the list it offers the list itself.
+    const unknown = (attempt) => {
+      const next = made("div", "check-in-form");
+      const heading = made("h1", "", words.unknown);
       heading.id = "check-in-title";
       heading.tabIndex = -1;
       const bar = made("div", "check-in-bar");
       next.append(heading);
-      if (name === "unknown") {
-        const list = made("ul", "check-in-rows");
-        attempt.listed.forEach((line) => {
-          const row = made("li", "check-in-row");
-          const what = made("span", "what");
-          what.append(made("span", "title", line.title));
-          if (line.answers) what.append(made("span", "facts", line.answers));
-          row.append(what);
-          list.append(row);
-        });
-        const back = made("a", "check-in-button outlined", words.backToWeek);
-        back.href = words.week;
-        next.append(list);
-        bar.append(pressed(words.checkAgain, "filled", () => check(attempt)), back);
-      } else if (name === "checking") {
-        bar.append(
-          pressed(words.checkAgain, "outlined", () => check(attempt)),
-          pressed(words.stopSave, "outlined", () => stop(attempt)),
-        );
+      if (attempt.address === words.finish) {
+        const list = made("a", "check-in-button filled", words.checkAgain);
+        list.href = words.home;
+        bar.append(list);
       } else {
+        if (attempt.title) {
+          const about = made("div", "check-in-update");
+          about.append(made("h2", "", attempt.title));
+          next.append(about);
+        }
+        const toWeek = made("a", "check-in-button outlined", words.backToWeek);
+        toWeek.href = words.week;
         bar.append(
-          pressed(words.makeChanges, "outlined", () => again(attempt, false)),
-          pressed(words.save, "filled", () => again(attempt, true)),
+          pressed(words.checkAgain, "outlined", () => send({ ...attempt, address: words.outcome })),
+          toWeek,
         );
       }
       next.append(bar);
-      put(next, attempt);
+      if (!away) {
+        away = document.createDocumentFragment();
+        away.append(...root.childNodes);
+      }
+      root.replaceChildren(next);
+      land(next);
     };
 
-    // What the server says of the attempt, asked or stopped with the attempt's
-    // whole form: saved with the address of the receipt the server named for
-    // it, stopped with a new key, not known, to be sent plainly for its page,
-    // or null. Nothing here decides that a save happened or that nothing
-    // changed. The server's own answer that the sign-in ended is told apart:
-    // it asks who is there before any of its routes runs, so nothing was read
-    // or written.
-    const asked = async (address, options) => {
-      const answer = await within(
-        fetch(address, {
-          credentials: "same-origin",
-          headers: { Accept: "application/json" },
-          ...options,
-        }),
-      );
-      if (answer && !answer.redirected && answer.status === 401) {
-        const gate = await within(answer.json());
-        return gate && typeof gate.detail === "string" ? { outcome: "ended" } : null;
-      }
-      if (!answer || answer.redirected || answer.status !== 200) return null;
-      const read = await within(answer.json());
-      return read && typeof read.outcome === "string" ? read : null;
-    };
-    const settled = (attempt, read) => {
-      if (read && (read.outcome === "ended" || read.outcome === "page")) {
-        plainly(attempt);
-        return true;
-      }
-      if (read && read.outcome === "saved" && typeof read.result === "string") {
-        location.replace(read.result);
-        return true;
-      }
-      if (read && read.outcome === "stopped") {
-        stopped(attempt, typeof read.key === "string" ? read.key : "");
-        return true;
-      }
-      return false;
-    };
-    const check = async (attempt) => {
-      const read = await asked(states.dataset.outcome, { method: "POST", body: attempt.body });
-      if (settled(attempt, read)) return;
-      state(read && read.outcome === "not_known" ? "checking" : "unknown", attempt);
-    };
-    const stop = async (attempt) => {
-      const read = await asked(states.dataset.stop, { method: "POST", body: attempt.body });
-      if (!settled(attempt, read)) state("unknown", attempt);
-    };
-    // The form as it stands, sent by the browser itself to its own address,
-    // the one that only draws a page, with the press that draws the same page.
-    // It is never a save: a button's own address is not used.
-    const plain = (form) => {
-      const drawn = form.querySelector('button[type="submit"][name="go"]');
-      const go = made("input");
-      go.type = "hidden";
-      go.name = "go";
-      go.value = drawn ? drawn.value : "";
-      form.append(go);
-      form.submit();
-    };
-    const plainly = (attempt) => {
-      put(attempt.form, attempt);
-      plain(attempt.form);
-    };
-    // The form with every answer, back on the page under a key the server made.
-    // With no such key the form asks the server for its page afresh.
-    const fresh = (attempt, key) => {
-      const field = attempt.form.querySelector('input[type="hidden"][name="key"]');
-      if (!key || !field) {
-        plainly(attempt);
-        return false;
-      }
-      field.value = key;
-      return true;
-    };
-    const stopped = (attempt, key) => {
-      attempt.next = key;
-      if (attempt.form.querySelector(".check-in-update") || kind === "refused") {
-        state("stopped", attempt);
-        return;
-      }
-      if (!fresh(attempt, key)) return;
-      const heading = attempt.form.querySelector("#check-in-title");
-      const line = made("p", "said", states.dataset.stoppedAlone);
-      line.setAttribute("role", "alert");
-      attempt.form.querySelectorAll("p.said").forEach((old) => old.remove());
-      if (heading) heading.after(line);
-      rest(attempt.form);
-      put(attempt.form, attempt);
-    };
-    const again = async (attempt, save) => {
-      if (!fresh(attempt, attempt.next)) return;
-      if (!save) {
-        rest(attempt.form);
-        put(attempt.form, attempt);
-        return;
-      }
-      put(attempt.form, attempt);
-      await send(prepared(attempt.form, attempt.button));
-    };
-
+    // A page of the check-in as the server drew it, in place of this one.
     const shown = (drawn) => {
       const next = document.adoptNode(drawn);
       root.replaceWith(next);
       pages(next);
       land(next);
     };
+    // The sign-in ended, and the server asked who is there before anything
+    // ran. A card's form goes plainly to its own address, which writes
+    // nothing, with the press that draws the same page, and the browser shows
+    // the sign-in page that keeps its fields. The button under the list gives
+    // way to the list's address. No press is sent again.
+    const ended = (attempt) => {
+      if (attempt.address === words.finish) return location.replace(words.home);
+      back();
+      rest(attempt.form);
+      const drawn = attempt.form.querySelector('button[type="submit"][name="go"]');
+      const go = made("input");
+      go.type = "hidden";
+      go.name = "go";
+      go.value = drawn ? drawn.value : "";
+      attempt.form.append(go);
+      attempt.form.submit();
+    };
+
     const send = async (attempt) => {
+      if (flight) return;
       flight = true;
       attempt.form.inert = true;
       attempt.form.setAttribute("aria-busy", "true");
-      const answer = await within(
-        fetch(attempt.address, {
-          method: "POST",
-          body: attempt.body,
-          credentials: "same-origin",
-          redirect: "follow",
-          headers: { Accept: "text/html" },
-        }),
+      const got = await within(
+        (async () => {
+          const answer = await fetch(attempt.address, {
+            method: "POST",
+            body: attempt.body,
+            credentials: "same-origin",
+            redirect: "follow",
+            headers: { Accept: "text/html" },
+          });
+          return { answer, text: await answer.text() };
+        })(),
       );
-      if (answer && answer.redirected) {
-        // A redirect is the result only when it is this application's result
-        // page and its address names this attempt: by the receipt's own key,
-        // or beside it, where only the server puts it.
+      if (got && got.answer.redirected) {
+        // The way to the list is followed only when it is this application's
+        // list. One that names a save has to name this press's key.
+        const answer = got.answer;
         const at = new URL(answer.url);
-        const result =
-          at.origin === location.origin &&
-          at.pathname === states.dataset.result &&
-          (at.searchParams.get("key") === attempt.key ||
-            at.searchParams.get("attempt") === attempt.key);
-        if (result) return location.replace(answer.url);
-      } else if (answer && CERTAIN.includes(answer.status)) {
-        const text = await within(answer.text());
-        const drawn =
-          typeof text === "string"
-            ? new DOMParser().parseFromString(text, "text/html").querySelector(".check-in[data-kind]")
-            : null;
-        if (drawn && drawn.dataset.kind !== "dropped") return shown(drawn);
-      } else if (answer && answer.status === 401) {
-        // The sign-in ended. The server asks who is there before any of its
-        // routes runs, so this status with the sign-in page that keeps the
-        // form's fields means nothing was written. The key is not sent as a
-        // save again: the browser sends the form to the address that only
-        // draws, and the sign-in page it gets keeps the fields.
-        const text = await within(answer.text());
-        const asks =
-          typeof text === "string"
-            ? new DOMParser().parseFromString(text, "text/html").querySelector("form[data-check-in-kept]")
-            : null;
-        if (asks) return plainly(attempt);
+        const named = at.searchParams.get("saved");
+        const list = at.origin === location.origin && at.pathname === words.home;
+        if (list && (named === null || named === attempt.key)) {
+          return location.replace(answer.url);
+        }
+      } else if (got) {
+        const read = new DOMParser().parseFromString(got.text, "text/html");
+        const drawn = read.querySelector(".check-in[data-kind]");
+        if (CERTAIN.includes(got.answer.status) && drawn) return shown(drawn);
+        if (got.answer.status === 401 && read.querySelector("form[data-check-in-kept]")) {
+          return ended(attempt);
+        }
       }
-      return state("unknown", attempt);
+      rest(attempt.form);
+      return unknown(attempt);
     };
-
-    // Shown again from the browser's own keeping, a page asks the server
-    // before it looks current. One the record has moved past sends its form
-    // plainly to the address that only draws, so her answers go with it and
-    // the server compares them with what stands. A result, and a page with
-    // no form, gives way to the check-in's own address.
-    const current = async () => {
-      if (flight || panel) return;
-      const day = root.querySelector('input[type="hidden"][name="day"]');
-      const version = root.querySelector('input[type="hidden"][name="version"]');
-      if (!day || !version) {
-        if (["result", "checking", "earlier"].includes(kind)) location.reload();
-        return;
-      }
-      const held = document.activeElement;
-      fold(root, true);
-      const answer = await within(fetch(root.dataset.status, { credentials: "same-origin" }));
-      const status = answer && answer.status === 200 ? await within(answer.json()) : null;
-      const moved =
-        status &&
-        (status.day !== day.value ||
-          String(status.version) !== version.value ||
-          (kind === "question" && status.checked_in === true));
-      fold(root, false);
-      if (moved) {
-        const form = kind === "result" ? null : day.closest("form");
-        if (form) return plain(form);
-        return location.replace(root.dataset.home);
-      }
-      if (held && root.contains(held)) held.focus();
-    };
-    if (root.dataset.status && root.dataset.home) {
-      window.addEventListener("pageshow", (event) => {
-        if (event.persisted && root.isConnected) current();
-      });
-    }
 
     // Last, so that nothing stands between a press and a plain submit before
-    // all of the above is in place. A press this cannot prepare stays plain.
-    if (!states) return;
+    // all of the above is in place. Only the four presses named on the page
+    // are taken; every other stays the browser's own.
     root.querySelectorAll("form").forEach((form) => {
       form.addEventListener("submit", (event) => {
         const button = event.submitter;
         if (flight) return event.preventDefault();
-        if (!button || !button.hasAttribute("formaction")) return;
-        let attempt;
-        try {
-          attempt = prepared(form, button);
-        } catch (error) {
-          return;
-        }
+        if (!button) return;
+        const address = button.getAttribute("formaction") || form.getAttribute("action");
+        if (![words.save, words.outcome, words.stop, words.finish].includes(address)) return;
         event.preventDefault();
-        send(attempt);
+        send(prepared(form, button, address));
       });
     });
   };
