@@ -153,10 +153,11 @@ def refusal_problems(script: str) -> list[str]:
 
 
 def test_a_refused_press_hides_both_controls_then_asks_the_status_once() -> None:
-    """Closed world, as exact text: a 403 or a 409 that carries a sentence is a refusal,
-    its sentence is said, both controls are hidden before the status is asked, the status
-    is asked once through the function a page shown again asks with, and an asking with
-    no answer leaves the sentence and the hidden controls."""
+    """Closed world, as exact text: a 403 that carries a sentence, or a 409 whose sentence
+    says reminders are off here, is a refusal; its sentence is said, both controls are
+    hidden before the status is asked, the status is asked once through the function a
+    page shown again asks with, and an asking with no answer leaves the sentence and the
+    hidden controls."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     assert refusal_problems(script) == []
     hiding = AFTER_A_REFUSAL.index("stopForm.hidden = true;")

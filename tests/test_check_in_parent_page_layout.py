@@ -138,6 +138,8 @@ RELEASED: Final = "ce668b30267bcda4f5d4a99bd6db303f489f3966e3e9550e35ec8eccf30bf
 """The SHA-256 of Blossom's own stylesheet as released, before the check-in."""
 STYLESHEET: Final = TEMPLATE_PATH.parent / "static" / "blossom.css"
 """Blossom's own stylesheet, beside the templates' folder."""
+CHECK_IN_STYLE: Final = "739a7c10ccfb5a9abb2912d0e61c9a8529f0075c3c91e3082574218617124cba"
+"""The SHA-256 of the check-in's own stylesheet, every rule of it pinned."""
 
 
 def lines_of(page: str) -> tuple[str, ...]:
@@ -225,6 +227,13 @@ def test_the_title_and_the_home_link_hold_no_soft_hyphen_and_the_heading_holds_o
         assert SOFT_HYPHEN not in written
     assert WRITTEN_HEADING.count("&shy;") == 1
     assert SOFT_HYPHEN not in WRITTEN_HEADING
+
+
+def test_the_check_in_style_is_the_pinned_text() -> None:
+    """The check-in's own stylesheet is byte for byte the pinned one, so no rule is added
+    to it, the heading's size or any page's included, without this test changing too."""
+    style = (TEMPLATE_PATH / "check_in.css").read_bytes()
+    assert hashlib.sha256(style).hexdigest() == CHECK_IN_STYLE
 
 
 def test_blossoms_own_stylesheet_is_the_released_one() -> None:

@@ -351,6 +351,8 @@ def test_the_script_sets_the_part_from_each_status_answer() -> None:
         'remindButton.hidden = state !== "other" && state !== "off";',
         "testButton.hidden = true;",
         "stopForm.hidden = true;",
+        "testButton.hidden = true;",
+        "stopForm.hidden = true;",
     ]
     assert [line for line in lines if "redraw(" in line] == [
         'if (!status) return kept === true ? undefined : redraw("");',

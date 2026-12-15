@@ -25,12 +25,14 @@
   neither is, and the button that enrolls this one is; with none enrolled the
   page says so and offers the same button. A status request that fails, gets
   no answer within the wait or gets any answer but the status itself brings
-  back what the page drew. A test or a stop the server refuses because this
-  device is not the enrolled one, or none is, hides both controls at once
-  under the server's sentence and asks the status one time: its answer sets
-  the part, and with no answer the sentence stays and both stay hidden. A
-  device is enrolled only by her press of the button that says so: nothing
-  else here subscribes or sends a subscription.
+  back what the page drew. A test the server refuses because this device is
+  not the enrolled one, or none is, and a stop it refuses because this device
+  is not the enrolled one, hide both controls at once under the server's
+  sentence and ask the status one time: its answer sets the part, and with no
+  answer the sentence stays and both stay hidden. A stop the server confirms
+  hides both controls at once too, before this device's subscription is
+  ended. A device is enrolled only by her press of the button that says so:
+  nothing else here subscribes or sends a subscription.
 
   On a homework's card it keeps the inputs the way one answer leaves them: the
   square and its opposite clear each other, so do the two turn-in rows, a
@@ -263,6 +265,8 @@
       say(answer.said);
       if (answer.refused) afterRefusal();
       if (!answer.ok) return;
+      testButton.hidden = true;
+      stopForm.hidden = true;
       try {
         const mine = await subscription();
         if (mine) await mine.unsubscribe();

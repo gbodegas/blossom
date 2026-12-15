@@ -42,7 +42,8 @@ OFF_WORD: Final = "off"
 DONE: Final = address(PAGE, reminders=OFF_WORD)
 """Where a press is answered to."""
 LINK_WORDS: Final = "Check-in reminders"
-"""The words of the link on the parent's home, and the page's heading."""
+"""The words of the link on the parent's home and of the page's title. The page's
+heading writes the same words, with a soft hyphen at the natural break of "reminders"."""
 ON_FOR_A_PHONE: Final = "Reminders are on for a phone."
 OFF_NOW: Final = "Reminders are off."
 TURNED_OFF: Final = "Reminders were turned off."
