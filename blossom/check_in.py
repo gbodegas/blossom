@@ -197,6 +197,20 @@ class RowWords:
 
 
 @dataclass(frozen=True)
+class Named:
+    """How the record names one assignment, whatever stands on her two chains."""
+
+    title: str
+    course: str
+    """The class."""
+    due: str
+    """When the record says it is due, or its recorded date when that date is in doubt."""
+    near: str | None
+    """``today`` or ``tomorrow`` for work due then by a date that is not in doubt, or
+    ``None``."""
+
+
+@dataclass(frozen=True)
 class CardInputs:
     """What one card of the update page carried, each input apart."""
 
@@ -423,6 +437,30 @@ def row_of(
         today,
         kept=assignment_id in kept,
         noticed=noticings_of(everything),
+    )
+
+
+def cannot_be_read(everything: Everything, assignment_id: str) -> bool:
+    """Whether an assignment is on record while her updates or her hand-in record cannot
+    be read. Work that is not on record is gone, which is another thing."""
+    on_record = any(one.assignment_id == assignment_id for one in everything.assignments)
+    return on_record and not _readable(everything, assignment_id)
+
+
+def unreadable_named(everything: Everything, assignment_id: str, today: date) -> Named | None:
+    """How the record names one assignment that is on record while her updates or her
+    hand-in record cannot be read: its title, its class and its due words on ``today``.
+    ``None`` for work that is not on record, which is gone, and for work that can be read,
+    which has a row."""
+    item = next((one for one in everything.assignments if one.assignment_id == assignment_id), None)
+    if item is None or not cannot_be_read(everything, assignment_id):
+        return None
+    in_doubt = _in_doubt(everything, noticings_of(everything), assignment_id)
+    return Named(
+        title=item.title,
+        course=item.course,
+        due=due_words(item.due_date, today, in_doubt=in_doubt),
+        near=near(item.due_date, today, in_doubt=in_doubt),
     )
 
 

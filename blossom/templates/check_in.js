@@ -33,12 +33,15 @@
 
   No answer in ten seconds, a broken connection or any other answer leaves
   the outcome not known. The page then says only that, in the words the page
-  carries. For a card it offers the look-up, which sends what the press sent
-  to the address that only reads, and the way to her week; the card's form is
-  kept whole meanwhile. For the button under the list it offers the list
-  itself. A Save is never sent again from here, nothing here says that a save
-  happened or did not, and a request that got no answer is never taken as
-  canceled.
+  carries. For a card it names the homework by the title the form carried
+  and, under it, says the answers the press sent: a line looked up in a table
+  the server wrote on the page, by the four answer controls as the press sent
+  them. A state the table has no line for gets none, and no line is made up
+  here. It offers the look-up, which sends what the press sent to the address
+  that only reads, and the way to her week; the card's form is kept whole
+  meanwhile. For the button under the list it offers the list itself. A Save
+  is never sent again from here, nothing here says that a save happened or
+  did not, and a request that got no answer is never taken as canceled.
 
   Every other press is the browser's own: Back, the presses that only draw a
   page, and taking a save back from the list or from a card.
@@ -335,6 +338,19 @@
     // The page's own content while the page says an outcome is not known.
     let away = null;
 
+    // Her answers as one press sends them, in the server's words: the line
+    // the page's table holds for the four answer controls as they are sent,
+    // or nothing when the page has no table or the table no such line.
+    const lineOf = (body) => {
+      try {
+        const line = JSON.parse(words.answerLines)[
+          ["f", "n", "q", "m"].map((name) => body.get(name) || "").join("|")
+        ];
+        return typeof line === "string" ? line : "";
+      } catch (error) {
+        return "";
+      }
+    };
     // What one press sends, read before anything of the page is changed.
     const prepared = (form, button, address) => {
       const body = new URLSearchParams();
@@ -342,13 +358,13 @@
         if (typeof value === "string") body.append(name, value);
       });
       if (button.name) body.append(button.name, button.value);
-      const about = root.querySelector(".check-in-update h2");
       return {
         form,
         body,
         address,
         key: body.get("key"),
-        title: about ? about.textContent.trim() : "",
+        title: body.get("title") || "",
+        line: lineOf(body),
       };
     };
     const rest = (form) => {
@@ -368,9 +384,10 @@
     };
 
     // The page for a press whose outcome is not known, in the page's words.
-    // For a card it names the homework and offers the look-up, which sends
-    // what the press sent to the address that only reads. For the button
-    // under the list it offers the list itself.
+    // For a card it names the homework, says the answers the press sent in
+    // the line looked up for them, and offers the look-up, which sends what
+    // the press sent to the address that only reads. For the button under
+    // the list it offers the list itself.
     const unknown = (attempt) => {
       const next = made("div", "check-in-form");
       const heading = made("h1", "", words.unknown);
@@ -386,6 +403,7 @@
         if (attempt.title) {
           const about = made("div", "check-in-update");
           about.append(made("h2", "", attempt.title));
+          if (attempt.line) about.append(made("p", "facts", attempt.line));
           next.append(about);
         }
         const toWeek = made("a", "check-in-button outlined", words.backToWeek);

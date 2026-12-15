@@ -423,6 +423,18 @@ def card_changed_after(client: TestClient) -> Response:
     return page
 
 
+def already_has(client: TestClient) -> Response:
+    """The list after a Save whose answer another device had already given: the line
+    "Blossom already has this", by the address that Save led to."""
+    form = sheet(card(client), "Save")
+    work_elsewhere(client, HISTORY, "done")
+    answer = press(client, form, "Save", tick=("f",))
+    assert answer.status_code == 303, answer.text
+    page = client.get(answer.headers["location"], headers=PAGE)
+    assert "Blossom already has this" in unescape(page.text)
+    return page
+
+
 def card_that_moved(client: TestClient) -> Response:
     """A card whose homework another device changed under her answer: the box with "Use
     Blossom's"."""
@@ -500,9 +512,7 @@ CASES: dict[str, dict[str, Callable[[TestClient], Response]]] = {
         "homework that is not in Blossom": lambda client: client.get(
             f"{HOME}?gone=1", headers=PAGE
         ),
-        "Blossom already has this": lambda client: client.get(
-            f"{HOME}?has={HISTORY.assignment_id}", headers=PAGE
-        ),
+        "Blossom already has this": already_has,
         "the list just changed": list_changed,
         "Monday's page on Tuesday": earlier_day,
         "checked in": checked_in,

@@ -43,7 +43,7 @@ TODAY = date(2026, 12, 14)
 AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
 HOME = "/student/check-in"
 SCRIPT = f"{HOME}/script.js"
-SCRIPT_SHA256 = "317e4e2087d6c090152657d0a24fc8aa523cc10ba772ebf25ad8b6d14c828fb9"
+SCRIPT_SHA256 = "c037fa99f0d4effedfea63439ab248c114c625d6a11fd57a67d60da179e6ce45"
 """The SHA-256 of the script as served. Run its browser journeys again before pinning a new
 value."""
 MATH = "assignment-made-up-fractions"
@@ -68,6 +68,19 @@ CARD_WORDS = {
     "data-to-turn-in": "needs_hand_in",
 }
 """What a card's form carries for the notes that come and go as she taps."""
+ANSWER_LINES = "data-answer-lines"
+"""The attribute in which every page that carries a card hands the script the table of
+her answer lines, beside the words and addresses above."""
+STATUS_WORDS = (
+    "No update yet",
+    "Done",
+    "Not yet",
+    "Turned in",
+    "Still to turn in",
+    "Nothing to turn in",
+    "Not sure",
+)
+"""The words of the statuses an answer line is made of, which only the server holds."""
 NEVER_IN_THE_SCRIPT = (
     "/student",
     "Not sure that saved",
@@ -253,6 +266,22 @@ def test_the_script_claims_no_save_itself() -> None:
     assert source.count('querySelector("form[data-check-in-kept]")') == 1
 
 
+def test_the_script_looks_her_answer_line_up_and_holds_no_status_word() -> None:
+    """What the script holds for the line under the title of a press whose outcome is not
+    known: the one attribute it reads the table from, one key made of the four answer
+    controls as the press sends them, the title the form carried, one place the line is
+    drawn, and no word of any status."""
+    source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert source.count("words." + dataset_name(ANSWER_LINES)) == 1
+    assert source.count("JSON.parse(words.answerLines)") == 1
+    assert source.count("JSON.parse(") == 1
+    assert source.count('["f", "n", "q", "m"].map((name) => body.get(name) || "").join("|")') == 1
+    assert source.count('body.get("title")') == 1
+    assert source.count('made("p", "facts", attempt.line)') == 1
+    assert source.count("attempt.line") == 2
+    assert not [word for word in STATUS_WORDS if re.search(rf"\b{re.escape(word)}\b", source)]
+
+
 def test_every_page_with_a_press_the_script_takes_carries_its_words_and_addresses(
     hers: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -272,6 +301,8 @@ def test_every_page_with_a_press_the_script_takes_carries_its_words_and_addresse
     assert f'action="{HOME}/outcome"' in unsure.text
     for page in (opening, card, checking.text, unsure.text):
         said = attributes(page, '<template id="check-in-states"')
+        assert (ANSWER_LINES in said) == (page != opening)
+        said.pop(ANSWER_LINES, None)
         assert {name: value for name, value in said.items() if name != "id"} == STATES
         assert "<template" not in page.replace('<template id="check-in-states"', "", 1)
     root = attributes(opening, '<div class="check-in"')

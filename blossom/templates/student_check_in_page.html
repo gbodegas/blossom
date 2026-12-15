@@ -22,7 +22,9 @@
   with it and the server asks before she leaves. What Blossom has is said on a
   line of its own, also for work with no update. The form carries the save key, the homework, the day, the
   heads and the digest of the words the card was drawn over, and the marks of
-  her answers, all written by the server. The pages for leaving, for a press
+  her answers, all written by the server, and the title, class and due words
+  it was drawn with, which only a page that can read nothing draws. A card
+  whose homework cannot be read says so over the card. The pages for leaving, for a press
   the store failed under and for a save still being looked up carry the whole
   card as hidden fields, so each of their buttons sends it on.
 
@@ -36,14 +38,17 @@
   taps, and every page with a press the script sends itself (Save, "Check
   again" and "Stop that save" of a card, and the button under the list) holds
   one empty template element with the words and addresses of a press whose
-  outcome is not known. With scripts off none of it is seen or used.
+  outcome is not known. On a page that carries a card, that element also holds
+  the table of her answer lines, worked out by the server for every state of
+  the card's four answer controls, in which the script looks up the line to
+  show under the title. With scripts off none of it is seen or used.
 #}
 {% extends "base.html" %}
 {% block title %}Blossom - Check-in{% endblock %}
 {% macro heading(words, look="") %}<h1 id="check-in-title"{% if look %} class="{{ look }}"{% endif %} tabindex="-1" autofocus>{{ words }}</h1>{% endmacro %}
 {% macro carried() %}{% for name, value in hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}{% endmacro %}
 {% macro chips_of(chips) %}{% for chip in chips %}<span class="chip chip-{{ chip.look }}">{{ chip.words }}</span>{% endfor %}{% endmacro %}
-{% macro unknown_states() %}<template id="check-in-states"{% for name, value in states.items() %} data-{{ name }}="{{ value }}"{% endfor %}></template>{% endmacro %}
+{% macro unknown_states() %}<template id="check-in-states"{% for name, value in states.items() %} data-{{ name }}="{{ value }}"{% endfor %}{% if lines %} data-answer-lines="{{ lines }}"{% endif %}></template>{% endmacro %}
 {% macro left_out() %}
   {% if unreadable %}
     <ul class="check-in-rows left-out">

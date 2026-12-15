@@ -25,6 +25,7 @@ from blossom.settings import (
     STUDENT_PASSPHRASE_VARIABLE,
     Settings,
 )
+from blossom.stores.drafts import StoreBusy
 from blossom.stores.project_state import Assignment
 from tests.support import (
     HERS,
@@ -550,3 +551,34 @@ def test_the_script_tells_the_gates_answer_by_its_status_and_the_pages_mark(
     script = hers.get(f"{HOME}/script.js").text
     assert f"form[{MARK}]" in script
     assert "answer.status === 401" in script
+
+
+def test_the_sign_in_keeps_a_cards_title_class_and_due_words_and_the_card_is_drawn_from_them(
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sign-in page keeps the title, class and due words a card carries. When no
+    reading can be made as her passphrase comes back, the card is drawn from the form
+    alone, with her answers, and nothing is written."""
+    sent = history_done(hers)
+    before = everything_kept(hers)
+    hers.cookies.clear()
+    fields = kept_by(hers.post(SAVE, data=sent, headers=PAGE))
+
+    def fails(*_: object, **__: object) -> object:
+        raise StoreBusy
+
+    with monkeypatch.context() as patched:
+        patched.setattr(routes, "look_at", fails)
+        back = hers.post(KEEPS, data={**fields, "passphrase": HERS}, headers=PAGE)
+
+    assert (fields["title"], fields["course"], fields["due"]) == (
+        HISTORY.title,
+        HISTORY.course,
+        "Due tomorrow",
+    )
+    assert back.headers["set-cookie"].startswith(f"{TRIAL_COOKIE}=")
+    assert "Update homework" in back.text
+    assert HISTORY.title in back.text
+    assert HERS not in back.text
+    assert form_with(back.text, "seen")[1] == fields
+    assert everything_kept(hers) == before

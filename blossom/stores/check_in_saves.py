@@ -44,6 +44,7 @@ from blossom.check_in import (
     Page,
     Refused,
     Row,
+    cannot_be_read,
     card_says,
     compare,
     is_school_day,
@@ -52,7 +53,7 @@ from blossom.check_in import (
     todays_check_in,
 )
 from blossom.hand_in import HandInSaved, HandInUndone
-from blossom.noticing import Everything
+from blossom.noticing import Everything, read_everything
 from blossom.stores.check_in import KEPT_DAYS, LIST, SAVED, STOPPED, kept_time
 from blossom.stores.project_state import DONE, ProjectStateStore, Saved, Undone
 
@@ -188,7 +189,13 @@ class Malformed:
 
 @dataclass(frozen=True)
 class HomeworkGone:
-    """The homework is not on record, or cannot be read; nothing was written."""
+    """The homework is not on record; nothing was written."""
+
+
+@dataclass(frozen=True)
+class HomeworkUnreadable:
+    """The homework is on record, and her updates or her hand-in record cannot be read;
+    nothing was written."""
 
 
 @dataclass(frozen=True)
@@ -268,6 +275,7 @@ SaveOutcome = (
     | KeyStopped
     | Malformed
     | HomeworkGone
+    | HomeworkUnreadable
     | HeadsMoved
     | WordsMoved
     | CardRefused
@@ -341,8 +349,9 @@ class CheckInSaves:
         In this order, with the writer reserved: the key, which is refused when it is
         malformed or stopped, answers its receipt when it was saved with this digest, and
         says so when it was saved with another; the homework, read by ``read`` inside this
-        same hold, which is gone when it is not on record or cannot be read; both heads,
-        where either one differing from the card's is answered with the homework as it
+        same hold, which is gone when it is not on record and unreadable when it is on record
+        while her updates or her hand-in record cannot be read; both heads, where either one
+        differing from the card's is answered with the homework as it
         stands and nothing written; then
         what the card says over what stands, where a card that says nothing or contradicts
         itself is refused. Then the writes: the work report with the note that stands, the
@@ -370,6 +379,8 @@ class CheckInSaves:
                 kept = self._kept_on(today)
                 row = row_of(everything, assignment_id, today, kept)
                 if row is None:
+                    if cannot_be_read(everything, assignment_id):
+                        return HomeworkUnreadable()
                     return HomeworkGone()
                 if (row.work_head, row.hand_in_head) != (work_head, hand_in_head):
                     return HeadsMoved(row)
@@ -493,22 +504,29 @@ class CheckInSaves:
 
     def undo(
         self, key: str, assignment_id: str, *, now: datetime, today: date
-    ) -> TakenBack | NotTakenBack:
+    ) -> TakenBack | NotTakenBack | HomeworkUnreadable:
         """Take back what one save wrote, in one transaction.
 
-        Every report that save wrote must still be the head of its chain; then each is
+        The homework must be readable, in her updates and in her hand-in record alike, and
+        every report that save wrote must still be the head of its chain; then each is
         taken back by the record store's own undo, the row is marked, and the version of
         ``today`` is raised. Otherwise nothing is written: a part changed since, a row
         taken back already, and a key or an assignment with nothing saved all answer the
-        same. An undo the record store answers as anything but undone rolls back the one
-        before it. The day's check-in and every other assignment are left as they are.
+        same. A save that stands while its homework is on record and cannot be read is
+        answered apart, as unreadable, with nothing written. An undo the record store
+        answers as anything but undone rolls back the one before it. The day's check-in
+        and every other assignment are left as they are.
         """
         if not well_formed(key):
             return NotTakenBack()
         try:
             with self._records.comparing_and_writing():
                 row = self._row_to_undo(key, assignment_id)
-                if row is None or not self._heads_stand(row):
+                if row is None:
+                    return NotTakenBack()
+                if self._cannot_be_read(assignment_id):
+                    return HomeworkUnreadable()
+                if not self._heads_stand(row):
                     return NotTakenBack()
                 if row.work_report_id is not None:
                     undone = self._records.undo_report(
@@ -533,12 +551,15 @@ class CheckInSaves:
 
     def undo_parts(self, key: str, assignment_id: str) -> int:
         """How many reports an Undo of this saved row would take back at this reading, one
-        or two, or 0 when it would not be accepted and so is not offered."""
+        or two, or 0 when it would not be accepted and so is not offered: a save that does
+        not stand, and one whose homework cannot be read."""
         if not well_formed(key):
             return 0
         with self._records.reading():
             row = self._row_to_undo(key, assignment_id)
-            return row.parts if row is not None and self._heads_stand(row) else 0
+            if row is None or self._cannot_be_read(assignment_id):
+                return 0
+            return row.parts if self._heads_stand(row) else 0
 
     def receipt(self, key: str) -> Receipt | None:
         """The receipt of a saved key, or ``None`` for a key that is stopped, has nothing
@@ -658,6 +679,12 @@ class CheckInSaves:
         """The row a saved key wrote for an assignment, while it is not taken back."""
         values = self._connection.execute(ROW_TO_UNDO, (key, assignment_id, SAVED)).fetchone()
         return None if values is None else saved_row_from(values)
+
+    def _cannot_be_read(self, assignment_id: str) -> bool:
+        """Whether the homework is on record while her updates or her hand-in record cannot
+        be read, by the one reading every page is drawn from, with the store held."""
+        everything = read_everything(self._records, self._records)
+        return cannot_be_read(everything, assignment_id)
 
     def _heads_stand(self, row: SavedRow) -> bool:
         """Whether every report the row names is still the last event of its chain. A chain

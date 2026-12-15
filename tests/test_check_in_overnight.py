@@ -406,6 +406,19 @@ def test_a_card_whose_homework_cannot_be_drawn_the_next_day_writes_nothing(
     moved(hers, how)
     at_time(hers, *LATER["the next day"])
     before = tables(hers)
+    if how == "unreadable":
+        # Unreadable work is still in Blossom: the card comes back with her answer and
+        # says it cannot be read, and Back with an answer asks before leaving.
+        late = press(hers, first, "Save", tick=("f",))
+        assert late.status_code == 409, late.text
+        assert "Blossom can't read this one. A parent can help." in said(late)
+        assert "not in Blossom" not in said(late)
+        assert sheet(late).sent.get("f") == "1"
+        back = press(hers, first, "< Back", tick=("f",))
+        assert back.status_code == 200, back.text
+        assert LEAVE in said(back)
+        assert tables(hers) == before
+        return
     for button in ("Save", "< Back"):
         late = press(hers, first, button, tick=("f",))
         assert (late.status_code, late.headers.get("location")) == (

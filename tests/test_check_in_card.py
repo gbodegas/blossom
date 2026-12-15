@@ -4,6 +4,7 @@
 sign-in that keeps it. Every press is a plain form post of the fields and the button the
 page drew, read the way a browser reads them, and the tables are read back after it."""
 
+import json
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -21,6 +22,7 @@ from blossom.app import create_app
 from blossom.check_in import row_of
 from blossom.noticing import read_everything
 from blossom.reconciliation import SourceChannel, SourceRecord
+from blossom.routes import check_in as routes
 from blossom.settings import (
     CHECK_IN_TRIAL_VARIABLE,
     PARENT_PASSPHRASE_VARIABLE,
@@ -536,7 +538,9 @@ def test_answers_blossom_already_has_go_to_the_list_which_says_so_with_no_undo(
     answer = press(hers, card, "Save", f="1", q="turned_in")
 
     assert answer.status_code == 303
-    assert answer.headers["location"] == f"{HOME}?has={HISTORY.assignment_id}"
+    assert answer.headers["location"].startswith(
+        f"{HOME}?has={HISTORY.assignment_id}&key={key_of(card)}&d="
+    )
     listed = hers.get(answer.headers["location"], headers=PAGE)
     assert f"Blossom already has this: {TITLE} Done, Turned in" in said(listed)
     assert "Undo" not in buttons_of(listed)
@@ -700,10 +704,8 @@ def test_a_second_tab_of_one_card_gets_the_box_or_that_blossom_has_it_and_never_
     assert CHANGED_HERE in said(other)
     assert "Blossom now has: Done, Turned in" in said(other)
     assert "Your answer: Not yet, Not sure" in said(other)
-    assert (same.status_code, same.headers["location"]) == (
-        303,
-        f"{HOME}?has={HISTORY.assignment_id}",
-    )
+    assert same.status_code == 303
+    assert same.headers["location"].startswith(f"{HOME}?has={HISTORY.assignment_id}&key=")
     assert dump(hers) == stored
     assert press(hers, other, "Save").status_code == 303
     assert stands(hers) == ("not_yet", "unknown")
@@ -756,7 +758,11 @@ def test_every_link_and_button_of_every_card_page_lands_on_a_page_of_the_applica
     elsewhere(hers, HISTORY, "done", "needs_hand_in")
     boxed = press(hers, fresh, "Save", f="1", q="turned_in")
     assert CHANGED_HERE in said(boxed)
-    has = hers.get(f"{HOME}?has={HISTORY.assignment_id}", headers=PAGE)
+    elsewhere(hers, HISTORY, None, "turned_in")
+    agreed = press(hers, boxed, "Save")
+    assert agreed.status_code == 303, agreed.text
+    has = hers.get(agreed.headers["location"], headers=PAGE)
+    assert "Blossom already has this" in said(has)
     done_and_in(hers, MATH)
     saved_card = card_of(hers, MATH)
     assert "Undo" in buttons_of(saved_card)
@@ -1347,3 +1353,396 @@ def test_with_the_flag_off_no_address_of_the_card_answers() -> None:
         for path in (f"{CARD}{HISTORY.assignment_id}", SAVE, UNDO, LEAVE, OUTCOME, STOP_SAVE):
             for method in ("GET", "POST", "PUT", "DELETE"):
                 assert client.request(method, path).status_code == 404, (method, path)
+
+
+def test_a_cards_form_carries_its_title_class_and_due_words_for_display(hers: TestClient) -> None:
+    sent = sent_by(card_of(hers), "Save")[1]
+
+    assert (sent["title"], sent["course"], sent["due"]) == (TITLE, "History", "Due tomorrow")
+
+
+def already_has(client: TestClient) -> tuple[str, str]:
+    """A Save of answers Blossom already has, made over a change elsewhere: where it sends
+    her and the card's key."""
+    card = card_of(client)
+    elsewhere(client, HISTORY, "done", "turned_in")
+    answer = press(client, card, "Save", f="1", q="turned_in")
+    assert answer.status_code == 303, answer.text
+    return answer.headers["location"], key_of(card)
+
+
+def asked_of(where: str) -> dict[str, str]:
+    """What an address asks its page, by name."""
+    return dict(pair.split("=") for pair in where.split("?")[1].split("&"))
+
+
+def test_blossom_already_has_this_is_said_only_while_the_record_equals_her_answers(
+    hers: TestClient,
+) -> None:
+    """The line's address carries the homework, her card's key and a digest, never a title
+    or an answer. The list says the line only while the same digest, worked out from what
+    the record has at that reading, is equal: a change made elsewhere takes the line away
+    and puts nothing in its place."""
+    where, key = already_has(hers)
+    before = dump(hers)
+
+    said_once = hers.get(where, headers=PAGE)
+    elsewhere(hers, HISTORY, "not_yet")
+    reloaded = hers.get(where, headers=PAGE)
+
+    asked = asked_of(where)
+    assert set(asked) == {"has", "key", "d"}
+    assert (asked["has"], asked["key"]) == (HISTORY.assignment_id, key)
+    assert re.fullmatch(r"[0-9a-f]{64}", asked["d"])
+    for never in ("Bronze", "done", "turned_in", "Done", "Turned"):
+        assert never not in where, never
+    assert f"Blossom already has this: {TITLE} Done, Turned in" in said(said_once)
+    assert "Undo" not in buttons_of(said_once)
+    assert "Blossom already has this" not in said(reloaded)
+    assert the_page(reloaded) == the_page(hers.get(HOME, headers=PAGE))
+    assert dump(hers)["check_in_saves"] == before["check_in_saves"]
+
+
+@pytest.mark.parametrize(
+    "forged", ["an id alone", "another key", "another digest", "a digest of no shape", "no key"]
+)
+def test_blossom_already_has_this_is_never_said_for_a_forged_address(
+    hers: TestClient, forged: str
+) -> None:
+    where, key = already_has(hers)
+    asked = asked_of(where)
+    other = "A" * len(key)
+    assert well_formed(other)
+    changed = {
+        "an id alone": {"has": asked["has"]},
+        "another key": {**asked, "key": other},
+        "another digest": {**asked, "d": "0" * 64},
+        "a digest of no shape": {**asked, "d": "made-up"},
+        "no key": {"has": asked["has"], "d": asked["d"]},
+    }[forged]
+
+    listed = hers.get(HOME, params=changed, headers=PAGE)
+
+    assert listed.status_code == 200
+    assert "Blossom already has this" not in said(listed)
+    assert the_page(listed) == the_page(hers.get(HOME, headers=PAGE))
+
+
+@pytest.mark.parametrize("then", ["unreadable", "gone"])
+def test_blossom_already_has_this_is_never_said_of_homework_that_is_unreadable_or_gone(
+    hers: TestClient, then: str
+) -> None:
+    where, _ = already_has(hers)
+    if then == "gone":
+        remove(hers, HISTORY)
+    else:
+        raw = store_of(hers)._connection
+        raw.execute(
+            "UPDATE student_reports SET status = 'made-up' WHERE assignment_id = ?",
+            (HISTORY.assignment_id,),
+        )
+        raw.commit()
+
+    listed = hers.get(where, headers=PAGE)
+
+    assert listed.status_code == 200
+    assert "Blossom already has this" not in said(listed)
+
+
+def reading_fails(patched: pytest.MonkeyPatch, failure: Exception) -> None:
+    """Make every reading a page is drawn from fail as a store does."""
+
+    def fails(*_: object, **__: object) -> object:
+        raise failure
+
+    patched.setattr(routes, "look_at", fails)
+
+
+def carried_whole(answer: Response, sent: dict[str, str], button: str = "Check again") -> None:
+    """A page that carries a card's whole form: every field the press sent but the press."""
+    kept = sent_by(answer, button)[1]
+    kept.pop("go", None)
+    assert kept == {name: value for name, value in sent.items() if name != "go"}
+
+
+@pytest.mark.parametrize("failure", STORE_ERRORS, ids=ERROR_IDS)
+@pytest.mark.parametrize(
+    ("method", "address", "go"),
+    [
+        ("save", SAVE, "save"),
+        ("undo", UNDO, "undo"),
+        ("stop", STOP_SAVE, "stop"),
+        ("outcome", OUTCOME, "check"),
+    ],
+)
+def test_a_press_that_writes_whose_store_and_reading_both_fail_keeps_the_whole_card(
+    hers: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    method: str,
+    address: str,
+    go: str,
+) -> None:
+    """Save, Undo, "Stop that save" and "Check again" under a store that fails, with the
+    reading after it failing too: only that it is not sure, with the title, her answer
+    line, "Check again" and the way to her week, and the card's whole form carried."""
+    done_and_in(hers)
+    card = card_of(hers)
+    sent = {**sent_by(card, "Save", f=None, q="needs_hand_in")[1], "go": go}
+    assert sent["saved"]
+    before = dump(hers)
+
+    def fails(*_: object, **__: object) -> object:
+        raise failure
+
+    with monkeypatch.context() as patched:
+        patched.setattr(CheckInSaves, method, fails)
+        reading_fails(patched, failure)
+        answer = hers.post(address, data=sent, headers=PAGE)
+
+    assert answer.status_code == 500
+    assert NOT_SURE in said(answer)
+    assert f"{TITLE} Not yet, Still to turn in" in said(answer)
+    assert set(buttons_of(answer)) == {"Check again"}
+    assert f'href="{WEEK}"' in the_page(answer)
+    for never in ("Undone", "Nothing changed", "Stopped", "Saved:"):
+        assert never not in said(answer), never
+    carried_whole(answer, sent)
+    assert dump(hers) == before
+
+
+@pytest.mark.parametrize("failure", STORE_ERRORS, ids=ERROR_IDS)
+@pytest.mark.parametrize("press_made", ["save", "check", "stop", "undo"])
+def test_a_reading_that_fails_after_a_press_that_writes_keeps_the_whole_card(
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch, failure: Exception, press_made: str
+) -> None:
+    """The store answered and the reading the next page is drawn from fails: a Save over
+    homework that moved, a look-up and a stop of a key saved with other answers, and an
+    Undo that was made. Never the plain error: the card's whole form goes on."""
+    key = done_and_in(hers)
+    card = card_of(hers)
+    sent = {**sent_by(card, "Save", f=None, q="needs_hand_in")[1], "go": press_made}
+    address = {"save": SAVE, "check": OUTCOME, "stop": STOP_SAVE, "undo": UNDO}[press_made]
+    if press_made == "save":
+        elsewhere(hers, HISTORY, None, "not_required")
+    elif press_made != "undo":
+        sent["key"] = key
+    before = dump(hers)
+
+    with monkeypatch.context() as patched:
+        reading_fails(patched, failure)
+        answer = hers.post(address, data=sent, headers=PAGE)
+
+    assert answer.status_code == 500
+    assert NOT_SURE in said(answer)
+    assert TITLE in said(answer)
+    carried_whole(answer, sent)
+    if press_made == "undo":
+        assert stands(hers) == (None, None)
+    else:
+        assert dump(hers) == before
+
+
+@pytest.mark.parametrize("failure", STORE_ERRORS, ids=ERROR_IDS)
+@pytest.mark.parametrize("go", ["back", "keep", "blossoms", "mine", "clear"])
+def test_a_press_that_writes_nothing_whose_reading_fails_draws_the_card_from_its_form(
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch, failure: Exception, go: str
+) -> None:
+    """Back, "Keep editing", "Use Blossom's", "Undo my changes" and "Clear turn-in answer"
+    under a reading that fails, twice in a row: the card from the form alone, with its
+    title, class and due line, her answers, no Undo and no comparison."""
+    done_and_in(hers)
+    card = card_of(hers)
+    sent = {**sent_by(card, "Save", f=None, q="needs_hand_in")[1], "go": go}
+    before = dump(hers)
+
+    with monkeypatch.context() as patched:
+        reading_fails(patched, failure)
+        answer = hers.post(LEAVE, data=sent, headers=PAGE)
+        twice = hers.post(LEAVE, data={**sent_by(answer, "Save")[1], "go": go}, headers=PAGE)
+
+    for drawn in (answer, twice):
+        assert "location" not in drawn.headers
+        shown = said(drawn)
+        assert "Update homework" in shown
+        for part in ("History", TITLE, "Due Tomorrow"):
+            assert part in shown, part
+        for never in (NOT_SURE, CHANGED_HERE, CHANGED_AFTER, "You saved", "Undone"):
+            assert never not in shown, never
+        assert "Undo" not in buttons_of(drawn)
+        again = sent_by(drawn, "Save")[1]
+        assert (again["key"], again["title"], again["due"]) == (sent["key"], TITLE, "Due tomorrow")
+        if go == "mine":
+            assert (again.get("f"), again["q"]) == ("1", "turned_in")
+        elif go == "clear":
+            assert (again.get("f"), again.get("q")) == (None, None)
+        else:
+            assert (again.get("f"), again["q"]) == (None, "needs_hand_in")
+    assert dump(hers) == before
+
+
+def test_the_words_a_card_carries_are_bounded_escaped_and_never_trusted(
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A title, class or due line past its bound is a form a card does not make. One that
+    was changed on the way is drawn only when no reading can be made, escaped, and is
+    never stored or compared: with a reading, the card says what the record says."""
+    sent = sent_by(card_of(hers), "Save", f="1")[1]
+    forged = {**sent, "title": '<b>"Made-up" & more</b>', "go": "keep"}
+
+    for name in ("title", "course", "due"):
+        long = hers.post(LEAVE, data={**sent, name: "a" * 2000, "go": "keep"}, headers=PAGE)
+        assert long.status_code == 422, name
+    read = hers.post(LEAVE, data=forged, headers=PAGE)
+    with monkeypatch.context() as patched:
+        reading_fails(patched, StoreBusy())
+        alone = hers.post(LEAVE, data=forged, headers=PAGE)
+    stored = hers.post(SAVE, data={**forged, "go": "save"}, headers=PAGE)
+
+    assert TITLE in said(read)
+    assert "Made-up" not in said(read)
+    assert '<b>"Made-up" & more</b>' in said(alone)
+    assert "<b>" not in the_page(alone)
+    assert sent_by(read, "Save")[1]["title"] == TITLE
+    assert stored.status_code == 303
+    assert stands(hers) == ("done", None)
+
+
+ANSWER_LINES = re.compile(r'<template id="check-in-states"[^>]* data-answer-lines="([^"]*)"')
+"""The table of her answer lines a page hands its script, as the page's one template
+element carries it."""
+SAID_UNDER_THE_TITLE = re.compile(
+    r'<div class="check-in-update"><h2>([^<]*)</h2>(?:<p class="facts">([^<]*)</p>)?</div>'
+)
+"""The title and her answer line of the server's own "Not sure that saved" page."""
+TURN_IN_STATES = ("turned_in", "needs_hand_in", "not_required", "unknown")
+CONTROL_STATES = [
+    {"f": finished, "n": not_finished, "q": quick, "m": more}
+    for finished in (None, "1")
+    for not_finished in (None, "1")
+    for quick in (None, *TURN_IN_STATES)
+    for more in (None, *TURN_IN_STATES)
+]
+"""Every state of a card's four answer controls, as a form sends them: the square, "Not
+finished yet", the turn-in answer under the square and the one inside More, each absent
+or with its value."""
+STATUS_WORDS = (
+    {"No update yet", "Done", "Not yet"},
+    {"Turned in", "Still to turn in", "Nothing to turn in", "Not sure"},
+)
+"""The words of a work status and of a turn-in status, which are all an answer line holds."""
+
+
+def lines_of(page: Response | str) -> dict[str, str]:
+    """The table of answer lines a page hands its script."""
+    text = page if isinstance(page, str) else page.text
+    found = ANSWER_LINES.findall(text)
+    assert len(found) == 1, len(found)
+    table = json.loads(unescape(found[0]))
+    assert isinstance(table, dict)
+    return table
+
+
+def key_of_controls(controls: dict[str, str | None]) -> str:
+    """The key of one state of the four controls: the values of ``f``, ``n``, ``q`` and
+    ``m`` as the form sends them, in that order, nothing for an absent one, with a bar
+    between them."""
+    return "|".join(controls[name] or "" for name in ("f", "n", "q", "m"))
+
+
+@pytest.mark.parametrize(
+    ("work_said", "hand_in", "marks"),
+    [
+        (None, None, {}),
+        ("not_yet", None, {}),
+        ("done", "needs_hand_in", {}),
+        ("done", "unknown", {}),
+        ("done", "needs_hand_in", {"a": "done", "t": "needs_hand_in"}),
+    ],
+    ids=["no update", "not yet", "done to turn in", "done not sure", "with her marks"],
+)
+def test_the_table_of_answer_lines_says_what_the_not_sure_page_says_for_every_state(
+    hers: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    work_said: str | None,
+    hand_in: str | None,
+    marks: dict[str, str],
+) -> None:
+    """For every state of the four answer controls, the table a card hands its script
+    holds the line the server's own "Not sure that saved" page says for a form with those
+    controls, and no entry where that page says none because the card contradicts itself.
+    The marks of her answers, which a form may carry or not, change no line."""
+    elsewhere(hers, HISTORY, work_said, hand_in)
+    card = card_of(hers)
+    table = lines_of(card)
+    base = {**sent_by(card, "Save")[1], **marks}
+    for name in ("f", "n", "q", "m"):
+        base.pop(name, None)
+    states = {key_of_controls(controls): controls for controls in CONTROL_STATES}
+    assert len(states) == len(CONTROL_STATES) == 100
+
+    def fails(*_: object, **__: object) -> object:
+        raise sqlite3.OperationalError
+
+    expected: dict[str, str] = {}
+    with monkeypatch.context() as patched:
+        patched.setattr(CheckInSaves, "outcome", fails)
+        for key, controls in states.items():
+            sent = base | {name: value for name, value in controls.items() if value is not None}
+            unsure = hers.post(SAVE, data=sent, headers=PAGE)
+            assert unsure.status_code == 500, key
+            found = SAID_UNDER_THE_TITLE.findall(unsure.text)
+            assert len(found) == 1, key
+            assert unescape(found[0][0]) == TITLE
+            if found[0][1]:
+                expected[key] = unescape(found[0][1])
+
+    assert table == expected
+    assert 0 < len(expected) < len(states)
+    assert stands(hers) == (work_said, hand_in)
+
+
+def test_the_table_of_answer_lines_holds_only_status_words_under_keys_of_the_controls(
+    hers: TestClient,
+) -> None:
+    """Every key of the table is one state of the four controls, and every line is a work
+    status alone or with a turn-in status: no title, no sentence and no other text."""
+    elsewhere(hers, HISTORY, "done", "needs_hand_in")
+    text = card_of(hers).text
+    table = lines_of(text)
+    work_words, turn_in_words = STATUS_WORDS
+
+    assert set(table) <= {key_of_controls(controls) for controls in CONTROL_STATES}
+    for line in table.values():
+        assert isinstance(line, str)
+        first, _, second = line.partition(", ")
+        assert first in work_words, line
+        assert second in turn_in_words | {""}, line
+    assert table["1||turned_in|"] == "Done, Turned in"
+    assert "1||turned_in|not_required" not in table
+    assert TITLE not in ANSWER_LINES.findall(text)[0]
+
+
+def test_every_page_that_carries_a_card_for_the_script_hands_it_the_same_table(
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The card, "Still checking" and the server's own "Not sure that saved" page hand the
+    same table, whatever answers the form carried; the list and "Leave without saving?"
+    hand none."""
+    card = card_of(hers)
+    sent = sent_by(card, "Save", f="1", q="turned_in")[1]
+    checking = hers.post(OUTCOME, data=sent, headers=PAGE)
+
+    def fails(*_: object, **__: object) -> object:
+        raise sqlite3.OperationalError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(CheckInSaves, "outcome", fails)
+        unsure = hers.post(SAVE, data=sent, headers=PAGE)
+    leave = hers.post(LEAVE, data={**sent, "go": "back"}, headers=PAGE)
+
+    assert ("Still checking" in said(checking), NOT_SURE in said(unsure)) == (True, True)
+    assert lines_of(card) == lines_of(checking) == lines_of(unsure)
+    assert "Leave without saving?" in said(leave)
+    for page in (leave, hers.get(HOME, headers=PAGE)):
+        assert "data-answer-lines" not in page.text

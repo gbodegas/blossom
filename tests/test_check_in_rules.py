@@ -1026,6 +1026,28 @@ def test_a_row_that_is_only_kept_never_counts_for_the_reminder_or_the_badge() ->
     assert decided(mixed, reminded=True) == (check_in.ALREADY_REMINDED, 1)
 
 
+@pytest.mark.parametrize("turn_in_answer", [None, "unknown"], ids=["none", "not sure"])
+def test_done_homework_awaiting_a_clear_turn_in_answer_keeps_a_badge_and_never_reminds(
+    turn_in_answer: HandInState | None,
+) -> None:
+    """A day whose only row is a Done homework with no clear turn-in answer: on a reminded
+    day the badge stays 1 and no second reminder is sent; on a day not reminded no
+    reminder is sent and the badge is 0."""
+    awaiting: Item = (work("b"), said("b", "r", "done", TODAY), turn_in_answer)
+    only = check_in.todays_check_in(record(awaiting), TODAY)
+
+    def decided(*, reminded: bool) -> tuple[str, int]:
+        return (
+            check_in.reminder_decision(only, enrolled=True, reminded=reminded, checked_in=False),
+            check_in.badge(only, enrolled=True, reminded=reminded, checked_in=False),
+        )
+
+    assert [row.rule for row in only.rows] == [check_in.FINISHED]
+    assert not only.reminds
+    assert decided(reminded=True) == (check_in.ALREADY_REMINDED, 1)
+    assert decided(reminded=False) == (check_in.UP_TO_DATE, 0)
+
+
 def test_after_an_undo_the_days_one_reminder_is_never_sent_again() -> None:
     undone = check_in.todays_check_in(record((work("b"), None, None)), TODAY)
 
