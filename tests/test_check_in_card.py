@@ -4,6 +4,8 @@
 sign-in that keeps it. Every press is a plain form post of the fields and the button the
 page drew, read the way a browser reads them, and the tables are read back after it."""
 
+import hashlib
+import hmac
 import json
 import re
 import sqlite3
@@ -21,6 +23,7 @@ from httpx2 import Response
 from blossom.app import create_app
 from blossom.check_in import row_of
 from blossom.noticing import read_everything
+from blossom.principals import Principal
 from blossom.reconciliation import SourceChannel, SourceRecord
 from blossom.routes import check_in as routes
 from blossom.settings import (
@@ -30,7 +33,7 @@ from blossom.settings import (
     STUDENT_PASSPHRASE_VARIABLE,
     Settings,
 )
-from blossom.stores.check_in_saves import CheckInSaves, NotSaved, well_formed
+from blossom.stores.check_in_saves import CheckInSaves, NotSaved, new_key, well_formed
 from blossom.stores.drafts import StoreBusy, WriterBusy
 from blossom.stores.project_state import Assignment, CouldNotSave, ProjectStateStore
 from tests.support import (
@@ -1426,6 +1429,103 @@ def test_blossom_already_has_this_is_never_said_for_a_forged_address(
     assert listed.status_code == 200
     assert "Blossom already has this" not in said(listed)
     assert the_page(listed) == the_page(hers.get(HOME, headers=PAGE))
+
+
+def plain_or_signed(
+    signing: bytes | None, item: Assignment, statuses: tuple[str | None, str | None], key: str
+) -> str:
+    """A digest of a homework, two statuses and a key as anyone could make it: a plain hash
+    of public inputs, or a keyed hash under one of the other keys Blossom signs with."""
+    said = json.dumps([item.assignment_id, *statuses, key], ensure_ascii=True).encode("utf-8")
+    if signing is None:
+        return hashlib.sha256(said).hexdigest()
+    return hmac.new(signing, said, "sha256").hexdigest()
+
+
+@pytest.mark.parametrize("made_with", ["a plain hash", "the name-form key", "her sign-in key"])
+@pytest.mark.parametrize(
+    ("item", "statuses"),
+    [(MATH, (None, None)), (HISTORY, (None, None)), (LONG_AGO, ("done", "turned_in"))],
+    ids=["never answered", "nothing standing", "what the record has"],
+)
+def test_an_address_made_by_hand_never_draws_blossom_already_has_this(
+    hers: TestClient, made_with: str, item: Assignment, statuses: tuple[str | None, str | None]
+) -> None:
+    """A key no card was given and a digest worked out by hand, as a plain hash of public
+    inputs or under another key Blossom holds, never draws the line, even where the
+    statuses are what the record has; nothing is written."""
+    held = hers.app.state  # type: ignore[attr-defined]
+    signing = {
+        "a plain hash": None,
+        "the name-form key": held.grade_name_key,
+        "her sign-in key": held.household_keys[Principal.STUDENT],
+    }[made_with]
+    key = new_key()
+    before = dump(hers)
+
+    listed = hers.get(
+        HOME,
+        params={
+            "has": item.assignment_id,
+            "key": key,
+            "d": plain_or_signed(signing, item, statuses, key),
+        },
+        headers=PAGE,
+    )
+
+    assert listed.status_code == 200
+    assert "Blossom already has this" not in said(listed)
+    assert the_page(listed) == the_page(hers.get(HOME, headers=PAGE))
+    assert dump(hers) == before
+
+
+def test_the_confirmation_is_signed_with_a_key_of_its_own_drawn_at_startup(
+    hers: TestClient,
+) -> None:
+    """The key the line is signed with is drawn from the household secret under its own
+    label at startup: whole, and equal to neither the name-form key nor any sign-in key,
+    which stay as they were. Compared without printing any of them."""
+    held = hers.app.state  # type: ignore[attr-defined]
+    signing = held.check_in_has_key
+    others = [held.grade_name_key, *held.household_keys.values()]
+
+    assert isinstance(signing, bytes)
+    assert len(signing) == 32
+    assert not any(hmac.compare_digest(signing, other) for other in others)
+    assert hers.get(HOME, headers=PAGE).status_code == 200
+
+
+def test_the_line_is_verified_in_constant_time_with_each_drawing(
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each drawing of the line compares the digest worked out afresh with the address's
+    through the constant-time comparison, and the real case still draws it."""
+    where, _ = already_has(hers)
+    calls: list[tuple[str, str]] = []
+
+    def compared(made: str, given: str) -> bool:
+        calls.append((made, given))
+        return hmac.compare_digest(made, given)
+
+    monkeypatch.setattr(routes, "compare_digest", compared)
+    first = hers.get(where, headers=PAGE)
+    again = hers.get(where, headers=PAGE)
+
+    assert f"Blossom already has this: {TITLE} Done, Turned in" in said(first)
+    assert f"Blossom already has this: {TITLE} Done, Turned in" in said(again)
+    assert len(calls) == 2
+    assert all(given == asked_of(where)["d"] for _, given in calls)
+
+
+def test_a_real_address_never_draws_the_line_for_other_homework(hers: TestClient) -> None:
+    """The signed digest of one homework, with its card's key, names that homework alone."""
+    where, _ = already_has(hers)
+    asked = asked_of(where)
+    elsewhere(hers, MATH, "done", "turned_in")
+
+    listed = hers.get(HOME, params={**asked, "has": MATH.assignment_id}, headers=PAGE)
+
+    assert "Blossom already has this" not in said(listed)
 
 
 @pytest.mark.parametrize("then", ["unreadable", "gone"])

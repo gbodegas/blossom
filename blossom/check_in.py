@@ -23,6 +23,7 @@ is named apart. Saturday and Sunday have no check-in.
 """
 
 import hashlib
+import hmac
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -547,6 +548,27 @@ def answers_digest(
     differ in any of the four have different digests."""
     said = json.dumps([assignment_id, work, hand_in, next_step], ensure_ascii=True)
     return hashlib.sha256(said.encode("utf-8")).hexdigest()
+
+
+ALREADY_HAS_LABEL: Final = b"blossom/check-in/already-has"
+"""The label the key that signs "Blossom already has this" is drawn under, its own, so it
+signs nothing else and nothing else signs with it."""
+
+
+def already_has_key(secret: bytes) -> bytes:
+    """The key "Blossom already has this" is signed with: a keyed hash of its own label
+    under the household secret, as the name forms' key is under theirs."""
+    return hmac.new(secret, ALREADY_HAS_LABEL, "sha256").digest()
+
+
+def already_has_digest(
+    signing: bytes, assignment_id: str, work: str | None, hand_in: str | None, key: str
+) -> str:
+    """The signed digest of "Blossom already has this": the homework, the two statuses that
+    stand and the card's key, under ``signing``. It holds none of them, and only a holder
+    of the key can make one."""
+    said = json.dumps([assignment_id, work, hand_in, key], ensure_ascii=True)
+    return hmac.new(signing, said.encode("utf-8"), "sha256").hexdigest()
 
 
 def shown_row(row: Row, today: date) -> ShownRow:

@@ -69,6 +69,7 @@ import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
+from hmac import compare_digest
 from pathlib import Path
 from typing import Annotated, Final
 from zoneinfo import ZoneInfo
@@ -107,6 +108,7 @@ from blossom.check_in import (
     Refused,
     Row,
     ShownRow,
+    already_has_digest,
     answer_apart,
     answers_digest,
     answers_drawn,
@@ -1356,9 +1358,10 @@ def again(
         lines = [BLOSSOM_HAS.format(status=status_words(row.work, row.hand_in))]
         if isinstance(read, Answers):
             if not still_to_save(row.work, row.hand_in, read).any:
-                return to(
-                    address(HOME, has=card.assignment_id, key=card.key, d=has_digest(card.key, row))
-                )
+                signed = has_digest(request, card.key, row)
+                if signed is None:
+                    return to(HOME)
+                return to(address(HOME, has=card.assignment_id, key=card.key, d=signed))
             hers = status_words(read.work or row.work, read.hand_in or row.hand_in)
             lines.append(YOUR_ANSWER.format(status=hers))
         box = {"title": CHANGED_HERE, "lines": lines, "use": True}
@@ -1388,12 +1391,16 @@ def again(
     )
 
 
-def has_digest(key: str, row: Row) -> str:
-    """The digest an address carries for answers of hers that Blossom already has: a hash
-    of the card's key, the homework and the two statuses that stand, which her answers
-    equal. It holds none of them. The list works it out again from the key it is asked
-    with and what the record has then, and says the line only while the two are equal."""
-    return answers_digest(row.assignment_id, row.work, row.hand_in, key)
+def has_digest(request: Request, key: str, row: Row) -> str | None:
+    """The digest an address carries for answers of hers that Blossom already has: the
+    card's key, the homework and the two statuses that stand, which her answers equal,
+    signed with the key drawn for this line alone. It holds none of them. The list works
+    it out again from the key it is asked with and what the record has then, and says the
+    line only while the two are equal. ``None`` when there is no such key."""
+    signing: bytes | None = getattr(request.app.state, "check_in_has_key", None)
+    if signing is None:
+        return None
+    return already_has_digest(signing, row.assignment_id, row.work, row.hand_in, key)
 
 
 def unsure(request: Request, state: ApplicationState, card: Card) -> Response:
@@ -1666,7 +1673,8 @@ async def check_in_home(request: Request, state: State) -> Response:
         free = look.line is None
         row = look.row(has) if 0 < len(has) <= ID_LENGTH and checked and free else None
         named = look.unreadable(unread) if 0 < len(unread) <= ID_LENGTH and free else None
-        if row is not None and has_digest(key, row) == digest:
+        made = has_digest(request, key, row) if row is not None else None
+        if row is not None and made is not None and compare_digest(made, digest):
             line = {
                 "title": ALREADY_HAS.format(title=row.assignment.title),
                 "statuses": status_words(row.work, row.hand_in),

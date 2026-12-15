@@ -34,6 +34,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from blossom.agent.retention import sweep_saved_state
 from blossom.agent.trace import LocalRunTracer
 from blossom.anthropic_client import quiet_the_model_client
+from blossom.check_in import already_has_key
 from blossom.clock import Clock, SystemClock, clock_from
 from blossom.grades.identity import name_form_key
 from blossom.household import SIGN_INS_END_ATTRIBUTE, SignInAttempts, keys_for, secret_beside
@@ -425,7 +426,10 @@ def create_lifespan(
                     # The key that name forms are made under comes from the same read of
                     # the secret as the sign-in keys. With sign-in off, the first grade review
                     # reads it, so a household that never adds a report never makes one.
+                    # So does the key the check-in's "Blossom already has this" is signed
+                    # with, under its own label; with sign-in off there is no check-in.
                     app.state.grade_name_key = None
+                    app.state.check_in_has_key = None
                     if settings.household_sign_in:
                         # A key per person, drawn from the secret kept beside the
                         # database and that person's passphrase: a restart keeps
@@ -433,6 +437,7 @@ def create_lifespan(
                         secret = secret_beside(settings.database_path)
                         app.state.household_keys = keys_for(secret, settings)
                         app.state.grade_name_key = name_form_key(secret)
+                        app.state.check_in_has_key = already_has_key(secret)
                     if state.check_in is not None:
                         # The gate reads, with each request, the time before which her
                         # sign-ins on a check-in trial copy have ended.
