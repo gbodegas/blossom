@@ -4063,6 +4063,7 @@ SOFT_HYPHENED_HEADINGS = {
     "import_review.html": ["  <h1>Home&shy;work screen&shy;shots</h1>"],
     "import_said.html": ["  <h1>Home&shy;work screen&shy;shots</h1>"],
     "inbox_preview.html": ["  <h1>Review assign&shy;ments</h1>"],
+    "parent_check_in.html": ["  <h1>Check-in remind&shy;ers</h1>"],
     "page_unavailable.html": ["  <h1>{{ heading|heading_breaks }}</h1>"],
     "school_instructions_review.html": ["  <h1>Review school instruc&shy;tions</h1>"],
     "student_assignment_gone.html": ["  <h1>Assign&shy;ment</h1>"],

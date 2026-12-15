@@ -25,8 +25,12 @@
   neither is, and the button that enrolls this one is; with none enrolled the
   page says so and offers the same button. A status request that fails, gets
   no answer within the wait or gets any answer but the status itself brings
-  back what the page drew. A device is enrolled only by her press of the
-  button that says so: nothing else here subscribes or sends a subscription.
+  back what the page drew. A test or a stop the server refuses because this
+  device is not the enrolled one, or none is, hides both controls at once
+  under the server's sentence and asks the status one time: its answer sets
+  the part, and with no answer the sentence stays and both stay hidden. A
+  device is enrolled only by her press of the button that says so: nothing
+  else here subscribes or sends a subscription.
 
   On a homework's card it keeps the inputs the way one answer leaves them: the
   square and its opposite clear each other, so do the two turn-in rows, a
@@ -147,7 +151,9 @@
     // another device's, or nobody's, with the button that enrolls this one;
     // or nothing known, as the page drew it. A part drawn with no device
     // enrolled holds neither control and is left alone, and so is a state
-    // already shown, with whatever a press said under it.
+    // already shown, with whatever a press said under it. After a refused
+    // press the part shows a fifth state, which no answer gives, so the next
+    // answer always sets it.
     const redraw = (state) => {
       if (!remindButton || !testButton || !stopForm || state === shows) return;
       shows = state;
@@ -159,14 +165,17 @@
       if (state === "off") remindButton.textContent = words.toCheckIn;
     };
 
-    const refresh = async () => {
+    const refresh = async (kept) => {
       turn += 1;
       const asked = turn;
       // No answer in time, a request that fails and any answer but the status
-      // itself leave nothing known of this device.
+      // itself leave nothing known of this device. Asked after a refused
+      // press, with true, that keeps the server's sentence over the hidden
+      // controls: the page's own may not be true of a device the server just
+      // refused. A page shown again hands over its event, never true.
       const status = await within(statusAt(place.dataset.status));
       if (asked !== turn) return;
-      if (!status) return redraw("");
+      if (!status) return kept === true ? undefined : redraw("");
       if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
       else redraw("off");
       try {
@@ -191,7 +200,13 @@
           body: body ? JSON.stringify(body) : undefined,
         });
         const read = await answer.json();
-        return { ok: answer.ok, said: read.said || words.failed };
+        return {
+          ok: answer.ok,
+          refused:
+            Boolean(read.said) &&
+            (answer.status === 403 || (answer.status === 409 && read.said === words.off)),
+          said: read.said || words.failed,
+        };
       } catch (error) {
         return { ok: false, said: words.failed };
       }
@@ -224,10 +239,29 @@
       }
     };
 
+    // A test or a stop the server refused, in a sentence of its own, with 403,
+    // or with 409 saying reminders are off here: this device is not the
+    // enrolled one, or none is. Both controls are hidden before anything is
+    // asked. Then the status is asked one time and the part set from its
+    // answer, whatever it showed before. A message that could not be made
+    // is no such refusal: its sentence and the controls stay.
+    const afterRefusal = () => {
+      shows = "refused";
+      testButton.hidden = true;
+      stopForm.hidden = true;
+      refresh(true);
+    };
+    const test = async () => {
+      const answer = await post(words.test);
+      say(answer.said);
+      if (answer.refused) afterRefusal();
+    };
+
     const stop = async (event) => {
       event.preventDefault();
       const answer = await post(words.stop);
       say(answer.said);
+      if (answer.refused) afterRefusal();
       if (!answer.ok) return;
       try {
         const mine = await subscription();
@@ -240,9 +274,7 @@
     };
 
     if (remindButton) remindButton.addEventListener("click", remind);
-    if (testButton) {
-      testButton.addEventListener("click", async () => say((await post(words.test)).said));
-    }
+    if (testButton) testButton.addEventListener("click", test);
     if (stopForm) stopForm.addEventListener("submit", stop);
     if (said && said.textContent === words.homeScreen && canSubscribe()) {
       const denied = typeof Notification !== "undefined" && Notification.permission === "denied";

@@ -628,3 +628,22 @@
     padding-inline: clamp(0.5rem, 26vw - 3.3rem, 1.2rem);
   }
 }
+
+/* The same page's heading under any way of enlarging text. Blossom's stylesheet lets a
+   heading break at its soft hyphen on a screen narrower than 13.75 times the browser's own
+   text size. A text size set on the page itself is not counted by that, so here the page's
+   main part, 2.5rem of side padding narrower than the screen, is asked for its own width
+   in the page's text size, and the heading may break at its soft hyphen under the same
+   13.75rem. A browser that cannot tell which page this is keeps Blossom's rule alone. */
+@supports selector(:has(*)) {
+  main:has(> .reminders-panel) {
+    container-type: inline-size;
+  }
+}
+
+@container (max-width: 11.25rem) {
+  main > h1 {
+    -webkit-hyphens: manual;
+    hyphens: manual;
+  }
+}

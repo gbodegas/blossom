@@ -18,7 +18,7 @@
 {%- macro whole(words) -%}{%- for cased in words.split("Check-in") -%}{%- if not loop.first -%}<span class="one-word">Check-in</span>{%- endif -%}{%- for piece in cased.split("check-in") -%}{%- if not loop.first -%}<span class="one-word">check-in</span>{%- endif -%}{{- piece -}}{%- endfor -%}{%- endfor -%}{%- endmacro -%}
 {% block content %}
   <link rel="stylesheet" href="{{ style }}">
-  <h1>{{ heading | replace("remind", "remind&shy;" | safe) }}</h1>
+  <h1>Check-in remind&shy;ers</h1>
   {% if said %}<p class="note" role="status">{{ said }}</p>{% endif %}
   <section class="panel reminders-panel">
     <p id="reminders-stand">{{ stands }}</p>

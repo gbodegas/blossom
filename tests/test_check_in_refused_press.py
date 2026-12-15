@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Gerardo Bodegas Martinez
+"""Tests of what the check-in's script does on her week after a press of Send me a test or
+Stop reminders that the server refuses because this device is not the enrolled one, or
+none is: as pinned text, the lines that tell such an answer from any other, hide both
+controls before anything is asked, ask the status once, and keep the server's sentence
+when that asking gets no answer. What the script does with those lines in a browser is
+shown by browser journeys, not here."""
+
+import re
+
+import pytest
+
+from blossom.routes import check_in as routes
+
+READ_FROM_THE_ANSWER = """\
+        const read = await answer.json();
+        return {
+          ok: answer.ok,
+          refused:
+            Boolean(read.said) &&
+            (answer.status === 403 || (answer.status === 409 && read.said === words.off)),
+          said: read.said || words.failed,
+        };
+      } catch (error) {
+        return { ok: false, said: words.failed };
+      }
+"""
+"""What a press comes to, as exact text: refused only when the server gave a sentence with
+a 403, or with a 409 that says reminders are off here, and never when the press itself
+failed: a 409 for a message that could not be made keeps its sentence."""
+AFTER_A_REFUSAL = """\
+    const afterRefusal = () => {
+      shows = "refused";
+      testButton.hidden = true;
+      stopForm.hidden = true;
+      refresh(true);
+    };
+    const test = async () => {
+      const answer = await post(words.test);
+      say(answer.said);
+      if (answer.refused) afterRefusal();
+    };
+"""
+"""The function that follows a refused press, and the test press, as exact text: what the
+part shows is set to a state no status answer gives, both controls are hidden, and only
+then is the status asked, once."""
+THE_STOP_PRESS = """\
+      const answer = await post(words.stop);
+      say(answer.said);
+      if (answer.refused) afterRefusal();
+      if (!answer.ok) return;
+"""
+"""The opening of the Stop press, as exact text."""
+NO_ANSWER = 'if (!status) return kept === true ? undefined : redraw("");'
+"""The line that decides what a status request with no answer does: after a refused press
+nothing, so the server's sentence stays; any other time it brings back what the page
+drew."""
+ASKING = (
+    "const refresh = async (kept) => {",
+    "refresh(true);",
+    'window.addEventListener("pageshow", refresh);',
+    'if (document.visibilityState === "visible") refresh();',
+)
+"""Every line of the script that names the function that asks the status, in order."""
+FOLLOWING = (
+    "const afterRefusal = () => {",
+    "if (answer.refused) afterRefusal();",
+    "if (answer.refused) afterRefusal();",
+)
+"""Every line that names the function that follows a refused press, in order."""
+BREAKS = {
+    "no hiding before asking": (
+        "      testButton.hidden = true;\n      stopForm.hidden = true;\n      refresh(true);\n",
+        "      refresh(true);\n      testButton.hidden = true;\n      stopForm.hidden = true;\n",
+    ),
+    "no hiding at all": (
+        "      testButton.hidden = true;\n      stopForm.hidden = true;\n      refresh(true);\n",
+        "      refresh(true);\n",
+    ),
+    "no asking after a refusal": (
+        "      stopForm.hidden = true;\n      refresh(true);\n",
+        "      stopForm.hidden = true;\n",
+    ),
+    "a redraw left out when the answer gives the state already shown": (
+        '      shows = "refused";\n',
+        "",
+    ),
+    "a retry loop": (
+        'return kept === true ? undefined : redraw("");',
+        'return kept === true ? refresh(true) : redraw("");',
+    ),
+    "asking after a successful press": (
+        "      say(answer.said);\n      if (answer.refused) afterRefusal();\n    };\n",
+        "      say(answer.said);\n      afterRefusal();\n    };\n",
+    ),
+    "a successful answer taken as a refusal": (
+        "(answer.status === 403 || (answer.status === 409 && read.said === words.off)),",
+        "(true),",
+    ),
+    "a message that could not be made taken as a refusal": (
+        "(answer.status === 403 || (answer.status === 409 && read.said === words.off)),",
+        "(answer.status === 403 || answer.status === 409),",
+    ),
+    "the neutral sentence said on a failed asking after a refusal": (
+        'if (!status) return kept === true ? undefined : redraw("");',
+        'if (!status) return redraw("");',
+    ),
+    "asking on a timer": (
+        "      refresh(true);\n    };\n",
+        "      setInterval(refresh, WAIT, true);\n    };\n",
+    ),
+}
+"""Changes to the script's text that each undo one part of the behavior, as the text
+before and the text after. Each is refused by the pins below."""
+
+
+def lines_of(script: str) -> list[str]:
+    """A script's lines of code without the space around each: what follows the comment
+    the file opens with, less every line that is a comment alone."""
+    code = script.split("\n(() => {\n", 1)[1]
+    return [line.strip() for line in code.splitlines() if not line.strip().startswith("//")]
+
+
+def refusal_problems(script: str) -> list[str]:
+    """What is wrong with a script's text against the pinned text of a refused press.
+    Empty when each pinned block stands exactly once, the asking and the following
+    functions are named in the pinned lines alone, and the script holds one timer, the
+    wait's, and no loop."""
+    problems = [
+        f"{text!r} stands {script.count(text)} times"
+        for text in (READ_FROM_THE_ANSWER, AFTER_A_REFUSAL, THE_STOP_PRESS)
+        if script.count(text) != 1
+    ]
+    lines = lines_of(script)
+    if lines.count(NO_ANSWER) != 1:
+        problems.append(f"{NO_ANSWER!r} stands {lines.count(NO_ANSWER)} times")
+    asking = [line for line in lines if re.search(r"\brefresh\b", line)]
+    if asking != list(ASKING):
+        problems.append(f"the status is asked in {asking!r}")
+    following = [line for line in lines if re.search(r"\bafterRefusal\b", line)]
+    if following != list(FOLLOWING):
+        problems.append(f"a refusal is followed in {following!r}")
+    refusals = [line for line in lines if re.search(r"\brefused\b", line)]
+    if len(refusals) != 4:
+        problems.append(f"a refusal is named in {refusals!r}")
+    code = "\n".join(lines)
+    if code.count("setTimeout(") != 1 or "setInterval" in code:
+        problems.append("a timer stands beside the wait's own")
+    if re.search(r"\b(while|for|do)\b\s*[({]", code):
+        problems.append("the script holds a loop")
+    return problems
+
+
+def test_a_refused_press_hides_both_controls_then_asks_the_status_once() -> None:
+    """Closed world, as exact text: a 403 or a 409 that carries a sentence is a refusal,
+    its sentence is said, both controls are hidden before the status is asked, the status
+    is asked once through the function a page shown again asks with, and an asking with
+    no answer leaves the sentence and the hidden controls."""
+    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert refusal_problems(script) == []
+    hiding = AFTER_A_REFUSAL.index("stopForm.hidden = true;")
+    assert AFTER_A_REFUSAL.index('shows = "refused";') < hiding
+    assert hiding < AFTER_A_REFUSAL.index("refresh(true);")
+    assert 'if (testButton) testButton.addEventListener("click", test);' in lines_of(script)
+
+
+def test_a_refused_press_says_only_what_the_server_or_the_page_gave() -> None:
+    """No sentence is written in the script: every line of it that says something says an
+    answer's sentence or one of the page's own."""
+    lines = lines_of(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
+    assert [line for line in lines if re.search(r"\bsay\(", line) and "answer" in line] == [
+        "say(answer.said);",
+        "say(answer.said);",
+        "say(answer.said);",
+    ]
+    assert not [line for line in lines if re.search(r"\bsay\(\s*[\"'`]\S", line)]
+
+
+@pytest.mark.parametrize("name", sorted(BREAKS))
+def test_the_pinned_text_refuses_each_way_to_undo_it(name: str) -> None:
+    before, after = BREAKS[name]
+    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert script.count(before) == 1, name
+    assert refusal_problems(script.replace(before, after)) != [], name

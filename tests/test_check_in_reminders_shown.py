@@ -88,14 +88,17 @@ SET_FROM_THE_ANSWER = """\
       if (state === "off") remindButton.textContent = words.toCheckIn;
     };
 
-    const refresh = async () => {
+    const refresh = async (kept) => {
       turn += 1;
       const asked = turn;
       // No answer in time, a request that fails and any answer but the status
-      // itself leave nothing known of this device.
+      // itself leave nothing known of this device. Asked after a refused
+      // press, with true, that keeps the server's sentence over the hidden
+      // controls: the page's own may not be true of a device the server just
+      // refused. A page shown again hands over its event, never true.
       const status = await within(statusAt(place.dataset.status));
       if (asked !== turn) return;
-      if (!status) return redraw("");
+      if (!status) return kept === true ? undefined : redraw("");
       if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
       else redraw("off");
       try {
@@ -111,7 +114,8 @@ SET_FROM_THE_ANSWER = """\
     };
 """
 """The two functions of the script that set the part, as exact text: what each state says
-and shows, and that a status request with no answer brings back what the page drew."""
+and shows, and that a status request with no answer brings back what the page drew,
+unless it was asked after a refused press."""
 ASKED_WITHIN_THE_WAIT = """\
   const within = (asked) =>
     Promise.race([
@@ -137,7 +141,8 @@ SHOWN_AGAIN = (
 DEVICE_ON_EACH_PRESS = (
     "const device = await named();",
     'headers: { ...device, "Content-Type": "application/json", Accept: "application/json" },',
-    'testButton.addEventListener("click", async () => say((await post(words.test)).said));',
+    'if (testButton) testButton.addEventListener("click", test);',
+    "const answer = await post(words.test);",
     "const answer = await post(words.stop);",
 )
 """The lines that put this device's header on a test press and on a Stop press."""
@@ -163,8 +168,8 @@ BREAKS = {
         'headers: { "Content-Type"',
     ),
     "a test sent past the one place that names the device": (
-        "say((await post(words.test)).said)",
-        'say((await fetch(words.test, { method: "POST" })).statusText)',
+        "const answer = await post(words.test);",
+        'const answer = await fetch(words.test, { method: "POST" });',
     ),
     "enrolling when the page is shown": (
         'window.addEventListener("pageshow", refresh);',
@@ -344,9 +349,11 @@ def test_the_script_sets_the_part_from_each_status_answer() -> None:
         'testButton.hidden = state !== "mine";',
         'stopForm.hidden = state !== "mine";',
         'remindButton.hidden = state !== "other" && state !== "off";',
+        "testButton.hidden = true;",
+        "stopForm.hidden = true;",
     ]
     assert [line for line in lines if "redraw(" in line] == [
-        'if (!status) return redraw("");',
+        'if (!status) return kept === true ? undefined : redraw("");',
         'if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");',
         'else redraw("off");',
     ]
@@ -354,6 +361,7 @@ def test_the_script_sets_the_part_from_each_status_answer() -> None:
         'let shows = "";',
         "if (!remindButton || !testButton || !stopForm || state === shows) return;",
         "shows = state;",
+        'shows = "refused";',
     ]
     assert [line for line in lines if re.search(r"\bturn\b", line)] == [
         "let turn = 0;",
@@ -378,12 +386,15 @@ def test_the_script_shows_neither_control_when_the_status_gives_no_answer() -> N
     assert lines.count("const WAIT = 10000;") == 1
     assert lines.count("const status = await within(statusAt(place.dataset.status));") == 1
     asking = SET_FROM_THE_ANSWER.index("const status = await within(")
-    unanswered = SET_FROM_THE_ANSWER.index('if (!status) return redraw("");')
+    unanswered = SET_FROM_THE_ANSWER.index(
+        'if (!status) return kept === true ? undefined : redraw("");'
+    )
     assert asking < unanswered < SET_FROM_THE_ANSWER.index("if (status.enrolled)")
     for line in SHOWN_AGAIN:
         assert lines.count(line) == 1, line
     assert [line for line in lines if re.search(r"\brefresh\b", line)] == [
-        "const refresh = async () => {",
+        "const refresh = async (kept) => {",
+        "refresh(true);",
         *SHOWN_AGAIN,
     ]
 

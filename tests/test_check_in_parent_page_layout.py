@@ -3,9 +3,11 @@
 """Tests for the layout of the parent's page of the check-in's reminders on a phone with
 large text: the page loads the check-in's stylesheet, its card carries the page's own class,
 its note says "check-in" inside the span that never wraps, the stylesheet holds the card's
-two rules exactly, and Blossom's own stylesheet is the
-released one byte for byte. The page's markup is pinned line by line with reminders on and
-after Turn off. No rule is worked out here: the rules are compared as text."""
+two rules and the heading's two rules exactly, and Blossom's own stylesheet is the
+released one byte for byte. The page's title and the link on the parent's home say "Check-in
+reminders" with no soft hyphen, and the page's heading holds exactly one. The page's
+markup is pinned line by line with reminders on and after Turn off. No rule is worked out
+here: the rules are compared as text."""
 
 import base64
 import hashlib
@@ -98,6 +100,40 @@ RULES: Final = """
 """The card's rules as the check-in's stylesheet ends: the comment, the rule and the rule a
 narrow screen gets, where every card's side padding is 1.2rem."""
 
+HEADING_RULES: Final = """
+/* The same page's heading under any way of enlarging text. Blossom's stylesheet lets a
+   heading break at its soft hyphen on a screen narrower than 13.75 times the browser's own
+   text size. A text size set on the page itself is not counted by that, so here the page's
+   main part, 2.5rem of side padding narrower than the screen, is asked for its own width
+   in the page's text size, and the heading may break at its soft hyphen under the same
+   13.75rem. A browser that cannot tell which page this is keeps Blossom's rule alone. */
+@supports selector(:has(*)) {
+  main:has(> .reminders-panel) {
+    container-type: inline-size;
+  }
+}
+
+@container (max-width: 11.25rem) {
+  main > h1 {
+    -webkit-hyphens: manual;
+    hyphens: manual;
+  }
+}
+"""
+"""The heading's rules, the check-in's stylesheet's last: the comment, the rule that lets the
+page's main part be asked for its width, and the rule a narrow one gets."""
+
+WORDS: Final = "Check-in reminders"
+"""The words of the page's title and of the link on the parent's home, with no soft hyphen."""
+HOME_LINK: Final = f'<li><a href="/parent/check-in">{WORDS}</a></li>'
+"""The link on the parent's home as written."""
+WRITTEN_TITLE: Final = f"<title>Blossom - {WORDS}</title>"
+"""The page's title as written."""
+WRITTEN_HEADING: Final = "<h1>Check-in remind&shy;ers</h1>"
+"""The page's heading as written, with its one soft hyphen."""
+SOFT_HYPHEN: Final = chr(0xAD)
+"""The soft hyphen as a character, which no page here holds: the heading writes its name."""
+
 RELEASED: Final = "ce668b30267bcda4f5d4a99bd6db303f489f3966e3e9550e35ec8eccf30bfb19"
 """The SHA-256 of Blossom's own stylesheet as released, before the check-in."""
 STYLESHEET: Final = TEMPLATE_PATH.parent / "static" / "blossom.css"
@@ -141,6 +177,10 @@ def test_the_page_loads_the_check_in_style_and_its_card_carries_the_class(
                     f"{routes.HOME}/remind", json=sent, headers={"Origin": SECURE}
                 )
                 assert enrolled.status_code == 200, enrolled.text
+        home = client.get("/parent", headers=PAGE)
+        assert home.status_code == 200
+        assert home.text.count(HOME_LINK) == 1
+        assert home.text.count(WORDS) == 1
         on = client.get(parents.PAGE, headers=PAGE)
         assert on.status_code == 200
         assert lines_of(on.text) == ON
@@ -159,8 +199,11 @@ def test_the_check_in_style_ends_with_the_cards_two_rules() -> None:
     """The stylesheet names the card's class in those two rules and nowhere else, and the
     template names it once."""
     style = (TEMPLATE_PATH / "check_in.css").read_text(encoding="utf-8")
-    assert style.endswith(RULES)
-    assert style.count("reminders-panel") == 2
+    assert style.endswith(RULES + HEADING_RULES)
+    assert style.count(RULES) == 1
+    assert style.count("reminders-panel") == 3
+    assert style.count("container") == 2
+    assert style.count("/* The same page's heading under any way of enlarging text.") == 1
     assert style.count("/* The parent's page of the reminders") == 1
     template = (TEMPLATE_PATH / parents.TEMPLATE).read_text(encoding="utf-8")
     assert template.count("reminders-panel") == 1
@@ -169,6 +212,19 @@ def test_the_check_in_style_ends_with_the_cards_two_rules() -> None:
     assert template.count("whole(") == 2
     assert parents.WHAT_IT_DOES.count(WORD) == 1
     assert style.count(".one-word {\n  white-space: nowrap;\n}\n") == 1
+
+
+def test_the_title_and_the_home_link_hold_no_soft_hyphen_and_the_heading_holds_one() -> None:
+    """The words are the literal "Check-in reminders": the title and the link as written hold
+    no soft hyphen, by name or as a character, and the heading as written holds one."""
+    assert parents.LINK_WORDS == WORDS
+    assert TITLE == WRITTEN_TITLE
+    assert HEADING == WRITTEN_HEADING
+    for written in (WORDS, HOME_LINK, WRITTEN_TITLE):
+        assert "&shy;" not in written
+        assert SOFT_HYPHEN not in written
+    assert WRITTEN_HEADING.count("&shy;") == 1
+    assert SOFT_HYPHEN not in WRITTEN_HEADING
 
 
 def test_blossoms_own_stylesheet_is_the_released_one() -> None:

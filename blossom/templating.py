@@ -90,6 +90,7 @@ HEADING_BREAKS: Final = {
         ("September", 6),
         ("November", 5),
         ("December", 5),
+        ("reminders", 6),
     )
 }
 """Each word of a page heading the app writes that is wider than the heading's whole line on

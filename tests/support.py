@@ -3378,6 +3378,7 @@ HEADING_SOFT_HYPHENS = {
     "September": "Septem\u00adber",
     "November": "Novem\u00adber",
     "December": "Decem\u00adber",
+    "reminders": "remind\u00aders",
 }
 """The long words of the app's page headings, each with the soft hyphen the app writes at its
 natural break."""
