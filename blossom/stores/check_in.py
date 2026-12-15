@@ -393,20 +393,46 @@ class CheckInStore:
     def record_send(self, kind: str, via: str, now: datetime, expires_at: datetime) -> int:
         """Keep one send and what carries it, its answer ``unknown`` until one is recorded,
         and return its id. Only the newest ``SENDS_KEPT`` stay."""
+        return self._write(lambda: self._record_send(kind, via, now, expires_at))
+
+    def _record_send(self, kind: str, via: str, now: datetime, expires_at: datetime) -> int:
+        """The statements that keep one send, inside the caller's transaction; its id."""
+        self._connection.execute(
+            "INSERT INTO check_in_sends (sent_at, kind, via, answer, reason, expires_at) "
+            "VALUES (?, ?, ?, ?, NULL, ?)",
+            (kept_time(now), kind, via, UNKNOWN, kept_time(expires_at)),
+        )
+        made = self._connection.execute("SELECT MAX(send_id) FROM check_in_sends").fetchone()
+        self._connection.execute(
+            "DELETE FROM check_in_sends WHERE send_id NOT IN "
+            "(SELECT send_id FROM check_in_sends ORDER BY send_id DESC LIMIT ?)",
+            (SENDS_KEPT,),
+        )
+        return int(made[0])
+
+    def begin_send(
+        self, kind: str, via: str, now: datetime, expires_at: datetime, *, day: date | None
+    ) -> int:
+        """Keep one send before it is handed over, with what holds off a second, in one
+        transaction, and return the send's id. A reminder names its ``day``, which is
+        marked reminded at ``now`` unless it already is; a test names none, and ``now`` is
+        kept as when the enrolled device was last sent a test. A failure keeps none of it."""
 
         def work() -> int:
-            self._connection.execute(
-                "INSERT INTO check_in_sends (sent_at, kind, via, answer, reason, expires_at) "
-                "VALUES (?, ?, ?, ?, NULL, ?)",
-                (kept_time(now), kind, via, UNKNOWN, kept_time(expires_at)),
-            )
-            made = self._connection.execute("SELECT MAX(send_id) FROM check_in_sends").fetchone()
-            self._connection.execute(
-                "DELETE FROM check_in_sends WHERE send_id NOT IN "
-                "(SELECT send_id FROM check_in_sends ORDER BY send_id DESC LIMIT ?)",
-                (SENDS_KEPT,),
-            )
-            return int(made[0])
+            send_id = self._record_send(kind, via, now, expires_at)
+            if day is None:
+                self._connection.execute(
+                    "UPDATE check_in_device SET last_test_at=?", (kept_time(now),)
+                )
+            else:
+                self._connection.execute(
+                    "INSERT OR IGNORE INTO check_in_days (day) VALUES (?)", (day.isoformat(),)
+                )
+                self._connection.execute(
+                    "UPDATE check_in_days SET reminded_at=? WHERE day=? AND reminded_at IS NULL",
+                    (kept_time(now), day.isoformat()),
+                )
+            return send_id
 
         return self._write(work)
 
@@ -418,6 +444,36 @@ class CheckInStore:
                 (outcome, reason, send_id),
             )
         )
+
+    def keep_answer(
+        self,
+        send_id: int,
+        outcome: str,
+        reason: str | None,
+        *,
+        unmark: date | None,
+        gone: str | None,
+    ) -> None:
+        """Keep what came back for one send and what follows from it, in one transaction:
+        the outcome and the push service's reason; the reminder mark of ``unmark`` taken
+        back, for a reminder that was refused; and the enrolled device removed if it is
+        still the one ``gone`` names, for a subscription the push service says is gone. A
+        failure keeps none of it, so the send stays as it was kept before the hand-over."""
+
+        def work() -> None:
+            self._connection.execute(
+                "UPDATE check_in_sends SET answer=?, reason=? WHERE send_id=?",
+                (outcome, reason, send_id),
+            )
+            if unmark is not None:
+                self._connection.execute(
+                    "UPDATE check_in_days SET reminded_at=NULL WHERE day=?",
+                    (unmark.isoformat(),),
+                )
+            if gone is not None:
+                self._connection.execute("DELETE FROM check_in_device WHERE device_id=?", (gone,))
+
+        self._write(work)
 
     def sends(self) -> list[Send]:
         """The sends kept, newest first."""

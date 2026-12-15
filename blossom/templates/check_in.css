@@ -489,6 +489,11 @@
   color: #fff;
 }
 
+/* The word "check-in" stays on one line wherever a page says it. */
+.one-word {
+  white-space: nowrap;
+}
+
 .check-in-button.small {
   flex: 0 1 auto;
   min-height: 44px;

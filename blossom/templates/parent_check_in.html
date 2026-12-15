@@ -1,0 +1,26 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Copyright (C) 2026 Gerardo Bodegas Martinez -#}
+{% extends "base.html" %}
+{% set page = "parent" %}
+{% block title %}Blossom - {{ heading }}{% endblock %}
+{#
+  The parent's page of the check-in's reminders, drawn only where the check-in
+  is served and only for a parent. It says whether reminders are on for a
+  phone and, while they are, offers one plain form that turns them off. Every
+  sentence is handed in already worded, and nothing of the enrolled device is
+  handed in at all: no address, no key, no id and no time.
+#}
+{% block content %}
+  <h1>{{ heading }}</h1>
+  {% if said %}<p class="note" role="status">{{ said }}</p>{% endif %}
+  <section class="panel">
+    <p id="reminders-stand">{{ stands }}</p>
+    <p class="note">{{ more }}</p>
+    {% if on %}
+      <form method="post" action="{{ turn_off }}" class="action">
+        <button type="submit" class="secondary">{{ turn_off_words }}</button>
+      </form>
+    {% endif %}
+  </section>
+  <p class="return"><a href="{{ home }}">Back to Family review</a></p>
+{% endblock %}

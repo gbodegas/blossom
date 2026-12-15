@@ -31,6 +31,7 @@ from tests.support import (
     THEIRS,
     SetClock,
     fixture_settings,
+    one_word,
     signed_in,
     store_of,
     with_real_clock,
@@ -43,7 +44,7 @@ TODAY = date(2026, 12, 14)
 AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
 HOME = "/student/check-in"
 SCRIPT = f"{HOME}/script.js"
-SCRIPT_SHA256 = "c037fa99f0d4effedfea63439ab248c114c625d6a11fd57a67d60da179e6ce45"
+SCRIPT_SHA256 = "9cbbef81bb3c01ba23c822dc67f9145a31bdd0f28a9c81d33699fa6c147d0a9a"
 """The SHA-256 of the script as served. Run its browser journeys again before pinning a new
 value."""
 MATH = "assignment-made-up-fractions"
@@ -376,7 +377,7 @@ def test_a_press_the_script_sends_that_meets_an_ended_sign_in_is_the_gates_and_w
     looked = hers.post(STATES["data-outcome"], data=sent, headers=PAGE)
     assert "Still checking" in looked.text
     assert store_of(hers).student_reports(MATH) == []
-    assert "Time for your check-in" in hers.get(f"{HOME}/status").json()["block"]
+    assert one_word("Time for your check-in") in hers.get(f"{HOME}/status").json()["block"]
 
 
 def test_a_card_carries_both_notes_and_the_state_that_stays_to_turn_in(hers: TestClient) -> None:
@@ -387,11 +388,11 @@ def test_a_card_carries_both_notes_and_the_state_that_stays_to_turn_in(hers: Tes
 def test_the_status_answer_draws_the_card_as_her_week_does(hers: TestClient) -> None:
     week = hers.get(WEEK, headers=PAGE).text
     pending = hers.get(f"{HOME}/status").json()
-    assert "Time for your check-in" in pending["block"]
+    assert one_word("Time for your check-in") in pending["block"]
     assert f'<div id="todays-check-in" data-status="{HOME}/status">{pending["block"]}</div>' in week
     good = hers.post(f"{HOME}/finish", data=carried(hers.get(HOME, headers=PAGE).text))
     assert good.status_code == 303
     after = hers.get(f"{HOME}/status").json()
     assert "Checked in at 4:03 PM." in after["block"]
-    assert "Time for your check-in" not in after["block"]
+    assert one_word("Time for your check-in") not in after["block"]
     assert after["block"] in hers.get(WEEK, headers=PAGE).text

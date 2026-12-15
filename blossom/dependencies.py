@@ -74,8 +74,8 @@ PUSH_CLIENT_LOGGER: Final = "httpx"
 
 def quiet_the_push_client() -> None:
     """Hold the HTTP client's logger above INFO, where it writes the address of every request
-    it makes. A push endpoint is the device's own secret address, so on a check-in trial copy
-    those lines stay out of the log."""
+    it makes. A push endpoint is the device's own secret address, so where the check-in is
+    served those lines stay out of the log."""
     logging.getLogger(PUSH_CLIENT_LOGGER).setLevel(logging.WARNING)
 
 
@@ -154,15 +154,16 @@ class ApplicationState:
     paste review was made with, drawn afresh at every start and never written anywhere: a
     result worked out from the address, or one signed before a restart, says nothing."""
     check_in: CheckInStore | None = None
-    """What the homework check-in trial keeps, in tables of its own in the file at
-    ``BLOSSOM_DATABASE_PATH``. Opened only while ``BLOSSOM_CHECK_IN_TRIAL`` is on; ``None``
-    otherwise, and then no table of it is made."""
+    """What the homework check-in keeps, in tables of its own in the file at
+    ``BLOSSOM_DATABASE_PATH``. Opened only while ``BLOSSOM_CHECK_IN`` or
+    ``BLOSSOM_CHECK_IN_TRIAL`` is on; ``None`` otherwise, and then no table of it is made."""
     push_transport: PushTransport | None = None
-    """What a check-in reminder is handed to: a stand-in that sends nothing, or Apple's push
-    service when ``BLOSSOM_CHECK_IN_PUSH`` says so. Made only while the trial is on."""
+    """What a check-in reminder is handed to: a stand-in that sends nothing, or, under the
+    trial alone, Apple's push service when ``BLOSSOM_CHECK_IN_PUSH`` says so. Made only
+    while the check-in or its trial is on."""
     push_key: str | None = None
     """The key reminders are signed with, as the check-in store keeps it. Read only while the
-    trial is on, and never shown or logged."""
+    check-in or its trial is on, and never shown or logged."""
     push_tokens: SenderTokens = field(default_factory=SenderTokens)
     """The sender token reminders go out with, made at the first message of a start and used
     again for the next ones. Kept in memory alone, and never shown or logged."""
@@ -287,19 +288,22 @@ def build_application_state(
         opened.append(import_drafts)
         import_drafts.clear_attempts()
         import_drafts.sweep()
-        # The check-in trial's store shares the file and is opened only while the trial is
-        # on, so a file served with it off holds none of its tables. Its times are the real
-        # clock's; which day a row is about, and so what the sweep keeps, is the household's.
-        if settings.check_in_trial:
+        # The check-in's store shares the file and is opened only while the check-in or its
+        # trial is on, so a file served with both off holds none of its tables. Its times are
+        # the real clock's; which day a row is about, and so what the sweep keeps, is the
+        # household's.
+        if settings.check_in_served:
             check_in = CheckInStore.open(settings.database_path, real)
             opened.append(check_in)
             check_in.sweep(clock.today())
-            # The signing key is made at the first start and kept in the store; the one
-            # transport that can reach a push service is made only when the trial names it.
+            # The signing key is made at the first start and kept in the store. The one
+            # transport that can reach a push service is made only when the trial is on and
+            # names it: the check-in on a household's server hands every reminder to the
+            # stand-in, whatever the push setting holds.
             push_key = check_in.signing_key(lambda: key_text(vapid_keypair()))
             push_transport = (
                 ApplePushTransport()
-                if settings.check_in_push == CHECK_IN_APPLE
+                if settings.check_in_trial and settings.check_in_push == CHECK_IN_APPLE
                 else StandInTransport()
             )
     except Exception:
@@ -387,9 +391,9 @@ def create_lifespan(
         # The SDK's debug lines hold a whole request, a screenshot or a plan's prompt included,
         # whatever ANTHROPIC_LOG set at its import; they stay out too.
         quiet_the_model_client()
-        if settings.check_in_trial:
-            # On a check-in trial copy the HTTP client's own request lines, which name the
-            # whole address of a push endpoint, stay out too.
+        if settings.check_in_served:
+            # Where the check-in is served, the HTTP client's own request lines, which name
+            # the whole address of a push endpoint, stay out too.
             quiet_the_push_client()
         # One process serves a household. The claim covers both files that
         # make up its state, is taken before either is opened, so a second

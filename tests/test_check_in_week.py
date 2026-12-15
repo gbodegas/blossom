@@ -30,6 +30,7 @@ from tests.support import (
     THEIRS,
     SetClock,
     fixture_settings,
+    one_word,
     signed_in,
     state_of,
     store_of,
@@ -54,7 +55,7 @@ DEVICE = {routes.DEVICE_HEADER: device_id_of(ENDPOINT)}
 """The header the enrolled device's script names itself with."""
 WAITING = "Time for your check-in"
 START = "Start"
-FINISH = "Finish check-in"
+FINISH = one_word("Finish check-in")
 KEY = "k" * 43
 """A well-formed save key."""
 TABLES = (
@@ -203,7 +204,9 @@ def card_link(markup: str) -> tuple[str, str] | None:
     if 'class="check-in-card"' not in markup:
         return None
     assert WAITING in words(markup)
-    links = re.findall(r'<a class="check-in-button filled" href="([^"]+)">([^<]+)</a>', markup)
+    links = re.findall(
+        r'<a class="check-in-button filled" href="([^"]+)"><span>(.*?)</span></a>', markup
+    )
     assert len(links) == 1, markup
     assert "<form" not in markup
     assert "<button" not in markup

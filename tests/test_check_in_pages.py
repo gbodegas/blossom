@@ -39,6 +39,7 @@ from tests.support import (
     THEIRS,
     SetClock,
     fixture_settings,
+    one_word,
     signed_in,
     state_of,
     store_of,
@@ -522,7 +523,7 @@ def test_a_card_saved_on_a_weekend_is_stored_and_checks_nobody_in(hers: TestClie
     weekend = hers.get(HOME, headers=PAGE)
     assert weekend.status_code == 200
     assert routes.ALL_GOOD not in weekend.text
-    assert routes.FINISH not in weekend.text
+    assert one_word(routes.FINISH) not in weekend.text
     saved = press(hers, sheet(card(hers, HISTORY)), "Save", tick=("f",))
     assert saved.status_code == 303
     assert reports(hers, HISTORY) == ["done"]
@@ -530,7 +531,7 @@ def test_a_card_saved_on_a_weekend_is_stored_and_checks_nobody_in(hers: TestClie
     line = hers.get(saved.headers["location"], headers=PAGE)
     assert "Saved: Bronze age timeline" in said(line)
     assert routes.CHECKED_IN_TITLE not in unescape(line.text)
-    assert routes.FINISH not in line.text
+    assert one_word(routes.FINISH) not in line.text
 
 
 def test_the_help_and_the_fold_are_native_and_a_card_has_one_save(hers: TestClient) -> None:
@@ -597,7 +598,7 @@ def test_a_parent_and_no_sign_in_reach_none_of_it_and_another_origin_is_refused(
     listed = sheet(hers.get(HOME, headers=PAGE), routes.ALL_GOOD).sent
     before = everything_kept(hers)
     parent = device(hers.app, THEIRS)
-    assert "Time for your check-in" not in parent.get(WEEK, headers=PAGE).text
+    assert one_word("Time for your check-in") not in parent.get(WEEK, headers=PAGE).text
     nobody = device(hers.app, None)
     for method, path in ROUTES:
         if path.endswith((".js", ".css")):

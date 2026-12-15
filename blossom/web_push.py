@@ -51,8 +51,8 @@ TITLE: Final = "Time for your check-in"
 """The notification's title: the words of the check-in card on her week."""
 BODY: Final = "Check your homework list."
 """The notification's one line. It names no homework, so nothing of hers is in a message."""
-CHECK_IN_PATH: Final = "/student/due-this-week?check_in=open#check-in"
-"""Where a pressed reminder opens: her week, with the check-in unfolded."""
+CHECK_IN_PATH: Final = "/student/check-in"
+"""Where a pressed reminder opens: the check-in's own page, today's list."""
 DECLARATIVE_MARK: Final = 8030
 """The value of ``web_push`` that marks a message as declarative, after the RFC's number."""
 

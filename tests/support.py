@@ -5580,3 +5580,18 @@ def case_folder(factory: pytest.TempPathFactory, name: str, numbers: Iterator[in
     """
     cleaned = re.sub(r"[\W]", "_", name)[:LONGEST_FOLDER_NAME]
     return factory.mktemp(f"{cleaned}-{next(numbers)}", numbered=False)
+
+
+# ------------------------------------------------------------------ the check-in's one word
+
+
+def one_word(words: str) -> str:
+    """The words as the check-in's pages and her week's card write them in their markup:
+    escaped as a page escapes text, with each "check-in" and "Check-in" inside
+    ``<span class="one-word">...</span>``, the span that never wraps. A test that looks
+    for such a sentence in a page's markup, or checks that it is absent, looks for this."""
+    return re.sub(
+        r"[Cc]heck-in",
+        lambda found: f'<span class="one-word">{found.group(0)}</span>',
+        str(escape(words)),
+    )

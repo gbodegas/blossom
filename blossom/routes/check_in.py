@@ -2,9 +2,10 @@
 # Copyright (C) 2026 Gerardo Bodegas Martinez
 """The daily homework check-in: its list, the press under it, its status, her reminders.
 
-These routes are mounted only on a check-in trial copy, a sample week started with
-``BLOSSOM_CHECK_IN_TRIAL`` on. Anywhere else none of their addresses answers, and her week
-is handed nothing to draw a check-in with.
+These routes are mounted only where the check-in is served: on a household's server
+started with ``BLOSSOM_CHECK_IN`` on, or on a check-in trial copy, a sample week started
+with ``BLOSSOM_CHECK_IN_TRIAL`` on. Anywhere else none of their addresses answers, and her
+week is handed nothing to draw a check-in with.
 
 Everything here decides by the rules in ``blossom.check_in`` and writes through
 ``blossom.stores.check_in_saves``, whose check-in press is one transaction of the record
@@ -55,9 +56,13 @@ and the press is not carried out.
 The status answer is what her page's script asks for. The badge is the enrolled device's
 alone: any other device is answered none. A reminder is handed to the transport the
 application was started with, in three steps: the rule and the send's row under the lock,
-the request outside it, the answer under it again. It opens the address the trial copy was
-set to, whoever sent it. A transport says whether it reaches Apple, each send is kept with
-that, and every answer said of one names Apple or says it was simulated.
+the request outside it, the answer under it again. It opens the address the server was
+set to, whoever sent it. Only the enrolled device sends itself a test or stops its
+reminders: each of the two presses names its device in a header, which is compared with
+the enrolled one under the decision lock, and any other press changes and sends nothing.
+A Stop sent as a plain form names no device, so it never stops. A transport says whether
+it reaches Apple, each send is kept with that, and every answer said of one names Apple or
+says it was simulated.
 No address of a device, no key and no homework text is logged.
 """
 
@@ -321,6 +326,27 @@ HOME_SCREEN: Final = "To get reminders, add Blossom to your Home Screen and open
 DID_NOT_GO_THROUGH: Final = "That did not go through. Try again."
 """What the page's script says when a press of hers got no answer it could read."""
 NOT_ENROLLED: Final = "That device could not be enrolled, so nothing was changed."
+TEST_REFUSED: Final = "Only the phone that gets reminders can send a test."
+"""What a test press is told when it did not come from the enrolled device."""
+STOP_REFUSED: Final = (
+    "Only the phone that gets reminders can stop them here. A parent can turn them off."
+)
+"""What a Stop press of the page's script is told when it did not come from the enrolled
+device."""
+NOT_STOPPED: Final = (
+    "Reminders were not stopped. To stop them, open this page on the phone that gets them "
+    "and press Stop reminders there, or ask a parent to turn them off."
+)
+"""What her week says after a Stop sent as a plain form, which names no device."""
+NOT_THE_DEVICE: Final = "not_the_device"
+"""Why a test or a Stop did nothing: its press did not name the enrolled device."""
+NONE_ENROLLED: Final = "none_enrolled"
+"""What a Stop came to when no device was enrolled."""
+STOPPED_MARK: Final = "stopped"
+"""What a Stop that removed the device came to, and the word her week's address carries
+to say reminders are off."""
+NOT_STOPPED_MARK: Final = "not-stopped"
+"""The word her week's address carries to say reminders were not stopped."""
 TEST_TOO_SOON: Final = "The last test was less than a minute ago. Try again in a minute."
 APPLE_ACCEPTED: Final = "Apple accepted the {kind}."
 APPLE_REFUSED: Final = "Apple refused the {kind}: {reason}."
@@ -566,10 +592,10 @@ class Card:
 
 
 def kept(state: ApplicationState) -> CheckInStore:
-    """The check-in store, which a check-in trial copy always has."""
+    """The check-in store, which is open wherever the check-in is served."""
     store = state.check_in
     if store is None:
-        msg = "the check-in store is opened only on a check-in trial copy"
+        msg = "the check-in store is opened only where the check-in is served"
         raise RuntimeError(msg)
     return store
 
@@ -1579,7 +1605,8 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
         "reminders": {
             "anchor": REMINDERS_ANCHOR,
             "enrolled": found.device is not None,
-            "said": OFF if asked == "stopped" else HOME_SCREEN,
+            "said": OFF if asked == STOPPED_MARK else HOME_SCREEN,
+            "not_stopped": NOT_STOPPED if asked == NOT_STOPPED_MARK else None,
             "on": ON,
             "other": OTHER_DEVICE,
             "denied": DENIED,
@@ -1589,7 +1616,7 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
             "remind": f"{HOME}/remind",
             "test": f"{HOME}/test",
             "stop": f"{HOME}/stop",
-            "stopped": address(WEEK_PAGE, check_in="stopped"),
+            "stopped": address(WEEK_PAGE, check_in=STOPPED_MARK),
             "week": WEEK_PAGE,
         },
     }
@@ -1627,8 +1654,7 @@ async def check_in_status(request: Request, state: State) -> JSONResponse:
     week as that page draws it, and the badge. The badge is 1 only by the rule and
     only for the enrolled device: a refresh never raises it, and any other device, or one
     that names no subscription, is answered 0."""
-    header = request.headers.get(DEVICE_HEADER, "")
-    asking = header if DEVICE_ID.fullmatch(header) else None
+    asking = asking_of(request)
     async with state.decision_lock:
         answer = await worker_to_the_end(lambda: status_now(state, asking))
     return JSONResponse(answer)
@@ -2095,31 +2121,72 @@ async def remind(request: Request, state: State) -> JSONResponse:
     return JSONResponse({"said": ON})
 
 
+def asking_of(request: Request) -> str | None:
+    """The device a request names in its header, or ``None`` when it names none or the
+    header has not the shape of a device's id."""
+    header = request.headers.get(DEVICE_HEADER, "")
+    return header if DEVICE_ID.fullmatch(header) else None
+
+
+def is_enrolled(device: Device, asking: str | None) -> bool:
+    """Whether the device a request named is the enrolled one, compared in constant time."""
+    return asking is not None and compare_digest(asking, device.device_id)
+
+
+def reminders_stopped(state: ApplicationState, asking: str | None) -> str:
+    """A Stop press under the decision lock, in one reading: ``NONE_ENROLLED`` when no
+    device is enrolled, ``NOT_THE_DEVICE`` when the press did not name the enrolled one,
+    and nothing is changed by either; otherwise the device is removed, only if it is
+    still the one named, and the answer is ``STOPPED_MARK``. A refusal is logged by its
+    kind alone."""
+    store = kept(state)
+    device = store.device()
+    if device is None:
+        return NONE_ENROLLED
+    if asking is None or not is_enrolled(device, asking):
+        logger.info("a check-in stop was refused: not from the enrolled device")
+        return NOT_THE_DEVICE
+    store.stop_if(asking)
+    return STOPPED_MARK
+
+
 @hers.post("/stop", include_in_schema=False)
 async def stop(request: Request, state: State) -> Response:
-    """Her "Stop reminders" press: remove the enrolled device. A form's press is sent back
-    to her week; the page's script is answered in JSON."""
+    """Her "Stop reminders" press, which only the enrolled device carries out. The page's
+    script names its device in a header and is answered in JSON: reminders are off when
+    that device was the enrolled one, or when none was; any other press, 403, changes
+    nothing. A form's press names no device, so it never stops: it is sent back to her
+    week, which says reminders were not stopped and how to stop them, or that they are
+    off when no device is enrolled."""
+    page = wants_a_page(request)
+    asking = None if page else asking_of(request)
     async with state.decision_lock:
-        await worker_to_the_end(kept(state).stop)
-    if wants_a_page(request):
+        came_to = await worker_to_the_end(lambda: reminders_stopped(state, asking))
+    if page:
+        mark = STOPPED_MARK if came_to == NONE_ENROLLED else NOT_STOPPED_MARK
         return RedirectResponse(
-            address(WEEK_PAGE, fragment=REMINDERS_ANCHOR, check_in="stopped"),
+            address(WEEK_PAGE, fragment=REMINDERS_ANCHOR, check_in=mark),
             status_code=status.HTTP_303_SEE_OTHER,
         )
+    if came_to == NOT_THE_DEVICE:
+        return JSONResponse({"said": STOP_REFUSED}, status_code=status.HTTP_403_FORBIDDEN)
     return JSONResponse({"said": OFF})
 
 
 @hers.post("/test", include_in_schema=False)
-async def send_test(state: State) -> JSONResponse:
-    """Her "Send me a test" press: one test message, with no badge, at most once a minute.
-    With no device enrolled it says reminders are off, 409; within a minute of the last, 429.
+async def send_test(request: Request, state: State) -> JSONResponse:
+    """Her "Send me a test" press: one test message, with no badge, at most once a minute,
+    and only from the enrolled device, which the page's script names in a header.
+    With no device enrolled it says reminders are off, 409; from any other device, or one
+    that names none, 403, before the minute is looked at; within a minute of the last, 429.
     Otherwise the answer says Apple accepted the test, refused it, or that Blossom could
     not tell, or that the test was simulated: never that it arrived."""
-    sent = await send_reminder(state, test=True)
+    sent = await send_reminder(state, test=True, asking=asking_of(request))
     refusals = {
         TOO_SOON: status.HTTP_429_TOO_MANY_REQUESTS,
         NO_DEVICE: status.HTTP_409_CONFLICT,
         NOT_MADE: status.HTTP_409_CONFLICT,
+        NOT_THE_DEVICE: status.HTTP_403_FORBIDDEN,
     }
     return JSONResponse(
         {"said": sent.said}, status_code=refusals.get(sent.decision, status.HTTP_200_OK)
@@ -2134,11 +2201,18 @@ def seconds_left(now: datetime, zone: ZoneInfo) -> int:
     return max(LEAST_SECONDS, int((end - local).total_seconds()))
 
 
-def prepared(state: ApplicationState, via: str, *, test: bool) -> Ready | Sent:
+def prepared(
+    state: ApplicationState, via: str, *, test: bool, asking: str | None = None
+) -> Ready | Sent:
     """The first step of a send, under the decision lock: apply the rule, and when it sends,
     make the message, keep the send with what carries it and its answer unknown, and for a
-    reminder mark the day reminded. The message opens the address the trial copy was set
-    to. Nothing is kept for a message that is not handed over."""
+    reminder mark the day reminded, for a test keep its minute, in one transaction with the
+    send. The message opens the address the server was set to. Nothing is kept for a
+    message that is not handed over.
+
+    A test is her own device's alone: ``asking`` is the device its press named, compared
+    here with the same reading of the enrolled device the message is made from, before the
+    minute between tests is looked at and before anything is kept."""
     store = kept(state)
     today = state.clock.today()
     now = state.real_clock.now()
@@ -2146,6 +2220,9 @@ def prepared(state: ApplicationState, via: str, *, test: bool) -> Ready | Sent:
     if test:
         if device is None:
             return Sent(NO_DEVICE, None, OFF)
+        if not is_enrolled(device, asking):
+            logger.info("a check-in test was refused: not from the enrolled device")
+            return Sent(NOT_THE_DEVICE, None, TEST_REFUSED)
         if not store.test_allowed(now):
             return Sent(TOO_SOON, None, TEST_TOO_SOON)
     else:
@@ -2179,24 +2256,29 @@ def prepared(state: ApplicationState, via: str, *, test: bool) -> Ready | Sent:
         )
     except ValueError:
         return Sent(NOT_MADE, None, CANNOT_BE_MADE)
-    send_id = store.record_send(TEST if test else REMINDER, via, now, now + timedelta(seconds=ttl))
-    if test:
-        store.note_test(now)
-    else:
-        store.mark_reminded(today, now)
+    # One transaction: a send is on record only with what holds off a second one.
+    send_id = store.begin_send(
+        TEST if test else REMINDER,
+        via,
+        now,
+        now + timedelta(seconds=ttl),
+        day=None if test else today,
+    )
     return Ready(request=request, send_id=send_id, device_id=device.device_id, today=today)
 
 
 def answer_kept(state: ApplicationState, ready: Ready, answer: PushAnswer, *, test: bool) -> None:
-    """The last step of a send, under the decision lock: keep the answer; take back the
-    day's reminder mark when a reminder was refused; and remove the device when the push
-    service says its subscription is gone, if it is still the one enrolled."""
-    store = kept(state)
-    store.record_answer(ready.send_id, answer.outcome, answer.reason)
-    if not test and answer.outcome == "refused":
-        store.clear_reminded(ready.today)
-    if answer.gone:
-        store.stop_if(ready.device_id)
+    """The last step of a send, under the decision lock, in one transaction: keep the
+    answer; take back the day's reminder mark when a reminder was refused; and remove the
+    device when the push service says its subscription is gone, if it is still the one
+    enrolled. A store that fails keeps none of the three and is raised."""
+    kept(state).keep_answer(
+        ready.send_id,
+        answer.outcome,
+        answer.reason,
+        unmark=ready.today if not test and answer.outcome == "refused" else None,
+        gone=ready.device_id if answer.gone else None,
+    )
 
 
 def said_of(kind: str, via: str, outcome: str, reason: str | None) -> str:
@@ -2213,9 +2295,10 @@ def said_of(kind: str, via: str, outcome: str, reason: str | None) -> str:
     return (APPLE_UNKNOWN if apples else SIMULATED_UNKNOWN).format(kind=kind)
 
 
-async def send_reminder(state: ApplicationState, *, test: bool) -> Sent:
+async def send_reminder(state: ApplicationState, *, test: bool, asking: str | None = None) -> Sent:
     """Send today's reminder, or a test message, to the enrolled device, and say what came
-    of it.
+    of it. A test is sent only when ``asking``, the device its press named, is the
+    enrolled one.
 
     A reminder is sent only when the rule says so: a device enrolled, a school day, a
     check-in pending with a row that can cause a reminder, and the day not reminded
@@ -2226,14 +2309,19 @@ async def send_reminder(state: ApplicationState, *, test: bool) -> Sent:
     refused reminder clears the day's mark, and a subscription that is gone removes the
     device if it is still the same one. A transport that fails, or a request that ends
     before its answer, leaves the answer unknown and the day reminded, so nothing is sent
-    twice.
+    twice. Each of the two steps under the lock is one transaction: a store that fails in
+    the first keeps nothing, hands nothing over and is raised; one that fails in the last
+    leaves the send as the first step kept it, and the answer says only that it is not
+    known, never that nothing was sent.
     """
     transport = state.push_transport
     if transport is None:
-        msg = "a push transport is made only on a check-in trial copy"
+        msg = "a push transport is made only where the check-in is served"
         raise RuntimeError(msg)
     async with state.decision_lock:
-        ready = await worker_to_the_end(lambda: prepared(state, transport.via, test=test))
+        ready = await worker_to_the_end(
+            lambda: prepared(state, transport.via, test=test, asking=asking)
+        )
     if isinstance(ready, Sent):
         return ready
     try:
@@ -2242,8 +2330,15 @@ async def send_reminder(state: ApplicationState, *, test: bool) -> Sent:
         # Logged by its kind alone: an error's words can hold the address it was sent to.
         logger.warning("a check-in message got no answer: %s", type(error).__name__)
         answer = PushAnswer("unknown", None, gone=False)
-    async with state.decision_lock:
-        await worker_to_the_end(lambda: answer_kept(state, ready, answer, test=test))
+    try:
+        async with state.decision_lock:
+            await worker_to_the_end(lambda: answer_kept(state, ready, answer, test=test))
+    except STORE_FAILED as error:
+        # The message was handed over and its answer could not be kept, so the send stands
+        # as it was kept before the hand-over, and that is what is said: the answer is not
+        # known. Logged by its kind alone.
+        logger.warning("a check-in answer could not be kept: %s", type(error).__name__)
+        answer = PushAnswer("unknown", None, gone=False)
     said = said_of(TEST if test else REMINDER, transport.via, answer.outcome, answer.reason)
     return Sent(SEND, answer.outcome, said)
 
@@ -2298,14 +2393,14 @@ async def sign_in_kept(request: Request, state: State) -> Response:
 
 @router.get(SCRIPT, include_in_schema=False)
 def script() -> Response:
-    """The script her week loads on a check-in trial copy. It holds no data, so a parent
+    """The script her week loads where the check-in is served. It holds no data, so a parent
     may read it too."""
     return Response(SCRIPT_FILE.read_bytes(), media_type="text/javascript")
 
 
 @router.get(STYLE, include_in_schema=False)
 def style() -> Response:
-    """The style of the check-in's pages, served only on a check-in trial copy. It holds
+    """The style of the check-in's pages, served only where the check-in is. It holds
     no data, so a parent may read it too."""
     return Response(STYLE_FILE.read_bytes(), media_type="text/css")
 

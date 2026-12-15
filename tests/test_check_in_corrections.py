@@ -27,6 +27,7 @@ from tests.support import (
     THEIRS,
     SetClock,
     fixture_settings,
+    one_word,
     signed_in,
     store_of,
     with_clock,
@@ -245,7 +246,7 @@ def test_saving_every_row_of_the_list_checks_nobody_in_until_the_lists_button_is
     assert tables(hers)["check_in_records"] == []
     assert on_her_week(hers)
     listed = hers.get(HOME, headers=PAGE)
-    assert "Finish check-in" in listed.text
+    assert one_word("Finish check-in") in listed.text
     assert "You&#39;re checked in" not in listed.text
     check_in(hers)
     assert not on_her_week(hers)

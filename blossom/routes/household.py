@@ -13,6 +13,7 @@ from blossom.dependencies import ApplicationState, get_application_state
 from blossom.household import SESSION_SECONDS, device_of, home_of, issue, role_for
 from blossom.principals import Principal
 from blossom.routes.forms import FormRoute
+from blossom.settings import Settings
 from blossom.templating import page_templates
 
 router = APIRouter(tags=["household"])
@@ -97,6 +98,14 @@ def sign_in(request: Request, state: State, next: str | None = None) -> Response
     return sign_in_page(request, next_path=next_place(next))
 
 
+def cookie_secure(request: Request, settings: Settings) -> bool:
+    """Whether the sign-in cookie this request sets or clears is marked secure: when the
+    request arrived over HTTPS, or on a check-in trial copy, whose cookie's name requires
+    the mark however a request arrived. Over a home network's plain HTTP it is left out,
+    since a browser would not send a secure cookie back."""
+    return settings.sign_in_cookie_secure or request.url.scheme == "https"
+
+
 def take_passphrase(
     request: Request,
     state: State,
@@ -138,7 +147,7 @@ def take_passphrase(
         httponly=True,
         samesite="lax",
         path="/",
-        secure=state.settings.sign_in_cookie_secure,
+        secure=cookie_secure(request, state.settings),
     )
     return response
 
@@ -154,10 +163,11 @@ router.add_api_route(
 
 
 @router.post("/sign-out", include_in_schema=False)
-def sign_out(state: State) -> Response:
-    """Forget who was here, on this device only."""
+def sign_out(request: Request, state: State) -> Response:
+    """Forget who was here, on this device only. The cookie is cleared with the mark it
+    would be set with over the same connection."""
     response = RedirectResponse("/sign-in", status_code=status.HTTP_303_SEE_OTHER)
     response.delete_cookie(
-        state.settings.sign_in_cookie, path="/", secure=state.settings.sign_in_cookie_secure
+        state.settings.sign_in_cookie, path="/", secure=cookie_secure(request, state.settings)
     )
     return response

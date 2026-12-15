@@ -2825,7 +2825,7 @@ def student_page(
     check_in: "CheckInDrawn | None" = None,
 ) -> HTMLResponse:
     """Render her page. ``problem`` is what an action could not do, said once at the top.
-    ``check_in``, handed in only on a check-in trial copy, works out what the page shows of
+    ``check_in``, handed in only where the check-in is served, works out what the page shows of
     today's check-in, from a reading of its own made as the page is drawn.
 
        ``refreshed`` says when the page was last asked for; ``card`` is what one
@@ -4375,16 +4375,17 @@ class Origin:
 
 
 CHECK_IN_PAGE: Final = "check_in_page"
-"""Where the application keeps, on a check-in trial copy alone, what draws today's check-in
-on her week: called with the request, the state, the page's reading of the record and the
-day. Absent anywhere else, and then her week shows no check-in and reads nothing for one."""
+"""Where the application keeps, only where the check-in is served, what draws today's
+check-in on her week: called with the request, the state, the page's reading of the record
+and the day. Absent anywhere else, and then her week shows no check-in and reads nothing
+for one."""
 CheckInDrawn = Callable[[date], Mapping[str, object]]
 """What works out the check-in's part of her week for the household day it is handed."""
 
 
 def check_in_drawn(request: Request, state: ApplicationState) -> CheckInDrawn | None:
-    """What draws today's check-in on her week for this request, or ``None``: on a check-in
-    trial copy, for anyone but a parent."""
+    """What draws today's check-in on her week for this request, or ``None``: where the
+    check-in is served, for anyone but a parent."""
     draws = getattr(request.app.state, CHECK_IN_PAGE, None)
     if draws is None or viewer_of(request) == "parent":
         return None

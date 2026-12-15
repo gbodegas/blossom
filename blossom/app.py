@@ -32,6 +32,7 @@ from blossom.household import HouseholdGate
 from blossom.routes import (
     captures,
     check_in,
+    check_in_parent,
     check_in_trial_page,
     grades,
     hand_in,
@@ -293,12 +294,15 @@ def create_app(
     # answers as a missing one.
     if resolved.screenshot_import:
         app.include_router(imports.router)
-    # Off, the check-in trial has no routes either, and her week is handed nothing to draw
-    # a check-in with.
-    if resolved.check_in_trial:
+    # Off, the check-in has no routes either, and her week is handed nothing to draw a
+    # check-in with. The parent's page of its reminders is mounted with it. The trial page
+    # and its controls are mounted under the trial alone.
+    if resolved.check_in_served:
         app.include_router(check_in.router)
-        app.include_router(check_in_trial_page.router)
+        app.include_router(check_in_parent.router)
         setattr(app.state, student.CHECK_IN_PAGE, check_in.her_week)
+    if resolved.check_in_trial:
+        app.include_router(check_in_trial_page.router)
     app.include_router(verifier.router)
     app.add_exception_handler(FormUnreadable, unreadable_form(resolved.page_marks))
     app.add_exception_handler(grades.NotOnThisComputer, grades.refused_here(resolved.page_marks))

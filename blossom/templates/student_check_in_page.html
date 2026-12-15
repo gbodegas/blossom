@@ -1,8 +1,8 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
 {#- Copyright (C) 2026 Gerardo Bodegas Martinez -#}
 {#
-  The pages of the daily homework check-in, drawn only on a check-in trial
-  copy and only for her: today's list under whatever stands over it, the page
+  The pages of the daily homework check-in, drawn only where the check-in is
+  served and only for her: today's list under whatever stands over it, the page
   for a press the store failed under, and the answer the trial page drops.
 
   The list is one ordinary form whose only button is the one in the bar at the
@@ -31,7 +31,10 @@
   The line over the heading says what came of one save. Its Undo is a form of
   its own, which names the save and its homework. Every sentence that depends
   on the record or on a press is handed in from Python; the fixed words of
-  links are written here.
+  links are written here. The macro whole writes handed-in words with each
+  "check-in" inside a span that never wraps, so the word is not broken at its
+  hyphen. The button under the list holds its words in one plain span, so they
+  stay one run of text inside the button.
 
   The page's script is handed everything it says and every address it asks in
   data attributes: a card's form carries the notes that come and go as she
@@ -45,14 +48,15 @@
 #}
 {% extends "base.html" %}
 {% block title %}Blossom - Check-in{% endblock %}
-{% macro heading(words, look="") %}<h1 id="check-in-title"{% if look %} class="{{ look }}"{% endif %} tabindex="-1" autofocus>{{ words }}</h1>{% endmacro %}
+{%- macro whole(words) -%}{%- for cased in words.split("Check-in") -%}{%- if not loop.first -%}<span class="one-word">Check-in</span>{%- endif -%}{%- for piece in cased.split("check-in") -%}{%- if not loop.first -%}<span class="one-word">check-in</span>{%- endif -%}{{- piece -}}{%- endfor -%}{%- endfor -%}{%- endmacro -%}
+{% macro heading(words, look="") %}<h1 id="check-in-title"{% if look %} class="{{ look }}"{% endif %} tabindex="-1" autofocus>{{ whole(words) }}</h1>{% endmacro %}
 {% macro carried() %}{% for name, value in hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}{% endmacro %}
 {% macro chips_of(chips) %}{% for chip in chips %}<span class="chip chip-{{ chip.look }}">{{ chip.words }}</span>{% endfor %}{% endmacro %}
 {% macro unknown_states() %}<template id="check-in-states"{% for name, value in states.items() %} data-{{ name }}="{{ value }}"{% endfor %}{% if lines %} data-answer-lines="{{ lines }}"{% endif %}></template>{% endmacro %}
 {% macro left_out() %}
   {% if unreadable %}
     <ul class="check-in-rows left-out">
-      {% for title in unreadable %}<li class="check-in-row"><span class="what"><span class="title">{{ title }}</span><span class="facts">{{ cannot_read_one }}</span></span></li>{% endfor %}
+      {% for title in unreadable %}<li class="check-in-row"><span class="what"><span class="title">{{ title }}</span><span class="facts">{{ whole(cannot_read_one) }}</span></span></li>{% endfor %}
     </ul>
   {% endif %}
 {% endmacro %}
@@ -80,7 +84,7 @@
     <{% if finish %}form method="post" action="{{ actions.finish }}"{% else %}div{% endif %} class="check-in-form">
       {% if finish %}{{ carried() }}{% endif %}
       {% if over.flower %}<div class="result"><img class="still-flower" src="/static/mark.svg" alt="" width="88" height="66">{{ heading(over.title) }}<p class="time">{{ over.time }}</p></div>{% else %}{{ heading(over.title, "sentence" if over.sentence else "") }}{% endif %}
-      {% for words in over.says %}<p class="says">{{ words }}</p>{% endfor %}
+      {% for words in over.says %}<p class="says">{{ whole(words) }}</p>{% endfor %}
       {% if rows %}
         <ul class="check-in-rows check-in-list">
           {% for row in rows %}
@@ -92,7 +96,7 @@
       {% if not over.bare %}
         {% if not over.flower %}<p class="find"><a href="{{ week }}">Find homework by week</a></p>{% endif %}
         <div class="check-in-bar">
-          {% if finish %}<button type="submit" class="check-in-button {% if filled %}filled{% else %}outlined{% endif %}">{{ finish }}</button>{% else %}<a class="check-in-button filled" href="{{ week }}">Back to my week</a>{% endif %}
+          {% if finish %}<button type="submit" class="check-in-button {% if filled %}filled{% else %}outlined{% endif %}"><span>{{ whole(finish) }}</span></button>{% else %}<a class="check-in-button filled" href="{{ week }}">Back to my week</a>{% endif %}
         </div>
       {% endif %}
     </{% if finish %}form{% else %}div{% endif %}>

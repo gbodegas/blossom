@@ -550,9 +550,10 @@ def answers_digest(
     return hashlib.sha256(said.encode("utf-8")).hexdigest()
 
 
-ALREADY_HAS_LABEL: Final = b"blossom/check-in/already-has"
+ALREADY_HAS_LABEL: Final = b"\xffblossom/check-in/already-has"
 """The label the key that signs "Blossom already has this" is drawn under, its own, so it
-signs nothing else and nothing else signs with it."""
+signs nothing else and nothing else signs with it. Its first byte is never valid UTF-8, and
+a passphrase always is, so no sign-in key is drawn from the same input."""
 
 
 def already_has_key(secret: bytes) -> bytes:

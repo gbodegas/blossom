@@ -1,8 +1,8 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
 {#- Copyright (C) 2026 Gerardo Bodegas Martinez -#}
 {#
-  The daily homework check-in on her week, drawn only on a check-in trial copy
-  and only for her. Her week includes this file twice, each time behind a guard
+  The daily homework check-in on her week, drawn only where the check-in is
+  served and only for her. Her week includes this file twice, each time behind a guard
   that writes nothing when the page was handed no check-in: once under the
   page's problem line, for the check-in's card, and once at the end of Today,
   for the reminders controls.
@@ -11,18 +11,26 @@
   link to the list, which reads Start, or Finish check-in when every homework
   on the list is there only because she saved it today. The link records
   nothing. Once she is checked in, one link says the time and opens the list. Every
-  sentence here is handed in, so each is written once, in Python. The status
+  sentence here is handed in, so each is written once, in Python. The macro
+  whole writes such words with each "check-in" inside a span that never wraps,
+  and the card's link holds its words in one plain span. The status
   answer draws the card alone, as the part "card", for the page's script to
   put in the card's place.
+
+  Send me a test and Stop reminders are the enrolled device's alone. The page's
+  script hides both on any other device. With scripts off the Stop form stays,
+  and its press stops nothing: her week then says, in the line handed in as
+  not_stopped, that reminders were not stopped and how to stop them.
 #}
+{%- macro whole(words) -%}{%- for cased in words.split("Check-in") -%}{%- if not loop.first -%}<span class="one-word">Check-in</span>{%- endif -%}{%- for piece in cased.split("check-in") -%}{%- if not loop.first -%}<span class="one-word">check-in</span>{%- endif -%}{{- piece -}}{%- endfor -%}{%- endfor -%}{%- endmacro -%}
 {%- macro card_of(check_in) -%}
       {%- if check_in.card -%}
         <section class="check-in-card" aria-labelledby="check-in-waiting">
-          <h2 id="check-in-waiting">{{ check_in.card.title }}</h2>
-          <a class="check-in-button filled" href="{{ check_in.card.start }}">{{ check_in.card.reads }}</a>
+          <h2 id="check-in-waiting">{{ whole(check_in.card.title) }}</h2>
+          <a class="check-in-button filled" href="{{ check_in.card.start }}"><span>{{ whole(check_in.card.reads) }}</span></a>
         </section>
       {%- elif check_in.not_possible -%}
-        <p class="note" id="check-in-line">{{ check_in.not_possible }}</p>
+        <p class="note" id="check-in-line">{{ whole(check_in.not_possible) }}</p>
       {%- elif check_in.checked_in -%}
         <p class="note" id="check-in-line"><a href="{{ check_in.checked_in.href }}">{{ check_in.checked_in.said }}</a></p>
       {%- endif -%}
@@ -41,6 +49,7 @@
     <h3>Reminders</h3>
     {% if r.enrolled %}
       <p class="note" id="reminders-said" role="status">{{ r.on }}</p>
+      {% if r.not_stopped %}<p class="note" id="reminders-not-stopped" role="status">{{ r.not_stopped }}</p>{% endif %}
       <div class="actions">
         <button type="button" class="secondary" id="remind-me" hidden>Remind me on this device instead</button>
         <button type="button" class="secondary" id="send-test">Send me a test</button>

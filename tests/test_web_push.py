@@ -102,7 +102,7 @@ RFC8292_KEY = (
     "BA1Hxzyi1RUM1b5wjxsn7nGxAszw2u61m164i3MrAIxHF6YK5h4SDYic-dRuU_RCPCfA5aq9ojSwk5Y2EmClBPs"
 )
 
-ADDRESS = "https://blossom.example.test/student/due-this-week?check_in=open#check-in"
+ADDRESS = "https://blossom.example.test/student/check-in"
 ENDPOINT = "https://web.push.apple.com/QEndpointPathSentinel9"
 ELSEWHERE = "https://push.example.net/p/ElsewherePathSentinel7"
 SUBJECT = "mailto:push@example.com"
@@ -388,13 +388,13 @@ def test_the_reminder_is_these_exact_bytes_with_a_badge_and_without() -> None:
     assert with_badge == (
         b'{"web_push":8030,"notification":{"title":"Time for your check-in",'
         b'"body":"Check your homework list.",'
-        b'"navigate":"https://blossom.example.test/student/due-this-week?check_in=open#check-in"},'
+        b'"navigate":"https://blossom.example.test/student/check-in"},'
         b'"app_badge":"1"}'
     )
     assert without == (
         b'{"web_push":8030,"notification":{"title":"Time for your check-in",'
         b'"body":"Check your homework list.",'
-        b'"navigate":"https://blossom.example.test/student/due-this-week?check_in=open#check-in"}}'
+        b'"navigate":"https://blossom.example.test/student/check-in"}}'
     )
     read: dict[str, Any] = json.loads(with_badge)
     assert list(read) == ["web_push", "notification", "app_badge"]
@@ -429,10 +429,10 @@ def test_the_reminder_refuses_an_address_that_is_not_absolute_https(navigate: st
 
 
 def test_the_check_in_address_joins_an_https_origin_and_the_one_path() -> None:
-    assert web_push.CHECK_IN_PATH == "/student/due-this-week?check_in=open#check-in"
+    assert web_push.CHECK_IN_PATH == "/student/check-in"
     assert web_push.check_in_address("https://blossom.example.test") == ADDRESS
     assert web_push.check_in_address("https://127.0.0.1:8001") == (
-        "https://127.0.0.1:8001/student/due-this-week?check_in=open#check-in"
+        "https://127.0.0.1:8001/student/check-in"
     )
     assert web_push.reminder_message(
         web_push.check_in_address("https://blossom.example.test"), badge=False

@@ -57,8 +57,9 @@ COOKIE: Final = HOUSEHOLD_COOKIE
 """The household's sign-in cookie. A check-in trial copy reads ``TRIAL_COOKIE`` in its
 place; ``Settings.sign_in_cookie`` names the one in use."""
 SIGN_INS_END_ATTRIBUTE: Final = "check_in_sign_ins_end_before"
-"""Where the application keeps, while the check-in trial is on, the reader of the time
-before which her sign-ins have ended."""
+"""Where the application keeps, wherever the check-in's store is open, the reader of the
+time before which her sign-ins have ended. The gate reads it only while the check-in trial
+is on."""
 SESSION_SECONDS: Final = 30 * 24 * 60 * 60
 """A sign-in lasts a month, then asks again."""
 SECRET_LENGTH: Final = 64
@@ -602,12 +603,12 @@ class HouseholdGate(BaseHTTPMiddleware):
         return None if earliest is None else {Principal.STUDENT: earliest}
 
     async def check_in_press_kept(self, request: Request) -> Response | None:
-        """On a check-in trial copy, the sign-in page that keeps what a press of the
+        """Where the check-in is served, the sign-in page that keeps what a press of the
         check-in's own form carried, for a browser's press that met no sign-in; ``None``
-        for every other press, and always with the trial off, when nothing is read and the
-        check-in's routes are not looked at. The press is not carried out: the answer is
-        made here, before any route, so nothing was written."""
-        if not self.settings.check_in_trial:
+        for every other press, and always with the check-in and its trial off, when nothing
+        is read and the check-in's routes are not looked at. The press is not carried out:
+        the answer is made here, before any route, so nothing was written."""
+        if not self.settings.check_in_served:
             return None
         # Read here and not at the top: the check-in's routes read this module.
         from blossom.routes.check_in import sign_in_keeping
@@ -633,7 +634,7 @@ class HouseholdGate(BaseHTTPMiddleware):
             if wants_a_page(request):
                 # A page asked for is brought back afterward, the whole address,
                 # query included. A form cannot be sent again by a sign-in, so
-                # it leads to the sign-in page alone. On a check-in trial copy a
+                # it leads to the sign-in page alone. Where the check-in is served a
                 # press of the check-in's own form is answered with the sign-in
                 # page that keeps its fields.
                 if request.method != "GET":

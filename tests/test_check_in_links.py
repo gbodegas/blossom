@@ -34,6 +34,7 @@ from tests.support import (
     THEIRS,
     SetClock,
     fixture_settings,
+    one_word,
     signed_in,
     state_of,
     store_of,
@@ -376,7 +377,7 @@ def not_possible(client: TestClient) -> Response:
     records._connection.execute("UPDATE hand_in_events SET state = 'invalid-state'")
     records._connection.commit()
     page = opening(client)
-    assert routes.NOT_POSSIBLE in page.text
+    assert one_word(routes.NOT_POSSIBLE) in page.text
     return page
 
 

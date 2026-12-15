@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Gerardo Bodegas Martinez
 /*
-  The homework check-in's script, loaded only on a check-in trial copy: on her
-  week and on every page of the check-in. Each page works with this file
-  absent, except that enrolling a device needs it: a browser's push
-  subscription can only be made by a script.
+  The homework check-in's script, loaded only where the check-in is served: on
+  her week and on every page of the check-in. Each page works with this file
+  absent, except that enrolling a device needs it, and so do a test and a stop
+  of its reminders: a browser's push subscription can only be made, and named,
+  by a script.
 
   It decides nothing. Every rule is the server's, applied again to whatever a
   form sends, and every sentence and address used here is read from the page
@@ -12,7 +13,15 @@
 
   On her week it asks for the check-in's status when the page is shown and
   when it comes back into view, puts the check-in's card as the server draws
-  it in place of the one on the page, and sets or clears the app's badge.
+  it in place of the one on the page, and sets or clears the app's badge. Her
+  check-in list asks the same and sets or clears the badge alone.
+
+  Every request for the status and every press about reminders names this
+  device in one header, by the digest of its push subscription's address. The
+  server lets only the enrolled device send itself a test or stop its
+  reminders, so on any other device both controls are hidden. A device is
+  enrolled only by her press of the button that says so: nothing else here
+  subscribes or sends a subscription.
 
   On a homework's card it keeps the inputs the way one answer leaves them: the
   square and its opposite clear each other, so do the two turn-in rows, a
@@ -64,6 +73,37 @@
       Promise.resolve(asked).catch(() => null),
       new Promise((done) => setTimeout(() => done(null), WAIT)),
     ]);
+  const subscription = async () =>
+    window.pushManager ? window.pushManager.getSubscription() : null;
+  // The headers that name this device: the SHA-256 of its push subscription's
+  // address, in hex. A device with no subscription names none.
+  const named = async () => {
+    const headers = {};
+    const mine = await subscription();
+    if (!mine) return headers;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(mine.endpoint));
+    headers["X-Check-In-Device"] = Array.from(new Uint8Array(digest), (octet) =>
+      octet.toString(16).padStart(2, "0"),
+    ).join("");
+    return headers;
+  };
+  // The status answer for this device, or null when the server gives none.
+  const statusAt = async (address) => {
+    const headers = await named();
+    const answer = await fetch(address, { headers, credentials: "same-origin" });
+    return answer.status === 200 ? answer.json() : null;
+  };
+  // Her check-in list: the app's badge, set or cleared from the status answer.
+  const listBadge = async () => {
+    const list = document.querySelector('.check-in[data-kind="list"]');
+    if (!list || !list.dataset.status) return;
+    try {
+      const status = await statusAt(list.dataset.status);
+      if (status) showBadge(status.badge);
+    } catch (error) {
+      // An answer that fails leaves the badge as it was.
+    }
+  };
   const made = (tag, look, text) => {
     const element = document.createElement(tag);
     if (look) element.className = look;
@@ -91,27 +131,22 @@
     const standalone = () =>
       navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
     const canSubscribe = () => standalone() && Boolean(window.pushManager);
-    const subscription = async () =>
-      window.pushManager ? window.pushManager.getSubscription() : null;
-    const hex = async (text) => {
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-      return Array.from(new Uint8Array(digest), (octet) => octet.toString(16).padStart(2, "0")).join("");
-    };
 
     const refresh = async () => {
       try {
-        const headers = {};
-        const mine = await subscription();
-        if (mine) headers["X-Check-In-Device"] = await hex(mine.endpoint);
-        const answer = await fetch(place.dataset.status, { headers, credentials: "same-origin" });
-        if (answer.status !== 200) return;
-        const status = await answer.json();
+        const status = await statusAt(place.dataset.status);
+        if (!status) return;
         if (typeof status.block === "string") {
           const drawn = document.createElement("template");
           drawn.innerHTML = status.block;
           if (drawn.innerHTML !== place.innerHTML) place.innerHTML = status.block;
         }
-        if (status.enrolled && !status.this_device && remindButton && testButton) {
+        // A test and a stop are the enrolled device's alone: any other device
+        // is shown neither, and is offered to take the enrolled one's place.
+        const others = Boolean(status.enrolled && !status.this_device);
+        if (testButton) testButton.hidden = others;
+        if (stopForm) stopForm.hidden = others;
+        if (others && remindButton && testButton) {
           say(words.other);
           remindButton.hidden = false;
         }
@@ -123,10 +158,11 @@
 
     const post = async (address, body) => {
       try {
+        const device = await named();
         const answer = await fetch(address, {
           method: "POST",
           credentials: "same-origin",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          headers: { ...device, "Content-Type": "application/json", Accept: "application/json" },
           body: body ? JSON.stringify(body) : undefined,
         });
         const read = await answer.json();
@@ -428,6 +464,7 @@
       root.replaceWith(next);
       pages(next);
       land(next);
+      listBadge();
     };
     // The sign-in ended, and the server asked who is there before anything
     // ran. A card's form goes plainly to its own address, which writes
@@ -503,6 +540,12 @@
   };
 
   week();
+  // The list asks when it is shown, from the browser's own keeping too, and
+  // when it comes back into view. On any other page this does nothing.
+  window.addEventListener("pageshow", listBadge);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") listBadge();
+  });
   const root = document.querySelector(".check-in[data-kind]");
   if (root) pages(root);
 })();

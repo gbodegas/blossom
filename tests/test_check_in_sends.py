@@ -69,7 +69,7 @@ AUTH = bytes(range(16))
 REMIND = "/student/check-in/remind"
 TEST = "/student/check-in/test"
 SCRIPT = "/student/check-in/script.js"
-SCRIPT_SHA256 = "c037fa99f0d4effedfea63439ab248c114c625d6a11fd57a67d60da179e6ce45"
+SCRIPT_SHA256 = "9cbbef81bb3c01ba23c822dc67f9145a31bdd0f28a9c81d33699fa6c147d0a9a"
 """The script as served. When it changes, run the browser journeys of the check-in again,
 then pin the new value."""
 MURAL = Assignment(
@@ -96,6 +96,9 @@ def point(key: ec.EllipticCurvePrivateKey) -> bytes:
 P256DH = padless(point(DEVICE_KEY))
 SUBSCRIPTION = {"endpoint": ENDPOINT, "p256dh": P256DH, "auth": padless(AUTH)}
 """What the made-up device's subscription gives when she enrolls it."""
+THIS_DEVICE = {routes.DEVICE_HEADER: device_id_of(ENDPOINT)}
+"""How the made-up device's script names it on a press that only the enrolled device may
+make."""
 
 
 def opened(body: bytes) -> bytes:
@@ -242,7 +245,7 @@ def test_the_reminder_is_the_declarative_message_with_a_badge_sent_once(
         b'{"web_push":8030,"notification":{"title":"Time for your check-in",'
         b'"body":"Check your homework list.",'
         b'"navigate":"https://blossom.example.test:8001'
-        b'/student/due-this-week?check_in=open#check-in"},'
+        b'/student/check-in"},'
         b'"app_badge":"1"}'
     )
     headers = headers_of(request)
@@ -301,11 +304,11 @@ def test_only_the_enrolled_device_is_answered_a_badge(hers: TestClient) -> None:
 
 
 def test_a_test_message_has_no_badge_and_goes_once_a_minute(hers: TestClient) -> None:
-    none = hers.post(TEST)
+    none = hers.post(TEST, headers=THIS_DEVICE)
     assert none.status_code == 409
     assert none.json() == {"said": "Reminders are off for this device."}
     enrolled(hers)
-    first = hers.post(TEST)
+    first = hers.post(TEST, headers=THIS_DEVICE)
     assert first.status_code == 200
     assert first.json() == {
         "said": "Simulated: nothing was sent to Apple, and no test will arrive."
@@ -316,7 +319,7 @@ def test_a_test_message_has_no_badge_and_goes_once_a_minute(hers: TestClient) ->
         "notification": {
             "title": "Time for your check-in",
             "body": "Check your homework list.",
-            "navigate": f"{OPENS_AT}/student/due-this-week?check_in=open#check-in",
+            "navigate": f"{OPENS_AT}/student/check-in",
         },
     }
     headers = headers_of(request)
@@ -328,7 +331,7 @@ def test_a_test_message_has_no_badge_and_goes_once_a_minute(hers: TestClient) ->
         "Authorization": headers["Authorization"],
     }
     assert kept(hers).day(TODAY).reminded_at is None
-    soon = hers.post(TEST)
+    soon = hers.post(TEST, headers=THIS_DEVICE)
     assert soon.status_code == 429
     assert soon.json() == {
         "said": "The last test was less than a minute ago. Try again in a minute."
@@ -342,7 +345,7 @@ def test_a_test_the_service_refuses_or_never_answers_is_never_called_sent(
 ) -> None:
     enrolled(hers)
     with_transport(hers, StandInTransport([PushAnswer("unknown", None, gone=False)]))
-    unknown = hers.post(TEST)
+    unknown = hers.post(TEST, headers=THIS_DEVICE)
     assert unknown.status_code == 200
     assert unknown.json() == {
         "said": "Simulated: the test got no answer. Nothing was sent to Apple."
@@ -429,12 +432,12 @@ def test_a_message_opens_the_set_address_whoever_presses_and_wherever_from(
             hers.app, base_url=origin, follow_redirects=False, headers={"Origin": origin}
         )
         signed_in(device, passphrase)
-        assert device.post(press).status_code in (200, 303)
+        assert device.post(press, headers=THIS_DEVICE).status_code in (200, 303)
     opened_at = [
         json.loads(opened(request.body))["notification"]["navigate"]
         for request in stand_in(hers).sent
     ]
-    assert opened_at == [f"{OPENS_AT}/student/due-this-week?check_in=open#check-in"] * 2
+    assert opened_at == [f"{OPENS_AT}/student/check-in"] * 2
 
 
 @pytest.mark.parametrize(
@@ -494,7 +497,7 @@ def test_every_answer_names_apple_or_says_it_was_simulated(
         kept(hers).enroll(ENDPOINT, P256DH, padless(AUTH), FOUR_O_CLOCK)
         assert hers.portal is not None
         sent: routes.Sent = hers.portal.call(
-            partial(routes.send_reminder, state_of(hers), test=test)
+            partial(routes.send_reminder, state_of(hers), test=test, asking=device_id_of(ENDPOINT))
         )
         assert sent.said == said
         assert kept(hers).sends()[0].via == transport.via
@@ -514,7 +517,7 @@ def test_no_log_line_of_a_whole_run_holds_an_address_a_key_a_token_or_homework(
         today=date(2026, 8, 18),
     )
     enrolled(hers)
-    assert hers.post(TEST).status_code == 200
+    assert hers.post(TEST, headers=THIS_DEVICE).status_code == 200
     simulated = headers_of(stand_in(hers).sent[0])["Authorization"]
     tokens: list[str] = []
 
@@ -621,7 +624,7 @@ def test_both_messages_leave_this_machine_in_a_form_apple_documents_with_one_tok
 
     with_transport(hers, ApplePushTransport(transport=httpx.MockTransport(service)))
 
-    test = hers.post(TEST)
+    test = hers.post(TEST, headers=THIS_DEVICE)
     at(hers, FOUR_O_CLOCK + timedelta(minutes=5))
     sent = reminder(hers)
 
@@ -648,7 +651,7 @@ def test_the_judge_above_refuses_what_apple_says_it_refuses(
     hers: TestClient, changed: dict[str, str], reason: str
 ) -> None:
     enrolled(hers)
-    assert hers.post(TEST).status_code == 200
+    assert hers.post(TEST, headers=THIS_DEVICE).status_code == 200
     (made,) = stand_in(hers).sent
     public_key = web_push.public_key_text(web_push.key_from_text(state_of(hers).push_key or ""))
 
@@ -677,7 +680,7 @@ def test_one_token_serves_a_trial_copy_for_eleven_hours_and_is_then_renewed(
         timedelta(hours=11, minutes=1),
     ):
         at(hers, FOUR_O_CLOCK + later)
-        assert hers.post(TEST).status_code == 200, later
+        assert hers.post(TEST, headers=THIS_DEVICE).status_code == 200, later
 
     first, second, third, fourth, fifth = [
         headers_of(request)["Authorization"] for request in stand_in(hers).sent
@@ -702,12 +705,12 @@ def test_a_press_that_hands_nothing_over_makes_no_token(
 
     monkeypatch.setattr(web_push, "vapid_authorization", counted)
 
-    assert hers.post(TEST).status_code == 409
+    assert hers.post(TEST, headers=THIS_DEVICE).status_code == 409
     assert reminder(hers).decision == rules.NO_DEVICE
     assert made == []
     enrolled(hers)
-    assert hers.post(TEST).status_code == 200
-    assert hers.post(TEST).status_code == 429
+    assert hers.post(TEST, headers=THIS_DEVICE).status_code == 200
+    assert hers.post(TEST, headers=THIS_DEVICE).status_code == 429
     assert reminder(hers).decision == rules.SEND
     assert reminder(hers).decision == rules.ALREADY_REMINDED
     assert made == ["https://web.push.apple.com"]
