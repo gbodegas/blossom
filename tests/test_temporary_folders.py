@@ -26,6 +26,7 @@ OWNER_ONLY = 0o700
 REPOSITORY = pathlib.Path(__file__).resolve().parent.parent
 
 _folders_so_far: list[pathlib.Path] = []
+_modes_asked: dict[str, int] = {}
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -36,7 +37,9 @@ def _the_base_folder_is_never_listed(
 
     The fixture is module-wide, so it is in place before each test's own
     ``tmp_path`` is made: a ``tmp_path`` that numbered its folder by listing the
-    base folder, by whatever route, would fail here before the test starts.
+    base folder, by whatever route, would fail here before the test starts. It
+    also notes the mode each new folder is asked for, which Windows does not
+    report back through ``stat``.
     """
     base = tmp_path_factory.getbasetemp()
 
@@ -49,9 +52,18 @@ def _the_base_folder_is_never_listed(
 
         return listing
 
+    real_mkdir = os.mkdir
+
+    def asking(
+        path: str | os.PathLike[str], mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> None:
+        _modes_asked[os.fspath(path)] = mode
+        real_mkdir(path, mode, dir_fd=dir_fd)
+
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(os, "scandir", refusing(os.scandir))
         patch.setattr(os, "listdir", refusing(os.listdir))
+        patch.setattr(os, "mkdir", asking)
         yield
 
 
@@ -75,7 +87,9 @@ def test_a_test_gets_an_empty_private_folder_inside_the_base_folder(
     assert tmp_path.is_dir()
     assert list(tmp_path.iterdir()) == []
     assert tmp_path.parent == tmp_path_factory.getbasetemp()
-    assert tmp_path.stat().st_mode & 0o777 == OWNER_ONLY
+    assert _modes_asked[str(tmp_path)] == OWNER_ONLY
+    if os.name == "posix":
+        assert tmp_path.stat().st_mode & 0o777 == OWNER_ONLY
     expected = re.sub(r"[\W]", "_", request.node.name)[:30] + "-"
     assert tmp_path.name.startswith(expected)
     assert tmp_path.name.removeprefix(expected).isdecimal()
@@ -113,7 +127,9 @@ def test_a_folder_is_made_without_listing_a_crowded_base_folder(
     assert made == base.resolve() / f"a_test_with_a_case_-{CROWD}"
     assert made.is_dir()
     assert list(made.iterdir()) == []
-    assert made.stat().st_mode & 0o777 == OWNER_ONLY
+    assert _modes_asked[str(made)] == OWNER_ONLY
+    if os.name == "posix":
+        assert made.stat().st_mode & 0o777 == OWNER_ONLY
     assert len(os.listdir(base)) == CROWD + 1
 
 
