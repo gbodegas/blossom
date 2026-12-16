@@ -5556,8 +5556,10 @@ def refuse_other_retention(policy: str) -> None:
     ``pyproject.toml`` sets no ``tmp_path_retention_policy``, so pytest's
     default ``all`` applies and its own ``tmp_path`` removes nothing after a
     test. The suite's ``tmp_path`` in ``tests/conftest.py`` removes nothing
-    either. Under ``failed`` or ``none`` that would not be what the
-    setting asks for, so the test fails here and says why.
+    either. Under ``failed`` pytest would remove a passed test's folder, which
+    the suite's fixture does not do, and ``none`` changes how many earlier runs
+    pytest keeps. Rather than follow either in part, any policy but ``all``
+    stops the test here and says why.
     """
     if policy != "all":
         pytest.fail(

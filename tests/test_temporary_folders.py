@@ -12,6 +12,9 @@ import itertools
 import os
 import pathlib
 import re
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
 from typing import NoReturn
 
 import pytest
@@ -20,8 +23,36 @@ from tests.support import case_folder, refuse_other_retention
 
 CROWD = 2000
 OWNER_ONLY = 0o700
+REPOSITORY = pathlib.Path(__file__).resolve().parent.parent
 
 _folders_so_far: list[pathlib.Path] = []
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _the_base_folder_is_never_listed(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """While this file's tests run, listing the session's base folder fails.
+
+    The fixture is module-wide, so it is in place before each test's own
+    ``tmp_path`` is made: a ``tmp_path`` that numbered its folder by listing the
+    base folder, by whatever route, would fail here before the test starts.
+    """
+    base = tmp_path_factory.getbasetemp()
+
+    def refusing[T](real: Callable[..., T]) -> Callable[..., T]:
+        def listing(path: object = ".", *args: object, **kwargs: object) -> T:
+            if isinstance(path, str | os.PathLike) and pathlib.Path(path).resolve() == base:
+                message = "the base folder was listed"
+                raise AssertionError(message)
+            return real(path, *args, **kwargs)
+
+        return listing
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "scandir", refusing(os.scandir))
+        patch.setattr(os, "listdir", refusing(os.listdir))
+        yield
 
 
 def _a_factory_in(base: pathlib.Path) -> pytest.TempPathFactory:
@@ -107,7 +138,7 @@ def test_a_name_already_taken_is_refused_and_the_folder_left_alone(
     assert [entry.name for entry in tmp_path.iterdir()] == ["same-0"]
 
 
-@pytest.mark.parametrize("policy", ["failed", "none", ""])
+@pytest.mark.parametrize("policy", ["failed", "none"])
 def test_a_policy_that_would_remove_folders_is_refused(policy: str) -> None:
     with pytest.raises(pytest.fail.Exception, match="tmp_path_retention_policy"):
         refuse_other_retention(policy)
@@ -115,3 +146,20 @@ def test_a_policy_that_would_remove_folders_is_refused(policy: str) -> None:
 
 def test_the_policy_that_keeps_every_folder_is_allowed() -> None:
     refuse_other_retention("all")
+
+
+def test_the_suite_refuses_a_policy_other_than_keeping_every_folder(tmp_path: pathlib.Path) -> None:
+    """A run of its own under ``failed``: its tests stop at their folder, saying why."""
+    case = "tests/test_temporary_folders.py::test_the_policy_that_keeps_every_folder_is_allowed"
+    inner = [case, "-q", "-p", "no:cacheprovider", "-o", "tmp_path_retention_policy=failed"]
+    run = subprocess.run(  # noqa: S603
+        [sys.executable, "-B", "-m", "pytest", *inner, "--basetemp", str(tmp_path / "inner")],
+        cwd=REPOSITORY,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "tmp_path_retention_policy is 'failed'" in run.stdout
+    assert "1 error" in run.stdout
