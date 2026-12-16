@@ -17,15 +17,14 @@ function fixture gives each test a temporary folder to keep its state in.
 Each test's temporary folder is made here too, by name and counter, so that
 making one never reads the folders made before it.
 
-Only fixtures live here, and the two functions the temporary folder fixture
-calls. Helpers are in ``tests/support.py``: importing from a conftest makes the
-same file reachable under two module names, which mypy rejects.
+Only fixtures live here. Helpers are in ``tests/support.py``: importing from a
+conftest makes the same file reachable under two module names, which mypy
+rejects.
 """
 
 import itertools
 import os
 import pathlib
-import re
 from collections.abc import Iterator
 
 import pytest
@@ -33,41 +32,15 @@ import pytest
 from blossom import settings as settings_module
 from blossom.settings import enforce_local_only_tracing, get_settings
 from tests.state_guard import RUNTIME_PATH_VARIABLES, StateGuard
-from tests.support import FIXTURE_TIMEZONE, FIXTURES, hosted_tracer_attached
-
-LONGEST_FOLDER_NAME = 30
+from tests.support import (
+    FIXTURE_TIMEZONE,
+    FIXTURES,
+    case_folder,
+    hosted_tracer_attached,
+    refuse_other_retention,
+)
 
 _folders_made = itertools.count()
-
-
-def refuse_other_retention(policy: str) -> None:
-    """Fail the test unless pytest is set to keep every temporary folder.
-
-    ``pyproject.toml`` sets no ``tmp_path_retention_policy``, so pytest's
-    default ``all`` applies and its own ``tmp_path`` removes nothing after a
-    test. The fixture below removes nothing either. Under ``failed`` or
-    ``none`` that would no longer be what the setting asks for, so the test
-    fails here and says why.
-    """
-    if policy != "all":
-        pytest.fail(
-            f"tmp_path_retention_policy is {policy!r}. The suite's tmp_path keeps every "
-            "folder and removes none, which is only right under the policy 'all'.",
-            pytrace=False,
-        )
-
-
-def case_folder(factory: pytest.TempPathFactory, name: str, numbers: Iterator[int]) -> pathlib.Path:
-    """Make one new folder in the factory's base folder, without listing it.
-
-    The folder is named after the test, cut and cleaned the way pytest does
-    it, followed by a dash and the next number. pytest makes it with a single
-    ``mkdir`` for the owner only, and refuses a name that would land anywhere
-    but directly inside the base folder. A name already taken raises: the
-    folder that has it is never handed out again.
-    """
-    cleaned = re.sub(r"[\W]", "_", name)[:LONGEST_FOLDER_NAME]
-    return factory.mktemp(f"{cleaned}-{next(numbers)}", numbered=False)
 
 
 @pytest.fixture(scope="session", autouse=True)

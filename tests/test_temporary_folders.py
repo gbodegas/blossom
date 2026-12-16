@@ -16,7 +16,7 @@ from typing import NoReturn
 
 import pytest
 
-from tests.conftest import case_folder, refuse_other_retention
+from tests.support import case_folder, refuse_other_retention
 
 CROWD = 2000
 OWNER_ONLY = 0o700
