@@ -893,7 +893,9 @@ def test_the_connection_contexts_and_by_hand_begins_under_the_stores_are_the_pin
 
 CHECK_IN_WRITES: Final[dict[str, Callable[[CheckInStore], object]]] = {
     "the signing key": lambda store: store.signing_key(lambda: "made up"),
-    "a device": lambda store: store.enroll("https://push.test/made-up", "key", "auth", SAID_AT),
+    "a device": lambda store: store.enroll(
+        "https://push.test/made-up", "key", "auth", SAID_AT, replace=False
+    ),
     "a reminder mark": lambda store: store.mark_reminded(SAID_ON, SAID_AT),
     "a cleared day": lambda store: store.clear_day(SAID_ON),
     "a sweep": lambda store: store.sweep(SAID_ON),

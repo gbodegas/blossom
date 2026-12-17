@@ -424,11 +424,18 @@ def test_an_undo_from_a_card_that_fails_at_any_write_still_offers_that_undo(
         form_to(answer, UNDO)
 
 
+@pytest.mark.parametrize("replace", [True, False], ids=["a replacement", "an ordinary press"])
 def test_an_enrollment_that_fails_at_any_write_leaves_the_enrolled_phone(
-    hers: TestClient, tally: Tally
+    hers: TestClient, tally: Tally, *, replace: bool
 ) -> None:
-    body = {"endpoint": PHONE_B, "p256dh": P256DH, "auth": AUTH}
-    assert hers.post(REMIND, json={**body, "endpoint": PHONE_A}).status_code == 200
+    """A replacement writes twice and a failure at either leaves phone A; an ordinary press
+    from phone B writes nothing at all and is refused, with phone A kept."""
+    first = {"endpoint": PHONE_A, "p256dh": P256DH, "auth": AUTH}
+    body: dict[str, object] = {**first, "endpoint": PHONE_B}
+    if replace:
+        body["replace"] = True
+    assert hers.post(REMIND, json=first).status_code == 200
+    kept_before = dump(hers)["check_in_device"]
 
     def failed(answer: Response) -> None:
         # No answer the script can read: it says the press did not go through.
@@ -441,11 +448,16 @@ def test_an_enrollment_that_fails_at_any_write_leaves_the_enrolled_phone(
         hers, tally, lambda: hers.post(REMIND, json=body), failed
     )
 
-    assert failures == 2
-    assert (answer.status_code, answer.json()) == (200, {"said": routes.ON})
     device = kept(hers).device()
     assert device is not None
-    assert device.device_id == device_id_of(PHONE_B)
+    if replace:
+        assert failures == 2
+        assert (answer.status_code, answer.json()) == (200, {"said": routes.ON})
+        assert device.device_id == device_id_of(PHONE_B)
+    else:
+        assert failures == 0
+        assert (answer.status_code, answer.json()) == (409, {"said": routes.OTHER_DEVICE})
+        assert dump(hers)["check_in_device"] == kept_before
 
 
 def test_a_stop_that_fails_leaves_reminders_on_and_never_says_off(

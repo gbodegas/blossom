@@ -70,35 +70,52 @@ NONE_ENROLLED_PART = (
     '<div id="reminders" tabindex="-1"><h3>Reminders</h3>'
     '<div class="actions">'
     f'<button type="button" class="secondary" id="remind-me">{TO_CHECK_IN}</button>'
+    '<button type="button" class="secondary" id="send-test" hidden>Send me a test</button>'
+    f'<form method="post" action="{STOP}" class="action" id="stop-reminders" hidden>'
+    '<button type="submit" class="secondary">Stop reminders</button></form>'
     "</div>"
     f'<p class="note" id="reminders-said" role="status">{routes.HOME_SCREEN}</p>'
     "</div>"
 )
-"""The whole part as drawn while no device is enrolled."""
+"""The whole part as drawn while no device is enrolled: the button that enrolls this device
+and the sentence under it, with the test and the stop drawn hidden so that a status answer
+can show them, and no plain Stop for scripts off."""
 
 SET_FROM_THE_ANSWER = """\
     const redraw = (state) => {
       if (!remindButton || !testButton || !stopForm || state === shows) return;
       shows = state;
-      say({ mine: words.on, other: words.other, off: words.off }[state] || words.unconfirmed);
+      say({ mine: words.on, other: words.other, off: words.off }[state]);
       testButton.hidden = state !== "mine";
       stopForm.hidden = state !== "mine";
       remindButton.hidden = state !== "other" && state !== "off";
       if (state === "other") remindButton.textContent = words.instead;
       if (state === "off") remindButton.textContent = words.toCheckIn;
     };
+    // The neutral state, drawn whenever nothing is known of this device's
+    // reminders, whatever the part showed or a press said before: a sentence
+    // that says so and claims neither on nor off, the test, the stop and the
+    // offer hidden, and the ordinary button, which never asks to take another
+    // device's place.
+    const neutral = () => {
+      if (!remindButton || !testButton || !stopForm) return;
+      shows = "unknown";
+      say(words.couldNotTell);
+      testButton.hidden = true;
+      stopForm.hidden = true;
+      remindButton.hidden = false;
+      remindButton.textContent = words.toCheckIn;
+    };
 
-    const refresh = async (kept) => {
+    const refresh = async () => {
       turn += 1;
       const asked = turn;
-      // No answer in time, a request that fails and any answer but the status
-      // itself leave nothing known of this device. Asked after a refused
-      // press, with true, that keeps the server's sentence over the hidden
-      // controls: the page's own may not be true of a device the server just
-      // refused. A page shown again hands over its event, never true.
+      // Only the last asking's answer is drawn, and none while her press of
+      // Remind is on its way. No answer in time, a request that fails and any
+      // answer but the status itself leave nothing known of this device.
       const status = await within(statusAt(place.dataset.status));
-      if (asked !== turn) return;
-      if (!status) return kept === true ? undefined : redraw("");
+      if (asked !== turn || pressing) return;
+      if (!status) return neutral();
       if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
       else redraw("off");
       try {
@@ -113,9 +130,9 @@ SET_FROM_THE_ANSWER = """\
       showBadge(status.badge);
     };
 """
-"""The two functions of the script that set the part, as exact text: what each state says
-and shows, and that a status request with no answer brings back what the page drew,
-unless it was asked after a refused press."""
+"""The three functions of the script that set the part, as exact text: what each state says
+and shows, and that a status request with no answer draws the neutral state, whatever the
+part showed before."""
 ASKED_WITHIN_THE_WAIT = """\
   const within = (asked) =>
     Promise.race([
@@ -335,7 +352,7 @@ def test_with_no_device_enrolled_the_part_is_drawn_as_it_was(hers: TestClient) -
     part = part_of(hers.get(WEEK, headers=PAGE).text)
     assert drawn(part) == NONE_ENROLLED_PART
     assert "<noscript>" not in part
-    assert "hidden" not in drawn(part)
+    assert drawn(part).count(" hidden>") == 2
 
 
 def test_the_script_sets_the_part_from_each_status_answer() -> None:
@@ -351,36 +368,45 @@ def test_the_script_sets_the_part_from_each_status_answer() -> None:
         'remindButton.hidden = state !== "other" && state !== "off";',
         "testButton.hidden = true;",
         "stopForm.hidden = true;",
+        "remindButton.hidden = false;",
+        "testButton.hidden = true;",
+        "stopForm.hidden = true;",
         "testButton.hidden = true;",
         "stopForm.hidden = true;",
     ]
     assert [line for line in lines if "redraw(" in line] == [
-        'if (!status) return kept === true ? undefined : redraw("");',
         'if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");',
         'else redraw("off");',
+        'if (answer && answer.code === 409 && answer.said === words.other) return redraw("other");',
     ]
     assert [line for line in lines if re.search(r"\bshows\b", line)] == [
-        'let shows = "";',
+        'let shows = remindButton && !remindButton.hidden ? "off" : "";',
         "if (!remindButton || !testButton || !stopForm || state === shows) return;",
         "shows = state;",
+        'shows = "unknown";',
+        'const replace = shows === "other";',
         'shows = "refused";',
     ]
     assert [line for line in lines if re.search(r"\bturn\b", line)] == [
         "let turn = 0;",
         "turn += 1;",
         "const asked = turn;",
-        "if (asked !== turn) return;",
+        "if (asked !== turn || pressing) return;",
+        "turn += 1;",
+        "turn += 1;",
     ]
     assert [line for line in lines if ".textContent = " in line and "remindButton" in line] == [
         'if (state === "other") remindButton.textContent = words.instead;',
         'if (state === "off") remindButton.textContent = words.toCheckIn;',
+        "remindButton.textContent = words.toCheckIn;",
     ]
 
 
 def test_the_script_shows_neither_control_when_the_status_gives_no_answer() -> None:
     """Closed world, as exact text: the status is asked within the script's wait, a
     request that fails, outlasts the wait or is answered anything but 200 comes to null,
-    null brings back what the page drew, and the page asks again each time it is shown."""
+    null draws the neutral state, which shows neither control, and the page asks again
+    each time it is shown."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     for text in (ASKED_WITHIN_THE_WAIT, ONLY_THE_STATUS):
         assert script.count(text) == 1, text
@@ -388,15 +414,14 @@ def test_the_script_shows_neither_control_when_the_status_gives_no_answer() -> N
     assert lines.count("const WAIT = 10000;") == 1
     assert lines.count("const status = await within(statusAt(place.dataset.status));") == 1
     asking = SET_FROM_THE_ANSWER.index("const status = await within(")
-    unanswered = SET_FROM_THE_ANSWER.index(
-        'if (!status) return kept === true ? undefined : redraw("");'
-    )
+    unanswered = SET_FROM_THE_ANSWER.index("if (!status) return neutral();")
     assert asking < unanswered < SET_FROM_THE_ANSWER.index("if (status.enrolled)")
     for line in SHOWN_AGAIN:
         assert lines.count(line) == 1, line
     assert [line for line in lines if re.search(r"\brefresh\b", line)] == [
-        "const refresh = async (kept) => {",
-        "refresh(true);",
+        "const refresh = async () => {",
+        "refresh();",
+        "refresh();",
         *SHOWN_AGAIN,
     ]
 

@@ -3,9 +3,9 @@
 """Tests of what the check-in's script does on her week after a press of Send me a test or
 Stop reminders that the server refuses because this device is not the enrolled one, or
 none is: as pinned text, the lines that tell such an answer from any other, hide both
-controls before anything is asked, ask the status once, and keep the server's sentence
-when that asking gets no answer. What the script does with those lines in a browser is
-shown by browser journeys, not here."""
+controls before anything is asked, ask the status once, and draw the neutral state when
+that asking gets no answer. What the script does with those lines in a browser is shown
+by browser journeys, not here."""
 
 import re
 
@@ -17,6 +17,7 @@ READ_FROM_THE_ANSWER = """\
         const read = await answer.json();
         return {
           ok: answer.ok,
+          code: answer.status,
           refused:
             Boolean(read.said) &&
             (answer.status === 403 || (answer.status === 409 && read.said === words.off)),
@@ -28,13 +29,14 @@ READ_FROM_THE_ANSWER = """\
 """
 """What a press comes to, as exact text: refused only when the server gave a sentence with
 a 403, or with a 409 that says reminders are off here, and never when the press itself
-failed: a 409 for a message that could not be made keeps its sentence."""
+failed: a 409 for a message that could not be made keeps its sentence. The answer's code
+rides along for her press of Remind, and a test or a stop never reads it."""
 AFTER_A_REFUSAL = """\
     const afterRefusal = () => {
       shows = "refused";
       testButton.hidden = true;
       stopForm.hidden = true;
-      refresh(true);
+      refresh();
     };
     const test = async () => {
       const answer = await post(words.test);
@@ -52,13 +54,13 @@ THE_STOP_PRESS = """\
       if (!answer.ok) return;
 """
 """The opening of the Stop press, as exact text."""
-NO_ANSWER = 'if (!status) return kept === true ? undefined : redraw("");'
-"""The line that decides what a status request with no answer does: after a refused press
-nothing, so the server's sentence stays; any other time it brings back what the page
-drew."""
+NO_ANSWER = "if (!status) return neutral();"
+"""The line that decides what a status request with no answer does, after a refused press
+as at any other time: it draws the neutral state."""
 ASKING = (
-    "const refresh = async (kept) => {",
-    "refresh(true);",
+    "const refresh = async () => {",
+    "refresh();",
+    "refresh();",
     'window.addEventListener("pageshow", refresh);',
     'if (document.visibilityState === "visible") refresh();',
 )
@@ -71,15 +73,15 @@ FOLLOWING = (
 """Every line that names the function that follows a refused press, in order."""
 BREAKS = {
     "no hiding before asking": (
-        "      testButton.hidden = true;\n      stopForm.hidden = true;\n      refresh(true);\n",
-        "      refresh(true);\n      testButton.hidden = true;\n      stopForm.hidden = true;\n",
+        "      testButton.hidden = true;\n      stopForm.hidden = true;\n      refresh();\n",
+        "      refresh();\n      testButton.hidden = true;\n      stopForm.hidden = true;\n",
     ),
     "no hiding at all": (
-        "      testButton.hidden = true;\n      stopForm.hidden = true;\n      refresh(true);\n",
-        "      refresh(true);\n",
+        "      testButton.hidden = true;\n      stopForm.hidden = true;\n      refresh();\n",
+        "      refresh();\n",
     ),
     "no asking after a refusal": (
-        "      stopForm.hidden = true;\n      refresh(true);\n",
+        "      stopForm.hidden = true;\n      refresh();\n",
         "      stopForm.hidden = true;\n",
     ),
     "a redraw left out when the answer gives the state already shown": (
@@ -87,8 +89,8 @@ BREAKS = {
         "",
     ),
     "a retry loop": (
-        'return kept === true ? undefined : redraw("");',
-        'return kept === true ? refresh(true) : redraw("");',
+        "if (!status) return neutral();",
+        "if (!status) return refresh();",
     ),
     "asking after a successful press": (
         "      say(answer.said);\n      if (answer.refused) afterRefusal();\n    };\n",
@@ -102,13 +104,13 @@ BREAKS = {
         "(answer.status === 403 || (answer.status === 409 && read.said === words.off)),",
         "(answer.status === 403 || answer.status === 409),",
     ),
-    "the neutral sentence said on a failed asking after a refusal": (
-        'if (!status) return kept === true ? undefined : redraw("");',
-        'if (!status) return redraw("");',
+    "the refusal sentence kept on a failed asking after a refusal": (
+        "if (!status) return neutral();",
+        "if (!status) return;",
     ),
     "asking on a timer": (
-        "      refresh(true);\n    };\n",
-        "      setInterval(refresh, WAIT, true);\n    };\n",
+        "      refresh();\n    };\n",
+        "      setInterval(refresh, WAIT);\n    };\n",
     ),
 }
 """Changes to the script's text that each undo one part of the behavior, as the text
@@ -156,13 +158,12 @@ def test_a_refused_press_hides_both_controls_then_asks_the_status_once() -> None
     """Closed world, as exact text: a 403 that carries a sentence, or a 409 whose sentence
     says reminders are off here, is a refusal; its sentence is said, both controls are
     hidden before the status is asked, the status is asked once through the function a
-    page shown again asks with, and an asking with no answer leaves the sentence and the
-    hidden controls."""
+    page shown again asks with, and an asking with no answer draws the neutral state."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     assert refusal_problems(script) == []
     hiding = AFTER_A_REFUSAL.index("stopForm.hidden = true;")
     assert AFTER_A_REFUSAL.index('shows = "refused";') < hiding
-    assert hiding < AFTER_A_REFUSAL.index("refresh(true);")
+    assert hiding < AFTER_A_REFUSAL.index("refresh();")
     assert 'if (testButton) testButton.addEventListener("click", test);' in lines_of(script)
 
 
@@ -172,6 +173,7 @@ def test_a_refused_press_says_only_what_the_server_or_the_page_gave() -> None:
     lines = lines_of(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
     assert [line for line in lines if re.search(r"\bsay\(", line) and "answer" in line] == [
         "say(answer.said);",
+        "if (answer && answer.code === 422) return say(answer.said);",
         "say(answer.said);",
         "say(answer.said);",
     ]

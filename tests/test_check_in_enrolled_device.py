@@ -134,9 +134,13 @@ def stand_in(client: TestClient) -> StandInTransport:
     return transport
 
 
-def remind(client: TestClient, endpoint: str) -> None:
-    """Her own press of Remind me on the phone with this subscription."""
-    answer = client.post(REMIND, json={"endpoint": endpoint, "p256dh": P256DH, "auth": AUTH})
+def remind(client: TestClient, endpoint: str, *, replace: bool = False) -> None:
+    """Her own press of Remind me on the phone with this subscription: with ``replace``,
+    her press of "Remind me on this device instead", which takes another phone's place."""
+    sent: dict[str, object] = {"endpoint": endpoint, "p256dh": P256DH, "auth": AUTH}
+    if replace:
+        sent["replace"] = True
+    answer = client.post(REMIND, json=sent)
     assert answer.status_code == 200, answer.text
 
 
@@ -159,7 +163,7 @@ def test_a_replaced_phone_can_neither_test_nor_stop_for_its_replacement(
     hers: TestClient,
 ) -> None:
     remind(hers, PHONE_A)
-    remind(hers, PHONE_B)
+    remind(hers, PHONE_B, replace=True)
     before = everything(hers)
     assert before[0] is not None
     assert before[0].device_id == device_id_of(PHONE_B)
@@ -239,7 +243,7 @@ def test_a_plain_form_never_stops_and_her_week_says_they_were_not_stopped(
 
 def test_a_replaced_phone_enrolls_again_only_by_its_own_press(hers: TestClient) -> None:
     remind(hers, PHONE_A)
-    remind(hers, PHONE_B)
+    remind(hers, PHONE_B, replace=True)
     hers.get(STATUS, headers=named(PHONE_A))
     hers.get(WEEK, headers={**PAGE, **named(PHONE_A)})
     hers.get(HOME, headers={**PAGE, **named(PHONE_A)})
@@ -249,7 +253,7 @@ def test_a_replaced_phone_enrolls_again_only_by_its_own_press(hers: TestClient) 
     assert device is not None
     assert device.device_id == device_id_of(PHONE_B)
 
-    remind(hers, PHONE_A)
+    remind(hers, PHONE_A, replace=True)
     device = kept(hers).device()
     assert device is not None
     assert device.device_id == device_id_of(PHONE_A)
@@ -272,7 +276,7 @@ class ReplacedMeanwhile:
 
     def send(self, request: PushRequest) -> PushAnswer:
         self.sent.append(request)
-        self.store.enroll(PHONE_B, P256DH, AUTH, FOUR_O_CLOCK)
+        self.store.enroll(PHONE_B, P256DH, AUTH, FOUR_O_CLOCK, replace=True)
         return PushAnswer("refused", "410", gone=True)
 
 
@@ -297,7 +301,7 @@ def test_a_replacement_shows_the_days_badge_and_brings_no_second_reminder(
 ) -> None:
     remind(hers, PHONE_A)
     assert reminder(hers).decision == rules.SEND
-    remind(hers, PHONE_B)
+    remind(hers, PHONE_B, replace=True)
     assert reminder(hers).decision == rules.ALREADY_REMINDED
     assert len(stand_in(hers).sent) == 1
     status = hers.get(STATUS, headers=named(PHONE_B)).json()

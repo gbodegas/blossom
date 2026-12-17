@@ -82,7 +82,7 @@ def test_a_restart_keeps_the_device_the_day_the_key_and_the_sign_in_cutoff(
 
     assert store.signing_key(make) == "key-1"
     assert store.signing_key(make) == "key-1"
-    device = store.enroll(ENDPOINT, "point", "secret", NOW)
+    device = store.enroll(ENDPOINT, "point", "secret", NOW, replace=False).device
     assert store.mark_reminded(DAY, NOW) is True
     store.end_her_sign_ins(NOW)
     store.note_refresh(device.device_id, NOW)
@@ -106,10 +106,11 @@ def test_enrolling_replaces_the_device_and_its_id_is_the_endpoints_digest(
 ) -> None:
     store = opened(tmp_path)
     assert store.device() is None
-    first = store.enroll(ENDPOINT, "point", "secret", NOW)
+    first = store.enroll(ENDPOINT, "point", "secret", NOW, replace=False).device
     assert first.device_id == hashlib.sha256(ENDPOINT.encode()).hexdigest()
     assert (first.enrolled_at, first.last_test_at) == (NOW, None)
-    second = store.enroll(OTHER_ENDPOINT, "point-2", "secret-2", NOW + timedelta(hours=1))
+    later = NOW + timedelta(hours=1)
+    second = store.enroll(OTHER_ENDPOINT, "point-2", "secret-2", later, replace=True).device
     assert store.device() == second
     assert second.endpoint == OTHER_ENDPOINT
     with sqlite3.connect(tmp_path / "state.sqlite3") as raw:
@@ -120,13 +121,13 @@ def test_enrolling_replaces_the_device_and_its_id_is_the_endpoints_digest(
 def test_stop_removes_the_device_and_stop_if_only_the_one_named(tmp_path: pathlib.Path) -> None:
     store = opened(tmp_path)
     assert store.stop() is False
-    first = store.enroll(ENDPOINT, "point", "secret", NOW)
-    second = store.enroll(OTHER_ENDPOINT, "point", "secret", NOW)
+    first = store.enroll(ENDPOINT, "point", "secret", NOW, replace=False).device
+    second = store.enroll(OTHER_ENDPOINT, "point", "secret", NOW, replace=True).device
     assert store.stop_if(first.device_id) is False
     assert store.device() == second
     assert store.stop_if(second.device_id) is True
     assert store.device() is None
-    store.enroll(ENDPOINT, "point", "secret", NOW)
+    store.enroll(ENDPOINT, "point", "secret", NOW, replace=False)
     assert store.stop() is True
     assert store.device() is None
     store.close()
@@ -135,7 +136,7 @@ def test_stop_removes_the_device_and_stop_if_only_the_one_named(tmp_path: pathli
 def test_a_test_is_allowed_once_a_minute_by_the_stored_time(tmp_path: pathlib.Path) -> None:
     store = opened(tmp_path)
     assert store.test_allowed(NOW) is False
-    store.enroll(ENDPOINT, "point", "secret", NOW)
+    store.enroll(ENDPOINT, "point", "secret", NOW, replace=False)
     assert store.test_allowed(NOW) is True
     store.note_test(NOW)
     assert store.test_allowed(NOW + TEST_EVERY - timedelta(seconds=1)) is False
@@ -292,7 +293,7 @@ def test_the_store_makes_and_writes_only_its_own_tables(tmp_path: pathlib.Path) 
     assert before
     store = CheckInStore.open(path, clock)
     store.signing_key(lambda: "key")
-    device = store.enroll(ENDPOINT, "point", "secret", NOW)
+    device = store.enroll(ENDPOINT, "point", "secret", NOW, replace=False).device
     store.note_test(NOW)
     store.mark_reminded(DAY, NOW)
     store.record_answer(store.record_send("test", "apple", NOW, NOW), "accepted", None)

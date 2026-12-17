@@ -129,7 +129,7 @@ def kept(client: TestClient) -> CheckInStore:
 def reminded_device(client: TestClient) -> None:
     """Enroll the made-up device and mark the day reminded, as a reminder sent earlier in
     the day leaves it."""
-    kept(client).enroll(ENDPOINT, "made-up-key", "made-up-secret", AT_403)
+    kept(client).enroll(ENDPOINT, "made-up-key", "made-up-secret", AT_403, replace=False)
     kept(client).mark_reminded(TODAY, AT_403)
 
 

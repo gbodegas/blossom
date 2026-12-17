@@ -151,9 +151,13 @@ def stand_in(client: TestClient) -> StandInTransport:
     return transport
 
 
-def remind(client: TestClient, endpoint: str) -> None:
-    """Her own press of Remind me on the phone with this subscription."""
-    answer = client.post(REMIND, json={"endpoint": endpoint, "p256dh": P256DH, "auth": AUTH})
+def remind(client: TestClient, endpoint: str, *, replace: bool = False) -> None:
+    """Her own press of Remind me on the phone with this subscription: with ``replace``,
+    her press of "Remind me on this device instead", which takes another phone's place."""
+    sent: dict[str, object] = {"endpoint": endpoint, "p256dh": P256DH, "auth": AUTH}
+    if replace:
+        sent["replace"] = True
+    answer = client.post(REMIND, json=sent)
     assert answer.status_code == 200, answer.text
 
 
@@ -359,7 +363,7 @@ def test_a_phone_enrolled_after_the_days_reminder_shows_the_days_badge(on: TestC
     assert reminder(on).decision == rules.SEND
 
     clock.at = AFTERNOON + timedelta(minutes=20)
-    remind(on, PHONE_B)
+    remind(on, PHONE_B, replace=True)
     replacement = kept(on).device()
     assert replacement is not None
     assert (replacement.device_id, replacement.enrolled_at) == (device_id_of(PHONE_B), clock.at)

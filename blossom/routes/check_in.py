@@ -54,12 +54,18 @@ form's fields. Her passphrase then opens the list, or draws the card with her an
 and the press is not carried out.
 
 The status answer is what her page's script asks for. The badge is the enrolled device's
-alone: any other device is answered none. A reminder is handed to the transport the
-application was started with, in three steps: the rule and the send's row under the lock,
-the request outside it, the answer under it again. It opens the address the server was
-set to, whoever sent it. Only the enrolled device sends itself a test or stops its
-reminders: each of the two presses names its device in a header, which is compared with
-the enrolled one under the decision lock, and any other press changes and sends nothing.
+alone: any other device is answered none. Her Remind me press is decided in one
+transaction of the check-in store, under the decision lock: it enrolls her device when
+none is enrolled, keeps it with its minute between tests when it is the one enrolled
+already, and while another device is enrolled it is answered that reminders are on for
+another device, 409, and nothing is written, unless the press says ``"replace": true``,
+her press of "Remind me on this device instead", which takes the other's place. A reminder
+is handed to the transport the application was started with, in three steps: the rule and
+the send's row under the lock, the request outside it, the answer under it again. It
+opens the address the server was set to, whoever sent it. Only the enrolled device sends
+itself a test or stops its reminders: each of the two presses names its device in a
+header, which is compared with the enrolled one under the decision lock, and any other
+press changes and sends nothing.
 A Stop sent as a plain form names no device, so it never stops. A transport says whether
 it reaches Apple, each send is kept with that, and every answer said of one names Apple or
 says it was simulated.
@@ -147,7 +153,7 @@ from blossom.routes.forms import (
 from blossom.routes.household import WAIT, WRONG, take_passphrase
 from blossom.routes.navigation import WEEK_PAGE, address, segment
 from blossom.routes.student import HersAlone
-from blossom.stores.check_in import CheckInStore, DayRecord, Device
+from blossom.stores.check_in import CheckInStore, DayRecord, Device, Enrolled
 from blossom.stores.check_in_saves import (
     CardRefused,
     CheckedIn,
@@ -283,6 +289,9 @@ DEVICE_ID: Final = re.compile(r"[0-9a-f]{64}")
 SUBSCRIPTION_LIMIT: Final = 4096
 """The most bytes a subscription's JSON may be."""
 SUBSCRIPTION_FIELDS: Final = frozenset({"endpoint", "p256dh", "auth"})
+REPLACE: Final = "replace"
+"""The one key a Remind me press may carry beside its subscription, with the JSON value
+true alone: her press of "Remind me on this device instead"."""
 ROWS_CARRIED: Final = 100
 """The most rows a list's form may carry."""
 ROWS_BYTES: Final = 48 * 1024
@@ -325,6 +334,9 @@ sentence of the parent's page, which takes its routes from this module and so ho
 own copy. A test keeps the two the same."""
 OTHER_DEVICE: Final = "Reminders are on for another device."
 OFF: Final = "Reminders are off for this device."
+COULD_NOT_TELL: Final = "We couldn't tell if reminders are on."
+"""What her week's script says when a status request or her Remind me press leaves it not
+known whether reminders are on: it claims neither on nor off."""
 DENIED: Final = "Reminders are off. To turn them on, allow notifications for Blossom in Settings."
 HOME_SCREEN: Final = "To get reminders, add Blossom to your Home Screen and open it from there."
 DID_NOT_GO_THROUGH: Final = "That did not go through. Try again."
@@ -1597,7 +1609,8 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
     """The check-in's part of her week, from an evaluation made as the page is drawn: the
     card while a check-in is pending, the time and the way to the list once she is
     checked in, that a check-in is not possible when no row can be read, and the reminders
-    controls."""
+    controls, each drawn whatever is enrolled, with every sentence the page's script may
+    say of them."""
     asked = request.query_params.get("check_in")
     found = evaluate(state, today)
     key = state.push_key
@@ -1615,6 +1628,7 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
             "on": ON,
             "other": OTHER_DEVICE,
             "off": OFF,
+            "could_not_tell": COULD_NOT_TELL,
             "denied": DENIED,
             "home_screen": HOME_SCREEN,
             "failed": DID_NOT_GO_THROUGH,
@@ -2081,10 +2095,12 @@ async def check_in_page(request: Request, state: State) -> Response:
     return await asyncio.to_thread(lambda: page_drawn(request, state, card))
 
 
-async def subscription_of(request: Request) -> tuple[str, str, str] | None:
+async def subscription_of(request: Request) -> tuple[str, str, str, bool] | None:
     """A browser's push subscription from a small JSON body, or ``None``: its endpoint, an
     https address on Apple's push service, and its key and secret as the base64url text of
-    a point on the curve and of 16 octets."""
+    a point on the curve and of 16 octets; and whether the press asks to replace another
+    device, which only ``"replace": true`` beside the three does. Any other key, and any
+    other value of ``replace``, is ``None``."""
     declared = declared_length(request.headers.get("content-length", ""))
     if declared is None or declared > SUBSCRIPTION_LIMIT:
         return None
@@ -2095,7 +2111,12 @@ async def subscription_of(request: Request) -> tuple[str, str, str] | None:
         read = json.loads(raw)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(read, dict) or read.keys() != SUBSCRIPTION_FIELDS:
+    if not isinstance(read, dict):
+        return None
+    replacing = read.keys() == SUBSCRIPTION_FIELDS | {REPLACE}
+    if replacing and read[REPLACE] is not True:
+        return None
+    if not replacing and read.keys() != SUBSCRIPTION_FIELDS:
         return None
     endpoint, p256dh, auth = read["endpoint"], read["p256dh"], read["auth"]
     if not (isinstance(endpoint, str) and isinstance(p256dh, str) and isinstance(auth, str)):
@@ -2106,24 +2127,35 @@ async def subscription_of(request: Request) -> tuple[str, str, str] | None:
         device_keys(p256dh, auth)
     except ValueError:
         return None
-    return endpoint, p256dh, auth
+    return endpoint, p256dh, auth, replacing
 
 
 @hers.post("/remind", include_in_schema=False)
 async def remind(request: Request, state: State) -> JSONResponse:
-    """Her "Remind me to check in" press: keep this device's push subscription as the one
-    enrolled, in place of any other. A subscription that is not whole, or not on Apple's
-    push service, is refused, 422, and nothing is changed."""
+    """Her "Remind me to check in" press, and with ``"replace": true`` her press of "Remind
+    me on this device instead": keep this device's push subscription as the one enrolled,
+    decided under the decision lock by the row the store reads in the transaction that
+    writes. With none enrolled it is enrolled, and when it is the one enrolled already it
+    stays, with its minute between tests; either is answered that reminders are on for
+    this device, as a replacement is. While another device is enrolled, a press that does
+    not say ``"replace": true`` is answered that reminders are on for another device, 409,
+    and nothing is written. A subscription that is not whole, or not on Apple's push
+    service, or a body with any other key or any other value of ``replace``, is refused,
+    422, and nothing is changed."""
     read = await subscription_of(request)
     if read is None:
         return JSONResponse(
             {"said": NOT_ENROLLED}, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT
         )
-    endpoint, p256dh, auth = read
+    endpoint, p256dh, auth, replacing = read
     async with state.decision_lock:
-        await worker_to_the_end(
-            lambda: kept(state).enroll(endpoint, p256dh, auth, state.real_clock.now())
+        came_to = await worker_to_the_end(
+            lambda: kept(state).enroll(
+                endpoint, p256dh, auth, state.real_clock.now(), replace=replacing
+            )
         )
+    if came_to.result is Enrolled.OTHER:
+        return JSONResponse({"said": OTHER_DEVICE}, status_code=status.HTTP_409_CONFLICT)
     return JSONResponse({"said": ON})
 
 

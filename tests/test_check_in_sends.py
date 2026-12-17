@@ -69,7 +69,7 @@ AUTH = bytes(range(16))
 REMIND = "/student/check-in/remind"
 TEST = "/student/check-in/test"
 SCRIPT = "/student/check-in/script.js"
-SCRIPT_SHA256 = "b2cbfd8d830a6c05c48011b409a01587eba3d99d35e8df15d1d7c00a7e685203"
+SCRIPT_SHA256 = "9280d6c05b76ec98265299d7b3ab4c45f9a2321b2721c096e0cb5e2e1297b078"
 """The script as served. When it changes, run the browser journeys of the check-in again,
 then pin the new value."""
 MURAL = Assignment(
@@ -192,7 +192,7 @@ def test_she_enrolls_one_device_and_a_second_takes_its_place(hers: TestClient) -
     assert (status.json()["enrolled"], status.json()["this_device"]) == (True, True)
     assert hers.get("/student/check-in/status").json()["this_device"] is False
     assert [who for who, _ in kept(hers).refreshes()] == [None, device.device_id]
-    again = hers.post(REMIND, json={**SUBSCRIPTION, "endpoint": OTHER_ENDPOINT})
+    again = hers.post(REMIND, json={**SUBSCRIPTION, "endpoint": OTHER_ENDPOINT, "replace": True})
     assert again.status_code == 200
     replaced = kept(hers).device()
     assert replaced is not None
@@ -300,7 +300,7 @@ def test_only_the_enrolled_device_is_answered_a_badge(hers: TestClient) -> None:
             assert other[part] == mine[part], part
     garbled = hers.get(status, headers={routes.DEVICE_HEADER: device_id_of(ENDPOINT).upper()})
     assert garbled.json()["badge"] == 0
-    kept(hers).enroll(elsewhere, "made-up-key", "made-up-secret", FOUR_O_CLOCK)
+    kept(hers).enroll(elsewhere, "made-up-key", "made-up-secret", FOUR_O_CLOCK, replace=True)
     assert status_of()["badge"] == 0
     assert status_of(elsewhere)["badge"] == 1
 
@@ -496,7 +496,9 @@ def test_every_answer_names_apple_or_says_it_was_simulated(
     for transport, said in ((Apples([answer]), apples), (StandInTransport([answer]), simulated)):
         with_transport(hers, transport)
         kept(hers).clear_day(TODAY)
-        kept(hers).enroll(ENDPOINT, P256DH, padless(AUTH), FOUR_O_CLOCK)
+        # Enrolling the same phone again keeps its test minute, so it is enrolled afresh.
+        kept(hers).stop()
+        kept(hers).enroll(ENDPOINT, P256DH, padless(AUTH), FOUR_O_CLOCK, replace=False)
         assert hers.portal is not None
         sent: routes.Sent = hers.portal.call(
             partial(routes.send_reminder, state_of(hers), test=test, asking=device_id_of(ENDPOINT))

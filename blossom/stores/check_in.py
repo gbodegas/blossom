@@ -33,6 +33,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
@@ -147,6 +148,31 @@ class Device:
     enrolled_at: datetime
     last_test_at: datetime | None
     """When a test message was last sent to it, or ``None`` for never."""
+
+
+class Enrolled(StrEnum):
+    """What an enrollment came to, by the row it read in its own transaction."""
+
+    ENROLLED = "enrolled"
+    """None was enrolled, and this device is kept."""
+    KEPT = "kept"
+    """This device was the one enrolled, and stays, with only its keys written if they
+    changed."""
+    OTHER = "other"
+    """Another device is enrolled and the enrollment did not ask to replace it: nothing
+    was written."""
+    REPLACED = "replaced"
+    """Another device was enrolled and the enrollment asked to replace it: that one was
+    removed and this one kept."""
+
+
+@dataclass(frozen=True)
+class Enrollment:
+    """What an enrollment came to, and the device enrolled once it was decided: this one,
+    or for ``OTHER`` the one that stays."""
+
+    result: Enrolled
+    device: Device
 
 
 @dataclass(frozen=True)
@@ -291,19 +317,47 @@ class CheckInStore:
             last_test_at=read_time(row["last_test_at"]),
         )
 
-    def enroll(self, endpoint: str, p256dh: str, auth: str, now: datetime) -> Device:
-        """Keep this device as the one enrolled, in place of any other."""
+    def enroll(
+        self, endpoint: str, p256dh: str, auth: str, now: datetime, *, replace: bool
+    ) -> Enrollment:
+        """Enroll this device, decided by the row read in the same transaction that writes.
+
+        With none enrolled it is kept, ``ENROLLED``. When it is the one enrolled already,
+        ``KEPT``: nothing is written when its keys are the same, and otherwise only its
+        keys are, so its enrolled time and the time of its last test stay. When another
+        device is enrolled and ``replace`` is false, ``OTHER``, and nothing is written.
+        When another is enrolled and ``replace`` is true, that one is removed and this one
+        kept with no test yet, ``REPLACED``."""
         device = Device(device_id_of(endpoint), endpoint, p256dh, auth, now, None)
 
-        def work() -> None:
+        def work() -> Enrollment:
+            standing = self._device()
+            if standing is not None and standing.device_id == device.device_id:
+                if (standing.p256dh, standing.auth) == (p256dh, auth):
+                    return Enrollment(Enrolled.KEPT, standing)
+                self._connection.execute(
+                    "UPDATE check_in_device SET p256dh=?, auth=?", (p256dh, auth)
+                )
+                rekeyed = Device(
+                    standing.device_id,
+                    standing.endpoint,
+                    p256dh,
+                    auth,
+                    standing.enrolled_at,
+                    standing.last_test_at,
+                )
+                return Enrollment(Enrolled.KEPT, rekeyed)
+            if standing is not None and not replace:
+                return Enrollment(Enrolled.OTHER, standing)
             self._connection.execute("DELETE FROM check_in_device")
             self._connection.execute(
                 "INSERT INTO check_in_device VALUES (1, ?, ?, ?, ?, ?, NULL)",
                 (device.device_id, endpoint, p256dh, auth, kept_time(now)),
             )
+            came_to = Enrolled.ENROLLED if standing is None else Enrolled.REPLACED
+            return Enrollment(came_to, device)
 
-        self._write(work)
-        return device
+        return self._write(work)
 
     def stop(self) -> bool:
         """Remove the enrolled device. False when there was none."""

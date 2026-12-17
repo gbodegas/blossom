@@ -201,7 +201,7 @@ def stand_in(client: TestClient) -> StandInTransport:
 
 def enrolled(client: TestClient) -> None:
     """Enroll the made-up device, as her press keeps one."""
-    kept(client).enroll(ENDPOINT, P256DH, AUTH, state_of(client).real_clock.now())
+    kept(client).enroll(ENDPOINT, P256DH, AUTH, state_of(client).real_clock.now(), replace=False)
 
 
 def shown(client: TestClient, address: str = TRIAL) -> str:
