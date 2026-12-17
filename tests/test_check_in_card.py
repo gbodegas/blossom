@@ -9,7 +9,7 @@ import hmac
 import json
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -601,16 +601,16 @@ def test_a_save_with_nothing_answered_or_two_answers_is_refused_with_the_card_ke
 @pytest.mark.parametrize(
     "failure",
     [
-        CouldNotSave(HISTORY.assignment_id, RuntimeError("made-up")),
-        sqlite3.OperationalError("made-up"),
-        StoreBusy(),
-        WriterBusy(),
+        lambda: CouldNotSave(HISTORY.assignment_id, RuntimeError("made-up")),
+        lambda: sqlite3.OperationalError("made-up"),
+        StoreBusy,
+        WriterBusy,
         None,
     ],
     ids=["could not save", "sqlite", "store busy", "writer busy", "not saved"],
 )
 def test_a_store_that_fails_at_save_says_only_that_it_is_not_sure(
-    hers: TestClient, monkeypatch: pytest.MonkeyPatch, failure: Exception | None
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch, failure: Callable[[], Exception] | None
 ) -> None:
     """At Save, no kind of failing store is ever called "Nothing changed" or
     "Stopped"."""
@@ -620,7 +620,7 @@ def test_a_store_that_fails_at_save_says_only_that_it_is_not_sure(
     def fails(*_: object, **__: object) -> object:
         if failure is None:
             return NotSaved()
-        raise failure
+        raise failure()
 
     with monkeypatch.context() as patched:
         patched.setattr(CheckInSaves, "save", fails)
@@ -1007,11 +1007,11 @@ def test_back_with_scripts_off_asks_once_she_has_answered_and_leaves_at_once_whe
     assert dump(hers) == before
 
 
-STORE_ERRORS = [
-    CouldNotSave(HISTORY.assignment_id, RuntimeError("made-up")),
-    sqlite3.OperationalError("made-up"),
-    StoreBusy(),
-    WriterBusy(),
+STORE_ERRORS: list[Callable[[], Exception]] = [
+    lambda: CouldNotSave(HISTORY.assignment_id, RuntimeError("made-up")),
+    lambda: sqlite3.OperationalError("made-up"),
+    StoreBusy,
+    WriterBusy,
 ]
 """Every kind of error a store raises under a press."""
 ERROR_IDS = ["could not save", "sqlite", "store busy", "writer busy"]
@@ -1019,7 +1019,7 @@ ERROR_IDS = ["could not save", "sqlite", "store busy", "writer busy"]
 
 @pytest.mark.parametrize("failure", STORE_ERRORS, ids=ERROR_IDS)
 def test_a_store_that_fails_at_a_cards_undo_keeps_her_unsaved_answers_on_the_card(
-    hers: TestClient, monkeypatch: pytest.MonkeyPatch, failure: Exception
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch, failure: Callable[[], Exception]
 ) -> None:
     """At a card's Undo, no kind of failing store loses the answers she has not saved: the
     card comes back as its form carried it, and says only what is true of that save."""
@@ -1029,7 +1029,7 @@ def test_a_store_that_fails_at_a_cards_undo_keeps_her_unsaved_answers_on_the_car
     stored = dump(hers)
 
     def fails(*_: object, **__: object) -> object:
-        raise failure
+        raise failure()
 
     with monkeypatch.context() as patched:
         patched.setattr(CheckInSaves, "undo", fails)
@@ -1113,7 +1113,7 @@ def test_a_cards_undo_whose_store_and_whose_reading_both_fail_says_only_that_it_
 def test_a_store_that_fails_at_a_look_up_or_a_stop_says_only_that_it_is_not_sure(
     hers: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    failure: Exception,
+    failure: Callable[[], Exception],
     method: str,
     button: str,
 ) -> None:
@@ -1123,7 +1123,7 @@ def test_a_store_that_fails_at_a_look_up_or_a_stop_says_only_that_it_is_not_sure
     before = dump(hers)
 
     def fails(*_: object, **__: object) -> object:
-        raise failure
+        raise failure()
 
     with monkeypatch.context() as patched:
         patched.setattr(CheckInSaves, "save", fails)
@@ -1578,7 +1578,7 @@ def carried_whole(answer: Response, sent: dict[str, str], button: str = "Check a
 def test_a_press_that_writes_whose_store_and_reading_both_fail_keeps_the_whole_card(
     hers: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    failure: Exception,
+    failure: Callable[[], Exception],
     method: str,
     address: str,
     go: str,
@@ -1593,11 +1593,11 @@ def test_a_press_that_writes_whose_store_and_reading_both_fail_keeps_the_whole_c
     before = dump(hers)
 
     def fails(*_: object, **__: object) -> object:
-        raise failure
+        raise failure()
 
     with monkeypatch.context() as patched:
         patched.setattr(CheckInSaves, method, fails)
-        reading_fails(patched, failure)
+        reading_fails(patched, failure())
         answer = hers.post(address, data=sent, headers=PAGE)
 
     assert answer.status_code == 500
@@ -1614,7 +1614,10 @@ def test_a_press_that_writes_whose_store_and_reading_both_fail_keeps_the_whole_c
 @pytest.mark.parametrize("failure", STORE_ERRORS, ids=ERROR_IDS)
 @pytest.mark.parametrize("press_made", ["save", "check", "stop", "undo"])
 def test_a_reading_that_fails_after_a_press_that_writes_keeps_the_whole_card(
-    hers: TestClient, monkeypatch: pytest.MonkeyPatch, failure: Exception, press_made: str
+    hers: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Callable[[], Exception],
+    press_made: str,
 ) -> None:
     """The store answered and the reading the next page is drawn from fails: a Save over
     homework that moved, a look-up and a stop of a key saved with other answers, and an
@@ -1630,7 +1633,7 @@ def test_a_reading_that_fails_after_a_press_that_writes_keeps_the_whole_card(
     before = dump(hers)
 
     with monkeypatch.context() as patched:
-        reading_fails(patched, failure)
+        reading_fails(patched, failure())
         answer = hers.post(address, data=sent, headers=PAGE)
 
     assert answer.status_code == 500
@@ -1646,7 +1649,7 @@ def test_a_reading_that_fails_after_a_press_that_writes_keeps_the_whole_card(
 @pytest.mark.parametrize("failure", STORE_ERRORS, ids=ERROR_IDS)
 @pytest.mark.parametrize("go", ["back", "keep", "blossoms", "mine", "clear"])
 def test_a_press_that_writes_nothing_whose_reading_fails_draws_the_card_from_its_form(
-    hers: TestClient, monkeypatch: pytest.MonkeyPatch, failure: Exception, go: str
+    hers: TestClient, monkeypatch: pytest.MonkeyPatch, failure: Callable[[], Exception], go: str
 ) -> None:
     """Back, "Keep editing", "Use Blossom's", "Undo my changes" and "Clear turn-in answer"
     under a reading that fails, twice in a row: the card from the form alone, with its
@@ -1657,7 +1660,7 @@ def test_a_press_that_writes_nothing_whose_reading_fails_draws_the_card_from_its
     before = dump(hers)
 
     with monkeypatch.context() as patched:
-        reading_fails(patched, failure)
+        reading_fails(patched, failure())
         answer = hers.post(LEAVE, data=sent, headers=PAGE)
         twice = hers.post(LEAVE, data={**sent_by(answer, "Save")[1], "go": go}, headers=PAGE)
 
