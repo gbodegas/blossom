@@ -2,10 +2,10 @@
 # Copyright (C) 2026 Gerardo Bodegas Martinez
 """Tests of what the check-in's household configuration rests on without showing it on a
 page: with the check-in off the parent's home is drawn as if its link were not in the
-template; Turn off, Stop and a test each wait for the decision lock; the device a press
-names is compared in constant time; an ended time kept by a trial copy ends no sign-in;
-the push client's request lines stay out of the log; and a phone enrolled after the
-day's reminder shows the day's badge."""
+template; Turn off, Stop, a test and her Remind press each wait for the decision lock; the
+device a press names is compared in constant time; an ended time kept by a trial copy ends
+no sign-in; the push client's request lines stay out of the log; and a phone enrolled
+after the day's reminder shows the day's badge."""
 
 import base64
 import hmac
@@ -238,9 +238,16 @@ WAITING_PRESSES: dict[str, tuple[str, str, dict[str, str], int]] = {
     "turn off": (THEIRS, parents.TURN_OFF, PAGE, 303),
     "stop": (HERS, STOP, named(PHONE_A), 200),
     "test": (HERS, TEST, named(PHONE_A), 200),
+    "remind": (HERS, REMIND, {}, 200),
 }
 """Each press that decides under the lock: who presses, where, what it carries, and the
 answer it gets once the lock is free."""
+WAITING_BODIES: dict[str, dict[str, object]] = {
+    "remind": {"endpoint": PHONE_B, "p256dh": P256DH, "auth": AUTH, "replace": True},
+}
+"""The body a waiting press sends, where it sends one: her press of "Remind me on this
+device instead" on phone B, a whole subscription that takes phone A's place once the lock
+is free."""
 
 
 @pytest.mark.parametrize("press", sorted(WAITING_PRESSES))
@@ -248,8 +255,9 @@ def test_a_press_neither_writes_nor_answers_while_a_decision_holds_the_lock(
     on: TestClient, monkeypatch: pytest.MonkeyPatch, press: str
 ) -> None:
     """With the decision lock held, the parent's Turn off, the enrolled phone's Stop and
-    its test each come to the lock and wait there: no answer, nothing written and nothing
-    handed to the transport until the lock is let go, and then the press is carried out."""
+    its test, and her Remind press on another phone each come to the lock and wait there:
+    no answer, nothing written and nothing handed to the transport until the lock is let
+    go, and then the press is carried out."""
     who, path, headers, answered = WAITING_PRESSES[press]
     remind(on, PHONE_A)
     came_in(on, who)
@@ -270,7 +278,7 @@ def test_a_press_neither_writes_nor_answers_while_a_decision_holds_the_lock(
     monkeypatch.setattr(lock, "acquire", waited)
     with ThreadPoolExecutor(max_workers=1) as pool:
         try:
-            answer = pool.submit(on.post, path, headers=headers)
+            answer = pool.submit(on.post, path, headers=headers, json=WAITING_BODIES.get(press))
             answer.add_done_callback(lambda _: came_to_something.set())
             assert came_to_something.wait(timeout=5)
             while_held = (answer.done(), list(at_the_lock), everything(on))
@@ -284,6 +292,14 @@ def test_a_press_neither_writes_nor_answers_while_a_decision_holds_the_lock(
     if press == "test":
         assert device is not None
         assert (device.device_id, sends, handed) == (device_id_of(PHONE_A), 1, 1)
+    elif press == "remind":
+        assert device is not None
+        assert (device.device_id, device.last_test_at, sends, handed) == (
+            device_id_of(PHONE_B),
+            None,
+            0,
+            0,
+        )
     else:
         assert (device, sends, handed) == (None, 0, 0)
 
