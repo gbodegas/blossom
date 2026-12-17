@@ -40,7 +40,8 @@
   else here subscribes or sends a subscription. The press asks to take
   another device's place only when the part offered that at the tap. A tap
   while a press is on its way does nothing. The subscription and the request
-  each get the wait; a subscription that fails sends nothing. An answer that
+  each get the wait; a subscription that fails sends nothing, and a request
+  not yet sent when the wait is over is never sent. An answer that
   reminders are on here goes to her week; one that another device is enrolled
   draws the offer; one that the device could not be enrolled is said. Any
   other outcome, no answer within the wait among them, draws the neutral
@@ -229,9 +230,10 @@
       showBadge(status.badge);
     };
 
-    const post = async (address, body) => {
+    const post = async (address, body, wanted = () => true) => {
       try {
         const device = await named();
+        if (!wanted()) return null;
         const answer = await fetch(address, {
           method: "POST",
           credentials: "same-origin",
@@ -261,12 +263,13 @@
     // changes it. A tap while a press is on its way does nothing. The
     // permission is asked first and is never timed; the subscription and the
     // request each get the wait, and a subscription that fails or outlasts it
-    // sends nothing. When the request is answered or outlasts the wait, the
-    // turn moves before anything is drawn. Any outcome but the server's three
-    // answers, a 422 among them unless it says the page's own refusal, leaves
-    // nothing known: the neutral state, and the status asked one time, whose
-    // answer is drawn only if nothing newer came first. Nothing sends the press
-    // again.
+    // sends nothing. A request still waiting on this device's headers when the
+    // wait is over is never sent; one already sent is left as it is. When the
+    // request is answered or outlasts the wait, the turn moves before anything
+    // is drawn. Any outcome but the server's three answers, a 422 among them
+    // unless it says the page's own refusal, leaves nothing known: the neutral
+    // state, and the status asked one time, whose answer is drawn only if
+    // nothing newer came first. Nothing sends the press again.
     const remind = async () => {
       const replace = shows === "other";
       if (pressing) return;
@@ -282,14 +285,16 @@
         );
         if (!subscribed) return say(words.failed);
         const given = subscribed.toJSON();
+        let waiting = true;
         const answer = await within(
           post(words.remind, {
             endpoint: given.endpoint,
             p256dh: given.keys.p256dh,
             auth: given.keys.auth,
             ...(replace ? { replace: true } : {}),
-          }),
+          }, () => waiting),
         );
+        waiting = false;
         turn += 1;
         if (answer && answer.code === 200 && answer.said === words.on) {
           say(answer.said);
