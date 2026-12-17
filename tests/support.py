@@ -5544,3 +5544,39 @@ def sources_behind(client: TestClient, card: str) -> str:
     address = sources_address(card)
     assert urlsplit(address).fragment == "evidence", address
     return evidence_on_details(client, address)
+
+
+LONGEST_FOLDER_NAME: Final = 30
+"""The longest test name a temporary folder keeps, as pytest cuts it."""
+
+
+def refuse_other_retention(policy: str) -> None:
+    """Fail the test unless pytest is set to keep every temporary folder.
+
+    ``pyproject.toml`` sets no ``tmp_path_retention_policy``, so pytest's
+    default ``all`` applies and its own ``tmp_path`` removes nothing after a
+    test. The suite's ``tmp_path`` in ``tests/conftest.py`` removes nothing
+    either. Under ``failed`` pytest would remove a passed test's folder, which
+    the suite's fixture does not do, and ``none`` changes how many earlier runs
+    pytest keeps. Rather than follow either in part, any policy but ``all``
+    stops the test here and says why.
+    """
+    if policy != "all":
+        pytest.fail(
+            f"tmp_path_retention_policy is {policy!r}. The suite's tmp_path keeps every "
+            "folder and removes none, which is only right under the policy 'all'.",
+            pytrace=False,
+        )
+
+
+def case_folder(factory: pytest.TempPathFactory, name: str, numbers: Iterator[int]) -> pathlib.Path:
+    """Make one new folder in the factory's base folder, without listing it.
+
+    The folder is named after the test, cut and cleaned the way pytest does
+    it, followed by a dash and the next number. pytest makes it with a single
+    ``mkdir`` for the owner only, and refuses a name that would land anywhere
+    but directly inside the base folder. A name already taken raises: the
+    folder that has it is never handed out again.
+    """
+    cleaned = re.sub(r"[\W]", "_", name)[:LONGEST_FOLDER_NAME]
+    return factory.mktemp(f"{cleaned}-{next(numbers)}", numbered=False)

@@ -14,11 +14,15 @@ The run is kept off a household's files the same way: a session fixture puts
 the guard in ``tests/state_guard.py`` in place before the first test, and the
 function fixture gives each test a temporary folder to keep its state in.
 
+Each test's temporary folder is made here too, by name and counter, so that
+making one never reads the folders made before it.
+
 Only fixtures live here. Helpers are in ``tests/support.py``: importing from a
 conftest makes the same file reachable under two module names, which mypy
 rejects.
 """
 
+import itertools
 import os
 import pathlib
 from collections.abc import Iterator
@@ -28,7 +32,15 @@ import pytest
 from blossom import settings as settings_module
 from blossom.settings import enforce_local_only_tracing, get_settings
 from tests.state_guard import RUNTIME_PATH_VARIABLES, StateGuard
-from tests.support import FIXTURE_TIMEZONE, FIXTURES, hosted_tracer_attached
+from tests.support import (
+    FIXTURE_TIMEZONE,
+    FIXTURES,
+    case_folder,
+    hosted_tracer_attached,
+    refuse_other_retention,
+)
+
+_folders_made = itertools.count()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -63,6 +75,28 @@ def state_guard() -> Iterator[StateGuard]:
             patch.delenv(variable, raising=False)
         with guard.installed():
             yield guard
+
+
+@pytest.fixture
+def tmp_path(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> pathlib.Path:
+    """Give one test a new, empty folder, made without reading the folders before it.
+
+    This stands in for pytest's fixture of the same name. That one numbers its
+    folders by listing the whole base folder first, and every test here gets a
+    folder, so each one made cost time in step with all the ones before it.
+    Here the name comes from the test and a counter kept for this process, and
+    the folder is made with one ``mkdir`` through pytest's own factory, in the
+    same base folder and for the owner only. Each worker of a parallel run is
+    its own process with its own base folder, so the counters cannot meet.
+
+    Nothing is removed afterwards, as under pytest's default policy, and any
+    other policy is refused rather than quietly ignored. pytest's shortcut
+    link to the newest numbered folder is not made.
+    """
+    refuse_other_retention(str(request.config.getini("tmp_path_retention_policy")))
+    return case_folder(tmp_path_factory, request.node.name, _folders_made)
 
 
 @pytest.fixture(autouse=True)
