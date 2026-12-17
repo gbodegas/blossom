@@ -438,7 +438,7 @@ def test_an_enrollment_that_fails_at_any_write_leaves_the_enrolled_phone(
     kept_before = dump(hers)["check_in_device"]
 
     def failed(answer: Response) -> None:
-        # No answer the script can read: it says the press did not go through.
+        # No answer the script can read: it says it could not tell and asks the status once.
         assert answer.status_code == 500
         assert routes.ON not in answer.text
         status = hers.get(STATUS, headers=named(PHONE_A)).json()

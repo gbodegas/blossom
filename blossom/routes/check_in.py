@@ -1609,8 +1609,10 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
     """The check-in's part of her week, from an evaluation made as the page is drawn: the
     card while a check-in is pending, the time and the way to the list once she is
     checked in, that a check-in is not possible when no row can be read, and the reminders
-    controls, each drawn whatever is enrolled, with every sentence the page's script may
-    say of them."""
+    part. Send me a test and Stop reminders are always drawn hidden, for the page's script
+    to show; the remind button is drawn hidden while a device is enrolled, and only then is
+    the Stop form for a page without scripts drawn. The part carries the sentences the
+    script says of the reminders; the others it says come in the server's answers."""
     asked = request.query_params.get("check_in")
     found = evaluate(state, today)
     key = state.push_key
