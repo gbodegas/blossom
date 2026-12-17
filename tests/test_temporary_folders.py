@@ -165,12 +165,18 @@ def test_the_policy_that_keeps_every_folder_is_allowed() -> None:
 
 
 def test_the_suite_refuses_a_policy_other_than_keeping_every_folder(tmp_path: pathlib.Path) -> None:
-    """A run of its own under ``failed``: its tests stop at their folder, saying why."""
+    """A run of its own under ``failed``: its tests stop at their folder, saying why.
+
+    The inner run gets no ``PYTEST_ADDOPTS``, so options given to the outer run
+    cannot select other cases or hide the lines it is judged by.
+    """
     case = "tests/test_temporary_folders.py::test_the_policy_that_keeps_every_folder_is_allowed"
     inner = [case, "-q", "-p", "no:cacheprovider", "-o", "tmp_path_retention_policy=failed"]
+    environ = {name: value for name, value in os.environ.items() if name != "PYTEST_ADDOPTS"}
     run = subprocess.run(  # noqa: S603
         [sys.executable, "-B", "-m", "pytest", *inner, "--basetemp", str(tmp_path / "inner")],
         cwd=REPOSITORY,
+        env=environ,
         capture_output=True,
         text=True,
         check=False,
