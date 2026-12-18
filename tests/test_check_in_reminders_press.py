@@ -3,13 +3,13 @@
 """Tests of her press of Remind on her week, and of the neutral state, as pinned text of the
 check-in's script: whether the press asks to take another device's place is read at the
 tap, a tap while one is on its way does nothing, the subscription and the request each get
-the script's wait, the turn moves at the tap and again when the request is answered or
-outlasts the wait, each of the server's three answers is drawn as it says, a 422 only with
-its documented refusal, and any other outcome draws the neutral state and asks the status
-one time. A status answer is drawn only when both its flags are true or false and it never
-says this device while none is enrolled. Also the neutral state's sentence and the
-refusal's, carried on the page. What the script does with those lines in a browser is
-shown by browser journeys, not here."""
+the script's wait, a request not yet sent when the wait is over is never sent, the turn
+moves at the tap and again when the request is answered or outlasts the wait, each of the
+server's three answers is drawn as it says, a 422 only with its documented refusal, and any
+other outcome draws the neutral state and asks the status one time. A status answer is
+drawn only when both its flags are true or false and it never says this device while none
+is enrolled. Also the neutral state's sentence and the refusal's, carried on the page. What
+the script does with those lines in a browser is shown by browser journeys, not here."""
 
 import re
 from collections.abc import Iterator
@@ -49,14 +49,16 @@ THE_PRESS: Final = """\
         );
         if (!subscribed) return say(words.failed);
         const given = subscribed.toJSON();
+        let waiting = true;
         const answer = await within(
           post(words.remind, {
             endpoint: given.endpoint,
             p256dh: given.keys.p256dh,
             auth: given.keys.auth,
             ...(replace ? { replace: true } : {}),
-          }),
+          }, () => waiting),
         );
+        waiting = false;
         turn += 1;
         if (answer && answer.code === 200 && answer.said === words.on) {
           say(answer.said);
@@ -77,6 +79,29 @@ THE_PRESS: Final = """\
     };
 """
 """Her press of Remind, as exact text."""
+THE_REQUEST: Final = """\
+    const post = async (address, body, wanted = () => true) => {
+      try {
+        const device = await named();
+        if (!wanted()) return null;
+        const answer = await fetch(address, {
+"""
+"""How a press's request begins, as exact text: this device's headers first, then the
+caller's check, then the request itself. A request whose caller has stopped waiting by the
+time the headers are ready is never sent; one already sent is left as it is."""
+WAITING: Final = (
+    "let waiting = true;",
+    "}, () => waiting),",
+    "waiting = false;",
+)
+"""Every line that names whether her press still waits for its request, in order: set before
+the request, read by the request's check, and cleared once the wait is over."""
+WANTED: Final = (
+    "const post = async (address, body, wanted = () => true) => {",
+    "if (!wanted()) return null;",
+)
+"""Every line that names the request's check, in order: a test and a stop give none, so
+theirs always holds."""
 THE_NEUTRAL_STATE: Final = """\
     const neutral = () => {
       if (!remindButton || !testButton || !stopForm) return;
@@ -189,8 +214,8 @@ BREAKS: Final = {
         "      }\n",
     ),
     "the turn not moved when the request settles": (
-        "        );\n        turn += 1;\n        if (answer",
-        "        );\n        if (answer",
+        "        waiting = false;\n        turn += 1;\n        if (answer",
+        "        waiting = false;\n        if (answer",
     ),
     "the request without the wait": (
         "        const answer = await within(\n          post(words.remind, {",
@@ -273,6 +298,18 @@ BREAKS: Final = {
         "answer.code === 422 && answer.said === words.notEnrolled) {",
         "answer.code === 422) {",
     ),
+    "a request sent after the wait is over": (
+        "        if (!wanted()) return null;\n",
+        "",
+    ),
+    "the end of the wait never marked": (
+        "        waiting = false;\n        turn += 1;\n",
+        "        turn += 1;\n",
+    ),
+    "the check made before the headers are ready": (
+        "        const device = await named();\n        if (!wanted()) return null;\n",
+        "        if (!wanted()) return null;\n        const device = await named();\n",
+    ),
     "a new element made for the part": (
         "      remindButton.hidden = false;\n",
         '      remindButton.hidden = false;\n      said.append(document.createElement("p"));\n',
@@ -304,6 +341,7 @@ def press_problems(script: str) -> list[str]:
             ("the press", THE_PRESS),
             ("the neutral state", THE_NEUTRAL_STATE),
             ("the status check", THE_STATUS_KNOWN),
+            ("the request", THE_REQUEST),
         )
         if script.count(text) != 1
     ]
@@ -317,6 +355,8 @@ def press_problems(script: str) -> list[str]:
         "neutral": NEUTRAL,
         "known": KNOWN,
         "refresh": ASKING,
+        "waiting": WAITING,
+        "wanted": WANTED,
     }
     for name, expected in listed.items():
         found = naming(lines, name)
@@ -390,8 +430,9 @@ def test_the_script_holds_the_pinned_press_and_neutral_state() -> None:
     """Closed world, as exact text: the replacement is read before the first await and
     asked in one guarded place, a tap while a press is on its way does nothing and the
     press is cleared on every path, the permission is the first awaited call, the
-    subscription and the request each run within the wait, the turn moves at the tap and
-    again when the request settles, a 422 is said only with its documented refusal, and
+    subscription and the request each run within the wait, the press stops waiting as soon
+    as the wait settles, so a request not yet sent is never sent, the turn moves at the tap
+    and again when the request settles, a 422 is said only with its documented refusal, and
     the neutral state with one status request follows any outcome but the server's three
     answers. A status answer is drawn only after the check of its flags."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
@@ -405,6 +446,8 @@ def test_the_script_holds_the_pinned_press_and_neutral_state() -> None:
     assert press.count("await ") == 3
     assert press.count("await within(") == 2
     settled = press.index("await within(\n          post(")
+    assert press.index("let waiting = true;") < settled
+    assert "        );\n        waiting = false;\n        turn += 1;\n" in press[settled:]
     assert press.index("turn += 1;", settled) < press.index("if (answer", settled)
     unknown = press.index("        neutral();\n")
     assert press.index("words.failed", unknown) > press.index("catch (error)")
