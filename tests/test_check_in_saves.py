@@ -337,7 +337,7 @@ def test_a_save_writes_its_reports_its_key_its_row_and_the_version_and_no_check_
     assert row[:2] == (key(1), MATH)
     assert row[2:4] == (receipt.row.work_report_id, receipt.row.hand_in_event_id)
     assert row[4:] == (None, "done", "turned_in", 1)
-    assert after["check_in_days"] == [(MONDAY.isoformat(), None, 1)]
+    assert after["check_in_days"] == [(MONDAY.isoformat(), None, 1, None)]
     assert after["check_in_records"] == []
     assert (receipt.key, receipt.day, receipt.at) == (key(1), MONDAY, AT)
     assert receipt.digest == digest_of(MATH, DONE_AND_IN)
@@ -1007,7 +1007,7 @@ def test_an_undo_takes_both_parts_back_marks_the_row_and_raises_the_version(
     assert [row[0] for row in chains(path)["hand_in"]] == ["report", "undo"]
     assert heads(path, MATH) != (None, None)
     assert after["check_in_saved_rows"][0][4] == LATER.isoformat()
-    assert after["check_in_days"] == [(MONDAY.isoformat(), None, 2)]
+    assert after["check_in_days"] == [(MONDAY.isoformat(), None, 2, None)]
     assert after["check_in_records"] == []
     assert undo_parts(path, 1) == 0
     before = dump(path)
@@ -1081,7 +1081,7 @@ def test_an_undo_of_a_save_of_one_part_takes_back_that_part_and_no_other_homewor
         (MATH, LATER.isoformat()),
         (HISTORY, None),
     ]
-    assert after["check_in_days"] == [(MONDAY.isoformat(), None, 3)]
+    assert after["check_in_days"] == [(MONDAY.isoformat(), None, 3, None)]
     assert undo_parts(path, 2, HISTORY) == 1
     assert kept_on(path) == frozenset({HISTORY})
 
@@ -1144,7 +1144,7 @@ def test_the_lists_press_writes_one_record_and_the_version_and_nothing_else(
     assert outcome == CheckedIn(record)
     after = dump(path)
     assert after["check_in_records"] == [(MONDAY.isoformat(), AT.isoformat(), "list")]
-    assert after["check_in_days"] == [(MONDAY.isoformat(), None, 1)]
+    assert after["check_in_days"] == [(MONDAY.isoformat(), None, 1, None)]
     for table in ("check_in_saves", "check_in_saved_rows", "student_reports", "hand_in_events"):
         assert after[table] == before[table]
     with opened(path) as (saves, _):

@@ -6,6 +6,7 @@ change, and that it stays inside its own tables."""
 import hashlib
 import pathlib
 import sqlite3
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -20,6 +21,7 @@ from blossom.stores.check_in import (
     STOPPED,
     TEST_EVERY,
     CheckInStore,
+    DayRecord,
 )
 from blossom.stores.project_state import ProjectStateStore
 
@@ -327,7 +329,7 @@ def test_the_store_makes_and_writes_only_its_own_tables(tmp_path: pathlib.Path) 
             for table in CHECK_IN_TABLES
         }
     assert columns == {
-        "check_in_days": ["day", "reminded_at", "version"],
+        "check_in_days": ["day", "reminded_at", "version", "reminded_by"],
         "check_in_records": ["day", "checked_in_at", "how"],
         "check_in_saves": ["save_key", "state", "day", "at", "digest"],
         "check_in_saved_rows": [
@@ -358,4 +360,203 @@ def test_a_saved_row_is_one_for_each_save_key_and_a_check_in_is_made_by_the_list
 
     assert LIST == "list"
     assert (SAVED, STOPPED) == ("saved", "stopped")
+    store.close()
+
+
+# ------------------------------------------------------------------ whose mark a refusal clears
+
+KEPT_NOW = NOW.isoformat()
+"""``NOW`` as the tables keep it."""
+OLD_DAYS = (
+    "CREATE TABLE check_in_days (day TEXT PRIMARY KEY, reminded_at TEXT, "
+    "version INTEGER NOT NULL DEFAULT 0)"
+)
+"""The days table as a store file made without the mark's owner holds it."""
+
+
+def begun(store: CheckInStore, day: date, at: datetime = NOW) -> int:
+    """A reminder for ``day`` kept before its hand-over, as a press keeps it; its id."""
+    return store.begin_send("reminder", "simulated", at, at + timedelta(hours=1), day=day)
+
+
+def refused(store: CheckInStore, send_id: int, day: date, *, gone: str | None = None) -> None:
+    """The push service's refusal of one reminder for ``day``, kept as the route keeps it."""
+    store.keep_answer(send_id, "refused", "403 BadJwtToken", unmark=day, gone=gone)
+
+
+def mark_of(path: pathlib.Path, day: date) -> tuple[str | None, int | None] | None:
+    """The day row's mark and the send it names as the mark's owner, or ``None`` with no row."""
+    with closing(sqlite3.connect(path)) as raw:
+        row = raw.execute(
+            "SELECT reminded_at, reminded_by FROM check_in_days WHERE day=?", (day.isoformat(),)
+        ).fetchone()
+    return None if row is None else (row[0], row[1])
+
+
+def days_columns(path: pathlib.Path) -> list[str]:
+    """The columns of the days table, in order."""
+    with closing(sqlite3.connect(path)) as raw:
+        return [str(row[1]) for row in raw.execute("PRAGMA table_info(check_in_days)")]
+
+
+def test_a_refusal_for_one_day_clears_only_that_days_own_mark(tmp_path: pathlib.Path) -> None:
+    """A's refusal for day D leaves D+1, marked by C, alone, and clears D's mark only while A
+    is the send that set it."""
+    store = opened(tmp_path)
+    path = tmp_path / "state.sqlite3"
+    after = DAY + timedelta(days=1)
+    a = begun(store, DAY)
+    c = begun(store, after)
+    refused(store, a, DAY)
+    assert mark_of(path, DAY) == (None, None)
+    assert mark_of(path, after) == (KEPT_NOW, c)
+
+    a = begun(store, DAY)
+    store.clear_day(DAY)
+    b = begun(store, DAY)
+    refused(store, a, DAY)
+    assert mark_of(path, DAY) == (KEPT_NOW, b)
+    assert mark_of(path, after) == (KEPT_NOW, c)
+    store.close()
+
+
+def test_whose_mark_it_is_is_read_from_the_day_row_after_the_sends_are_pruned(
+    tmp_path: pathlib.Path,
+) -> None:
+    """More than ``SENDS_KEPT`` sends after A, B and C: none of the three is kept in the
+    history, and each refusal still clears only the mark its own send set."""
+    store = opened(tmp_path)
+    path = tmp_path / "state.sqlite3"
+    after = DAY + timedelta(days=1)
+    a = begun(store, DAY)
+    store.clear_day(DAY)
+    b = begun(store, DAY)
+    c = begun(store, after)
+    for _ in range(SENDS_KEPT + 1):
+        store.record_send("test", "simulated", NOW, NOW + timedelta(minutes=1))
+    assert {a, b, c}.isdisjoint(send.send_id for send in store.sends())
+
+    refused(store, a, DAY)
+    assert mark_of(path, DAY) == (KEPT_NOW, b)
+    refused(store, c, after)
+    assert mark_of(path, after) == (None, None)
+    refused(store, b, DAY)
+    assert mark_of(path, DAY) == (None, None)
+    store.close()
+
+
+def test_a_mark_with_no_owner_is_kept_through_every_refusal(tmp_path: pathlib.Path) -> None:
+    """A mark made by ``mark_reminded`` names no send. A reminder begun on that day takes
+    nothing over, and no refusal clears the mark."""
+    store = opened(tmp_path)
+    path = tmp_path / "state.sqlite3"
+    assert store.mark_reminded(DAY, NOW) is True
+    assert mark_of(path, DAY) == (KEPT_NOW, None)
+    a = store.record_send("reminder", "simulated", NOW, NOW + timedelta(hours=1))
+    refused(store, a, DAY)
+    b = begun(store, DAY, NOW + timedelta(minutes=5))
+    assert mark_of(path, DAY) == (KEPT_NOW, None)
+    refused(store, b, DAY)
+    assert mark_of(path, DAY) == (KEPT_NOW, None)
+    assert store.day(DAY).reminded_at == NOW
+    store.close()
+
+
+def test_a_refusal_whose_answer_cannot_be_kept_changes_nothing(tmp_path: pathlib.Path) -> None:
+    """The answer, the mark's clearing and the gone device's removal are one transaction: a
+    store that fails partway keeps none of them, so A's mark and its owner stand."""
+    store = opened(tmp_path)
+    path = tmp_path / "state.sqlite3"
+    device = store.enroll(ENDPOINT, "point", "secret", NOW, replace=False).device
+    a = begun(store, DAY)
+    with closing(sqlite3.connect(path)) as raw:
+        raw.execute(
+            "CREATE TRIGGER made_up_failure BEFORE DELETE ON check_in_device "
+            "BEGIN SELECT RAISE(ABORT, 'made-up failure'); END"
+        )
+        raw.commit()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        refused(store, a, DAY, gone=device.device_id)
+
+    assert mark_of(path, DAY) == (KEPT_NOW, a)
+    assert [(send.send_id, send.answer) for send in store.sends()] == [(a, "unknown")]
+    assert store.device() == device
+    store.close()
+
+
+def test_a_gone_device_is_removed_whoever_owns_the_mark(tmp_path: pathlib.Path) -> None:
+    store = opened(tmp_path)
+    path = tmp_path / "state.sqlite3"
+    device = store.enroll(ENDPOINT, "point", "secret", NOW, replace=False).device
+    a = begun(store, DAY)
+    store.clear_day(DAY)
+    b = begun(store, DAY)
+    refused(store, a, DAY, gone=device.device_id)
+    assert store.device() is None
+    assert mark_of(path, DAY) == (KEPT_NOW, b)
+    store.enroll(ENDPOINT, "point", "secret", NOW, replace=False)
+    refused(store, b, DAY, gone=device.device_id)
+    assert store.device() is None
+    assert mark_of(path, DAY) == (None, None)
+    store.close()
+
+
+def test_an_old_store_file_gains_the_owner_column_and_keeps_its_marks(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A file whose days table has no owner column, with a mark: opening it adds the column
+    last, the mark is kept with no owner, a refusal does not clear it, and a second opening
+    changes nothing."""
+    path = tmp_path / "state.sqlite3"
+    with closing(sqlite3.connect(path)) as raw:
+        raw.execute(OLD_DAYS)
+        raw.execute(
+            "INSERT INTO check_in_days (day, reminded_at, version) VALUES (?, ?, 3)",
+            (DAY.isoformat(), KEPT_NOW),
+        )
+        raw.commit()
+
+    store = opened(tmp_path)
+    assert days_columns(path) == ["day", "reminded_at", "version", "reminded_by"]
+    assert mark_of(path, DAY) == (KEPT_NOW, None)
+    assert store.day(DAY) == DayRecord(reminded_at=NOW, version=3)
+    a = begun(store, DAY, NOW + timedelta(minutes=5))
+    refused(store, a, DAY)
+    assert mark_of(path, DAY) == (KEPT_NOW, None)
+    store.close()
+
+    again = opened(tmp_path)
+    assert days_columns(path) == ["day", "reminded_at", "version", "reminded_by"]
+    assert again.day(DAY) == DayRecord(reminded_at=NOW, version=3)
+    again.close()
+
+
+def test_clearing_a_day_and_the_sweep_take_the_owner_with_the_mark(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The first reminder of an unmarked day owns its mark and a later one takes nothing
+    over; Clear today and the sweep remove the row, owner and all, and the next reminder
+    after Clear today owns the new mark. A test names no day and touches none. Taking a
+    mark back by hand takes its owner with it, so a mark made by hand afterwards has none."""
+    store = opened(tmp_path)
+    path = tmp_path / "state.sqlite3"
+    a = begun(store, DAY)
+    begun(store, DAY, NOW + timedelta(minutes=5))
+    assert mark_of(path, DAY) == (KEPT_NOW, a)
+    store.clear_day(DAY)
+    assert mark_of(path, DAY) is None
+    later = NOW + timedelta(hours=1)
+    c = begun(store, DAY, later)
+    store.begin_send("test", "simulated", later, later + timedelta(minutes=1), day=None)
+    assert mark_of(path, DAY) == (later.isoformat(), c)
+    old = DAY - timedelta(days=KEPT_DAYS + 1)
+    begun(store, old)
+    store.sweep(DAY)
+    assert mark_of(path, old) is None
+    assert mark_of(path, DAY) == (later.isoformat(), c)
+    store.clear_reminded(DAY)
+    assert mark_of(path, DAY) == (None, None)
+    store.mark_reminded(DAY, later)
+    assert mark_of(path, DAY) == (later.isoformat(), None)
     store.close()

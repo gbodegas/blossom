@@ -8,9 +8,13 @@ import dataclasses
 import hashlib
 import json
 import logging
+import sqlite3
+from collections import Counter
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
+from typing import Literal
 
 import httpx
 import pytest
@@ -30,6 +34,7 @@ from blossom.settings import (
     PARENT_PASSPHRASE_VARIABLE,
     SAMPLE_VARIABLE,
     STUDENT_PASSPHRASE_VARIABLE,
+    Settings,
 )
 from blossom.stores.check_in import CheckInStore, device_id_of
 from blossom.stores.project_state import Assignment
@@ -43,6 +48,7 @@ from blossom.web_push import (
     verified_token,
 )
 from tests.support import (
+    FIXTURE_TIMEZONE,
     HERS,
     THEIRS,
     fixture_clock,
@@ -732,3 +738,229 @@ def test_the_script_is_served_only_under_the_flag_and_is_the_pinned_text(
     assert hashlib.sha256(served.content).hexdigest() == SCRIPT_SHA256, (
         "The check-in's script changed: run its browser journeys again, then pin the new value."
     )
+
+
+# ------------------------------------------------------------------ whose mark a refusal clears
+
+
+@pytest.fixture(scope="module")
+def household(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+    """One running household server with the check-in on, at four in the afternoon of the
+    school day, the made-up assignment on record and the made-up phone enrolled, for the
+    module's cases of whose mark a refusal clears. The HTTP client's log level is put back
+    afterward."""
+    level = logging.getLogger("httpx").level
+    folder = tmp_path_factory.mktemp("check-in-reminder-owner")
+    settings = Settings.from_environment(
+        {
+            "BLOSSOM_TIMEZONE": FIXTURE_TIMEZONE,
+            "BLOSSOM_TODAY": TODAY.isoformat(),
+            "BLOSSOM_DATABASE_PATH": str(folder / "blossom.sqlite3"),
+            "BLOSSOM_CHECKPOINT_PATH": str(folder / "checkpoints.sqlite3"),
+            "BLOSSOM_TRACE_PATH": str(folder / "traces.sqlite3"),
+            "BLOSSOM_STUDENT_PASSPHRASE": HERS,
+            "BLOSSOM_PARENT_PASSPHRASE": THEIRS,
+            "BLOSSOM_CHECK_IN": "yes",
+            "BLOSSOM_CHECK_IN_ADDRESS": OPENS_AT,
+        }
+    )
+    app = create_app(settings, real_clock=fixture_clock(FOUR_O_CLOCK))
+    with TestClient(
+        app, base_url=SECURE_ORIGIN, follow_redirects=False, headers={"Origin": SECURE_ORIGIN}
+    ) as client:
+        store_of(client).upsert_assignments([MURAL])
+        kept(client).enroll(ENDPOINT, P256DH, padless(AUTH), FOUR_O_CLOCK, replace=False)
+        yield client
+    logging.getLogger("httpx").setLevel(level)
+
+
+type Outcome = Literal["accepted", "refused", "unknown"]
+"""An answer the push service may give."""
+
+
+@dataclasses.dataclass
+class Handed:
+    """One reminder handed to the transport: its send, the reset cycle it went in, and the
+    answer kept for it, ``None`` while it is in flight."""
+
+    ready: routes.Ready
+    cycle: int
+    answer: str | None = None
+
+    @property
+    def send_id(self) -> int:
+        """The id the send was kept under."""
+        return self.ready.send_id
+
+
+class Held:
+    """Today's reminder sent through the route's own first and last steps, with each answer
+    kept only when a case says so: until then the send is in flight. The transport is the
+    stand-in, so nothing leaves this machine. Clear today is the trial page's press: the
+    day's row goes, and a new reset cycle starts."""
+
+    def __init__(self, client: TestClient) -> None:
+        self.client = client
+        self.transport = StandInTransport()
+        with_transport(client, self.transport)
+        self.cycle = 0
+        self.handed: list[Handed] = []
+
+    def press(self) -> Handed | str:
+        """One press for today's reminder: the send handed over, or the rule's decision
+        when nothing was."""
+        made = routes.prepared(state_of(self.client), self.transport.via, test=False)
+        if isinstance(made, routes.Sent):
+            return made.decision
+        self.transport.send(made.request)
+        handed = Handed(made, self.cycle)
+        self.handed.append(handed)
+        return handed
+
+    def sent(self) -> Handed:
+        """One press that the rule lets through to the transport."""
+        made = self.press()
+        assert isinstance(made, Handed), made
+        return made
+
+    def answer(self, handed: Handed, outcome: Outcome) -> None:
+        """Keep the push service's answer for one send, as the route's last step does."""
+        reason = "403 BadJwtToken" if outcome == "refused" else None
+        answer = PushAnswer(outcome, reason, gone=False)
+        routes.answer_kept(state_of(self.client), handed.ready, answer, test=False)
+        handed.answer = outcome
+
+    def clear_today(self) -> None:
+        """The trial page's Clear today."""
+        kept(self.client).clear_day(TODAY)
+        self.cycle += 1
+
+    def mark(self) -> tuple[bool, int | None]:
+        """Whether today is marked reminded, and the send its row names as the mark's owner,
+        read from the file."""
+        path = state_of(self.client).settings.database_path
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as raw:
+            row = raw.execute(
+                "SELECT reminded_at, reminded_by FROM check_in_days WHERE day=?",
+                (TODAY.isoformat(),),
+            ).fetchone()
+        return (False, None) if row is None else (row[0] is not None, row[1])
+
+    def at_most_one_per_cycle(self) -> None:
+        """The transport's record: every send it was handed is one of these, and in each reset
+        cycle at most one was accepted or is left uncertain."""
+        assert len(self.transport.sent) == len(self.handed)
+        standing = Counter(handed.cycle for handed in self.handed if handed.answer != "refused")
+        assert max(standing.values(), default=0) <= 1, standing
+
+
+@pytest.fixture
+def held(household: TestClient) -> Held:
+    """The module's server with today cleared and a held stand-in transport."""
+    kept(household).clear_day(TODAY)
+    return Held(household)
+
+
+@pytest.mark.parametrize(
+    "b_answer", ["accepted", "unknown", None], ids=["accepted", "unknown", "in-flight"]
+)
+def test_a_late_refusal_keeps_the_mark_of_the_newer_send_after_clear_today(
+    held: Held, b_answer: Outcome | None
+) -> None:
+    """A is in flight, Clear today, then B is sent and answered as named, or not at all. A's
+    late refusal leaves B's mark, and the next press is not sent."""
+    a = held.sent()
+    assert held.mark() == (True, a.send_id)
+    held.clear_today()
+    b = held.sent()
+    if b_answer is not None:
+        held.answer(b, b_answer)
+    assert held.mark() == (True, b.send_id)
+    held.answer(a, "refused")
+    assert held.mark() == (True, b.send_id)
+    assert held.press() == rules.ALREADY_REMINDED
+    assert held.mark() == (True, b.send_id)
+    held.at_most_one_per_cycle()
+    assert len(held.transport.sent) == 2
+
+
+def test_a_newer_refusal_clears_its_own_mark_and_the_late_one_clears_nothing(
+    held: Held,
+) -> None:
+    """A is in flight, Clear today, B is sent and refused: B's mark goes. A's later refusal
+    finds no mark of its own and clears nothing, and the next press sends."""
+    a = held.sent()
+    held.clear_today()
+    b = held.sent()
+    held.answer(b, "refused")
+    assert held.mark() == (False, None)
+    held.answer(a, "refused")
+    assert held.mark() == (False, None)
+    c = held.sent()
+    held.answer(c, "accepted")
+    assert held.mark() == (True, c.send_id)
+    assert held.press() == rules.ALREADY_REMINDED
+    held.at_most_one_per_cycle()
+
+
+def test_a_refusal_with_nothing_after_it_clears_its_own_mark_and_the_next_press_sends(
+    held: Held,
+) -> None:
+    a = held.sent()
+    assert held.mark() == (True, a.send_id)
+    held.answer(a, "refused")
+    assert held.mark() == (False, None)
+    b = held.sent()
+    held.answer(b, "accepted")
+    assert held.mark() == (True, b.send_id)
+    assert held.press() == rules.ALREADY_REMINDED
+    held.at_most_one_per_cycle()
+    assert len(held.transport.sent) == 2
+
+
+@pytest.mark.parametrize(
+    ("first", "c_answer"),
+    [("A", "accepted"), ("B", "accepted"), ("A", None)],
+    ids=["A-then-B", "B-then-A", "C-uncertain"],
+)
+def test_neither_late_refusal_of_two_cleared_cycles_erases_the_third_cycles_mark(
+    held: Held, first: str, c_answer: Outcome | None
+) -> None:
+    """A in flight, Clear today, B in flight, Clear today, then C accepted, or left with no
+    answer kept. A and B are refused only after C is on record, in the order named: after
+    each, C's mark stands with C as its owner and a press is not sent."""
+    a = held.sent()
+    held.clear_today()
+    b = held.sent()
+    held.clear_today()
+    c = held.sent()
+    assert held.mark() == (True, c.send_id)
+    if c_answer is not None:
+        held.answer(c, c_answer)
+    assert held.mark() == (True, c.send_id)
+    for late in (a, b) if first == "A" else (b, a):
+        held.answer(late, "refused")
+        assert held.mark() == (True, c.send_id)
+        assert held.press() == rules.ALREADY_REMINDED
+        assert held.mark() == (True, c.send_id)
+    held.at_most_one_per_cycle()
+    assert [handed.answer for handed in held.handed] == ["refused", "refused", c_answer]
+    assert [handed.send_id for handed in held.handed if handed.cycle == held.cycle] == [c.send_id]
+
+
+def test_on_a_household_day_a_late_refusal_after_an_accepted_send_keeps_the_mark(
+    held: Held,
+) -> None:
+    """No Clear today: E is refused, then A is sent and accepted. With no reset, no other send
+    of the day can still be in flight, so E's refusal kept again after A stands for any late
+    refusal of an earlier send of that day: A's mark stays, and no second send goes that day."""
+    e = held.sent()
+    held.answer(e, "refused")
+    a = held.sent()
+    held.answer(a, "accepted")
+    assert held.mark() == (True, a.send_id)
+    held.answer(e, "refused")
+    assert held.mark() == (True, a.send_id)
+    assert held.press() == rules.ALREADY_REMINDED
+    held.at_most_one_per_cycle()
+    assert [handed.answer for handed in held.handed] == ["refused", "accepted"]

@@ -12,7 +12,9 @@ day's list, the last sends and their answers, and the time before which her sign
 ended, which only a trial copy sets or reads. Every table's name starts ``check_in_``, and
 nothing here reads or writes any other table.
 
-The store makes each table that is not there when it opens, and alters none that is.
+The store makes each table that is not there when it opens. The one table it alters is a
+days table made without the column that names the send a day's reminder mark belongs to:
+the column is added, empty, so every mark already kept names no send and is kept.
 The four a check-in is kept in, the days, the records, the
 saves and the saved rows, are written through the record store's connection by
 ``blossom.stores.check_in_saves``, so a save's row lands in the transaction that writes
@@ -82,7 +84,8 @@ TABLES: Final = (
     CREATE TABLE IF NOT EXISTS check_in_days (
         day TEXT PRIMARY KEY,
         reminded_at TEXT,
-        version INTEGER NOT NULL DEFAULT 0
+        version INTEGER NOT NULL DEFAULT 0,
+        reminded_by INTEGER
     )
     """,
     """
@@ -132,6 +135,9 @@ TABLES: Final = (
     """,
 )
 """The store's tables, each made at open when it is not there."""
+OWNER_COLUMN: Final = "ALTER TABLE check_in_days ADD COLUMN reminded_by INTEGER"
+"""What a days table made without the mark's owner gains at open: the column, last, empty in
+every row, so each mark it holds names no send and no refusal clears it."""
 SIGNING_KEY: Final = "push"
 """The name the one signing key is kept under."""
 
@@ -262,6 +268,12 @@ class CheckInStore:
         try:
             for table in TABLES:
                 self._connection.execute(table)
+            columns = {
+                str(row["name"])
+                for row in self._connection.execute("PRAGMA table_info(check_in_days)")
+            }
+            if "reminded_by" not in columns:
+                self._connection.execute(OWNER_COLUMN)
             self._connection.commit()
         except BaseException:
             self._connection.rollback()
@@ -456,10 +468,11 @@ class CheckInStore:
         return self._write(work)
 
     def clear_reminded(self, day: date) -> None:
-        """Take back the reminder mark of ``day``, for a reminder the push service refused."""
+        """Take back the reminder mark of ``day`` and its owner together, whoever owns it."""
         self._write(
             lambda: self._connection.execute(
-                "UPDATE check_in_days SET reminded_at=NULL WHERE day=?", (day.isoformat(),)
+                "UPDATE check_in_days SET reminded_at=NULL, reminded_by=NULL WHERE day=?",
+                (day.isoformat(),),
             )
         )
 
@@ -488,8 +501,9 @@ class CheckInStore:
     ) -> int:
         """Keep one send before it is handed over, with what holds off a second, in one
         transaction, and return the send's id. A reminder names its ``day``, which is
-        marked reminded at ``now`` unless it already is; a test names none, and ``now`` is
-        kept as when the enrolled device was last sent a test. A failure keeps none of it."""
+        marked reminded at ``now``, with this send as the mark's owner, unless it already
+        is marked; a test names none, and ``now`` is kept as when the enrolled device was
+        last sent a test. A failure keeps none of it."""
 
         def work() -> int:
             send_id = self._record_send(kind, via, now, expires_at)
@@ -502,8 +516,9 @@ class CheckInStore:
                     "INSERT OR IGNORE INTO check_in_days (day) VALUES (?)", (day.isoformat(),)
                 )
                 self._connection.execute(
-                    "UPDATE check_in_days SET reminded_at=? WHERE day=? AND reminded_at IS NULL",
-                    (kept_time(now), day.isoformat()),
+                    "UPDATE check_in_days SET reminded_at=?, reminded_by=? "
+                    "WHERE day=? AND reminded_at IS NULL",
+                    (kept_time(now), send_id, day.isoformat()),
                 )
             return send_id
 
@@ -529,9 +544,11 @@ class CheckInStore:
     ) -> None:
         """Keep what came back for one send and what follows from it, in one transaction:
         the outcome and the push service's reason; the reminder mark of ``unmark`` taken
-        back, for a reminder that was refused; and the enrolled device removed if it is
-        still the one ``gone`` names, for a subscription the push service says is gone. A
-        failure keeps none of it, so the send stays as it was kept before the hand-over."""
+        back, for a reminder that was refused, only when the day's own row names this send
+        as the mark's owner, so a mark another send set, or one that names no send, is kept;
+        and the enrolled device removed if it is still the one ``gone`` names, for a
+        subscription the push service says is gone. A failure keeps none of it, so the send
+        stays as it was kept before the hand-over."""
 
         def work() -> None:
             self._connection.execute(
@@ -540,8 +557,9 @@ class CheckInStore:
             )
             if unmark is not None:
                 self._connection.execute(
-                    "UPDATE check_in_days SET reminded_at=NULL WHERE day=?",
-                    (unmark.isoformat(),),
+                    "UPDATE check_in_days SET reminded_at=NULL, reminded_by=NULL "
+                    "WHERE day=? AND reminded_by=?",
+                    (unmark.isoformat(), send_id),
                 )
             if gone is not None:
                 self._connection.execute("DELETE FROM check_in_device WHERE device_id=?", (gone,))
