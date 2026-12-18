@@ -9,6 +9,7 @@ folder is a temporary one, the clock is handed in, and nothing here uses a netwo
 
 import hashlib
 import json
+import os
 import stat
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -125,9 +126,10 @@ def serve(
 
 
 def listing(folder: Path) -> dict[str, tuple[int, str]]:
-    """Every file under ``folder`` by its path, with its size and a hash of its bytes."""
+    """Every file under ``folder`` by its path, written with forward slashes on every
+    platform, with its size and a hash of its bytes."""
     return {
-        str(path.relative_to(folder)): (
+        path.relative_to(folder).as_posix(): (
             path.stat().st_size,
             hashlib.sha256(path.read_bytes()).hexdigest(),
         )
@@ -432,8 +434,20 @@ def test_setup_takes_six_by_name_and_refuses_another_count_on_the_command_line(
 
 
 def test_setup_writes_an_owner_only_file_of_settings_the_application_accepts(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The mode each new file is asked for, which Windows does not report back through stat.
+    asked: dict[str, int] = {}
+    real_open = os.open
+
+    def asking(
+        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        if flags & os.O_CREAT:
+            asked[os.fspath(path)] = mode
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr("blossom.check_in_trial.os.open", asking)
     assert set_up(WEDNESDAY) == 0
 
     path = settings_file()
@@ -442,7 +456,9 @@ def test_setup_writes_an_owner_only_file_of_settings_the_application_accepts(
     theirs = values[PARENT_PASSPHRASE_VARIABLE]
     said = capsys.readouterr()
 
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert asked[str(path)] == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert path.parent == state_folder()
     assert set(values) == {
         SAMPLE_VARIABLE,
