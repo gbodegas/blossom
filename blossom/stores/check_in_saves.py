@@ -20,7 +20,9 @@ is rolled back, and is handed to the caller as a plain result. An error a store 
 never caught here: it rolls the block back and reaches the caller as the error it is.
 
 A key has one outcome: saved, with a receipt that never changes, or stopped. The first to
-commit decides, and the key is looked up before anything else is compared. A saved key
+commit decides, and the key is looked up before anything else is compared. A key kept for
+a day before the cutoff, seven days before today, gives no receipt and offers and accepts
+no Undo, whether or not the sweep has removed it yet. A saved key
 answers its receipt only to the digest it was saved with: a hash the caller hands in, which
 holds no answer. A saved row says whether it keeps its homework on its day's list: it does
 when the save was stored on a school day while the homework was on that day's list, by a
@@ -33,7 +35,7 @@ import secrets
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Final
 
 from blossom.check_in import (
@@ -54,7 +56,7 @@ from blossom.check_in import (
 )
 from blossom.hand_in import HandInSaved, HandInUndone
 from blossom.noticing import Everything, read_everything
-from blossom.stores.check_in import KEPT_DAYS, LIST, SAVED, STOPPED, kept_time
+from blossom.stores.check_in import LIST, SAVED, STOPPED, kept_from, kept_time
 from blossom.stores.project_state import DONE, ProjectStateStore, Saved, Undone
 
 KEY_BYTES: Final = 32
@@ -179,6 +181,12 @@ class KeyStopped:
 @dataclass(frozen=True)
 class NotKnown:
     """Nothing is kept under the key: no save and no stop has been committed."""
+
+
+@dataclass(frozen=True)
+class SaveExpired:
+    """The key was kept for a day before the cutoff, seven days before today: it is read as
+    absent, and no receipt of it is given, whether or not the sweep has removed it yet."""
 
 
 @dataclass(frozen=True)
@@ -493,13 +501,16 @@ class CheckInSaves:
                 return KeyStopped()
             return SavedAlready(self._receipt(key))
 
-    def outcome(self, key: str, digest: str) -> KeyOutcome:
+    def outcome(self, key: str, digest: str, today: date) -> KeyOutcome | SaveExpired:
         """What a key came to, for a card whose answers have this digest: its receipt when it
         was saved with them, that it was saved with others, that it is stopped, or that
-        nothing is kept under it. Reads only."""
+        nothing is kept under it. A key kept for a day before ``kept_from(today)`` has
+        expired, and its receipt is never given. Reads only."""
         if not well_formed(key):
             return Malformed()
         with self._records.reading():
+            if self._expired(key, today):
+                return SaveExpired()
             return self._settled(key, digest)
 
     def undo(
@@ -512,15 +523,18 @@ class CheckInSaves:
         taken back by the record store's own undo, the row is marked, and the version of
         ``today`` is raised. Otherwise nothing is written: a part changed since, a row
         taken back already, and a key or an assignment with nothing saved all answer the
-        same. A save that stands while its homework is on record and cannot be read is
-        answered apart, as unreadable, with nothing written. An undo the record store
-        answers as anything but undone rolls back the one before it. The day's check-in
-        and every other assignment are left as they are.
+        same, and so does a save of a day before ``kept_from(today)``. A save that stands
+        while its homework is on record and cannot be read is answered apart, as
+        unreadable, with nothing written. An undo the record store answers as anything but
+        undone rolls back the one before it. The day's check-in and every other assignment
+        are left as they are.
         """
         if not well_formed(key):
             return NotTakenBack()
         try:
             with self._records.comparing_and_writing():
+                if self._expired(key, today):
+                    return NotTakenBack()
                 row = self._row_to_undo(key, assignment_id)
                 if row is None:
                     return NotTakenBack()
@@ -549,33 +563,38 @@ class CheckInSaves:
         except _Unexpected:
             return NotTakenBack()
 
-    def undo_parts(self, key: str, assignment_id: str) -> int:
+    def undo_parts(self, key: str, assignment_id: str, today: date) -> int:
         """How many reports an Undo of this saved row would take back at this reading, one
         or two, or 0 when it would not be accepted and so is not offered: a save that does
-        not stand, and one whose homework cannot be read."""
+        not stand, one whose homework cannot be read, and one of a day before
+        ``kept_from(today)``."""
         if not well_formed(key):
             return 0
         with self._records.reading():
+            if self._expired(key, today):
+                return 0
             row = self._row_to_undo(key, assignment_id)
             if row is None or self._cannot_be_read(assignment_id):
                 return 0
             return row.parts if self._heads_stand(row) else 0
 
-    def receipt(self, key: str) -> Receipt | None:
+    def receipt(self, key: str, today: date) -> Receipt | None:
         """The receipt of a saved key, or ``None`` for a key that is stopped, has nothing
-        kept, or is malformed."""
+        kept, is malformed, or was saved on a day before ``kept_from(today)``."""
         if not well_formed(key):
             return None
         with self._records.reading():
             kept = self._connection.execute(SETTLED, (key,)).fetchone()
             if kept is None or str(kept[0]) != SAVED:
                 return None
+            if self._expired(key, today):
+                return None
             return self._receipt(key)
 
     def newest_of(self, assignment_id: str, today: date) -> SavedRow | None:
         """The newest save of one homework that is not taken back, among the saves of the
-        seven days up to ``today``, or ``None`` when there is none."""
-        oldest = (today - timedelta(days=KEPT_DAYS)).isoformat()
+        days from ``kept_from(today)`` on, or ``None`` when there is none."""
+        oldest = kept_from(today).isoformat()
         with self._records.reading():
             values = self._connection.execute(NEWEST_OF, (assignment_id, SAVED, oldest)).fetchone()
         return None if values is None else saved_row_from(values)
@@ -606,6 +625,12 @@ class CheckInSaves:
                 "SELECT version FROM check_in_days WHERE day = ?", (day.isoformat(),)
             ).fetchone()
         return 0 if kept is None else int(kept[0])
+
+    def _expired(self, key: str, today: date) -> bool:
+        """Whether a key is kept for a day before ``kept_from(today)``, read with the store
+        held. A key with nothing kept has not expired."""
+        kept = self._connection.execute(SETTLED, (key,)).fetchone()
+        return kept is not None and date.fromisoformat(str(kept[1])) < kept_from(today)
 
     def _settled(self, key: str, digest: str) -> KeyOutcome:
         """What a key came to for answers of this digest, read with the store held."""

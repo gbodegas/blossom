@@ -153,7 +153,7 @@ from blossom.routes.forms import (
 from blossom.routes.household import WAIT, WRONG, take_passphrase
 from blossom.routes.navigation import WEEK_PAGE, address, segment
 from blossom.routes.student import HersAlone
-from blossom.stores.check_in import CheckInStore, DayRecord, Device, Enrolled
+from blossom.stores.check_in import CheckInStore, DayRecord, Device, Enrolled, kept_from
 from blossom.stores.check_in_saves import (
     CardRefused,
     CheckedIn,
@@ -681,7 +681,7 @@ def saved_line(
     save stored and when, from what is kept with it, then that Blossom cannot read the
     homework, and offers nothing. ``None`` for a key that names no save, or a save of
     homework that is not on record."""
-    receipt = saves.receipt(key)
+    receipt = saves.receipt(key, today)
     if receipt is None:
         return None
     name = receipt.row.assignment_id
@@ -700,7 +700,7 @@ def saved_line(
             "statuses": you_saved(receipt.row, today, zone),
             "note": CANNOT_READ_CARD,
         }
-    if has is not None and saves.undo_parts(key, name):
+    if has is not None and saves.undo_parts(key, name, today):
         return {
             "title": SAVED_LINE.format(title=title),
             "statuses": has,
@@ -1003,17 +1003,18 @@ def heading_of(
     state: ApplicationState, look: Look, pressed: Page | None
 ) -> Mapping[str, object] | None:
     """What stands over today's list. For a pressed page of another day: the day it was
-    for and today's, that the other day's check-in saved only when that day has one, and
-    today's check-in when she has one. Otherwise, in this order: that she is checked in,
-    with the time; that a check-in is not possible; nothing on a day that is no school
-    day, ``None``; that nothing is on her list; that the list changed, for a pressed
-    page of today; the question."""
+    for and today's, that the other day's check-in saved only when that day has one and is
+    on or after ``kept_from(today)``, and today's check-in when she has one. Otherwise,
+    in this order: that she is checked in, with the time; that a check-in is not
+    possible; nothing on a day that is no school day, ``None``; that nothing is on her
+    list; that the list changed, for a pressed page of today; the question."""
     record = look.record
     checked_in = None if record is None else time_of(state, record.checked_in_at)
     if pressed is not None and pressed.day != look.today:
         then = WEEKDAYS[pressed.day.weekday()]
         says = []
-        if saves_of(state).record(pressed.day) is not None:
+        kept_then = pressed.day >= kept_from(look.today)
+        if kept_then and saves_of(state).record(pressed.day) is not None:
             says.append(OTHER_DAY_SAVED.format(then=then))
         if checked_in is not None:
             says.append(CHECKED_IN_AT.format(time=checked_in))
@@ -1168,7 +1169,7 @@ def receipt_shown(state: ApplicationState, today: date, row: Row) -> dict[str, o
     if saved is None:
         return None
     said = you_saved(saved, today, state.clock.zone)
-    if saves.undo_parts(saved.save_key, row.assignment_id):
+    if saves.undo_parts(saved.save_key, row.assignment_id, today):
         named = UNDO_NAMED.format(title=row.assignment.title)
         return {"said": said, "undo": {"key": saved.save_key, "named": named}}
     return {"said": said, "changed": CHANGED_AFTER}
@@ -1851,8 +1852,10 @@ async def homework_card(request: Request, state: State, assignment_id: str) -> R
 def save_now(request: Request, state: ApplicationState, card: Card) -> Response:
     """A card's Save, under the decision lock, in this order.
 
-    The key: saved with these same answers, the list with that save's line; saved with
-    other answers, or stopped, nothing is written and the card is drawn again with her
+    A card of a day before the cutoff, seven days before today, is drawn again before its
+    key is read, and nothing is written. The key: saved with these same answers, the list
+    with that save's line; saved with other answers, or stopped, or kept for a day before
+    the cutoff, nothing is written and the card is drawn again with her
     answers and a new key. The day: a card drawn on another day is drawn again and nothing
     is written. Then the store, in one transaction: a homework that is gone is answered by
     the list, which says so; a head or the words that moved draw the card again over what
@@ -1869,7 +1872,9 @@ def save_now(request: Request, state: ApplicationState, card: Card) -> Response:
     records = state.project_state
     digest = digest_of(card)
     try:
-        found = saves.outcome(card.key, digest)
+        if card.day < kept_from(today):
+            return again(request, state, card)
+        found = saves.outcome(card.key, digest, today)
         if isinstance(found, SavedAlready):
             return saved_line_of(card.key)
         if not isinstance(found, NotKnown):
@@ -1926,15 +1931,20 @@ def outcome_now(request: Request, state: ApplicationState, card: Card) -> Respon
     again with her answers and a new key; nothing kept under the key, "Still checking"
     with "Check again" and "Stop that save", each of which sends the whole card. With
     nothing kept under the key, a homework that cannot be read gets its card back as the
-    form carried it, under the sentence that says so. A store or a reading that fails is
-    answered only that the press may not have saved, with the whole card carried."""
+    form carried it, under the sentence that says so. A card of a day before the cutoff,
+    seven days before today, is drawn again before its key is read. A store or a reading
+    that fails is answered only that the press may not have saved, with the whole card
+    carried."""
+    today = state.clock.today()
     try:
-        found = saves_of(state).outcome(card.key, digest_of(card))
+        if card.day < kept_from(today):
+            return again(request, state, card)
+        found = saves_of(state).outcome(card.key, digest_of(card), today)
         if isinstance(found, SavedAlready):
             return saved_line_of(card.key)
         if not isinstance(found, NotKnown):
             return again(request, state, card, stopped=isinstance(found, KeyStopped))
-        look = look_at(state, state.clock.today())
+        look = look_at(state, today)
         named = look.unreadable(card.assignment_id)
         if named is not None:
             return draw(request, state, cannot_read(state, look, named, card))
@@ -1964,12 +1974,16 @@ def stop_now(request: Request, state: ApplicationState, card: Card) -> Response:
     answered by the card with her answers, a new key, and that it was stopped. While
     nothing is kept under the key, a homework that cannot be read gets its card back as
     the form carried it, under the sentence that says so, and the key is not settled:
-    nothing is written. A store or a reading that fails is answered only that the press
-    may not have saved, with the whole card carried."""
+    nothing is written. A card of a day before the cutoff, seven days before today, is
+    drawn again before its key is read, and its key is not settled. A store or a reading
+    that fails is answered only that the press may not have saved, with the whole card
+    carried."""
     saves = saves_of(state)
     today = state.clock.today()
     try:
-        if isinstance(saves.outcome(card.key, digest_of(card)), NotKnown):
+        if card.day < kept_from(today):
+            return again(request, state, card)
+        if isinstance(saves.outcome(card.key, digest_of(card), today), NotKnown):
             look = look_at(state, today)
             named = look.unreadable(card.assignment_id)
             if named is not None:

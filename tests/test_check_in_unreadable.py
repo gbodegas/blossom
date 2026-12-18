@@ -426,7 +426,7 @@ def work_only_save(client: TestClient) -> str:
     sent = {**form_of(card_of(client)), "f": "1", "go": "save"}
     answer = client.post(SAVE, data=sent, headers=PAGE)
     assert answer.status_code == 303, answer.text
-    row = saves(client).receipt(sent["key"])
+    row = saves(client).receipt(sent["key"], TODAY)
     assert row is not None
     assert (row.row.work_report_id is None, row.row.hand_in_event_id) == (False, None)
     return sent["key"]
@@ -440,11 +440,11 @@ def test_the_store_refuses_the_undo_of_a_save_whose_homework_is_unreadable(
     save never wrote to counts too. The store answers it apart from an Undo with nothing
     to take back, and changes nothing."""
     key = work_only_save(hers)
-    assert saves(hers).undo_parts(key, NAME) == 1
+    assert saves(hers).undo_parts(key, NAME, TODAY) == 1
     break_chain(hers, chain)
     before = dump(hers)
 
-    offered = saves(hers).undo_parts(key, NAME)
+    offered = saves(hers).undo_parts(key, NAME, TODAY)
     refused = saves(hers).undo(key, NAME, now=AT_403, today=TODAY)
     nothing_saved = saves(hers).undo(new_key(), NAME, now=AT_403, today=TODAY)
 

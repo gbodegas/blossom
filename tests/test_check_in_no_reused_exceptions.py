@@ -46,6 +46,7 @@ CHECK_IN_MODULES: Final = (
     "test_check_in_refused_press",
     "test_check_in_reminders_press",
     "test_check_in_reminders_shown",
+    "test_check_in_retention",
     "test_check_in_rules",
     "test_check_in_saves",
     "test_check_in_script",

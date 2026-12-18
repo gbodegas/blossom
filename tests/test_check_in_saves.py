@@ -302,7 +302,7 @@ def undo(path: pathlib.Path, number: int, name: str = MATH, *, now: datetime = L
 def undo_parts(path: pathlib.Path, number: int, name: str = MATH) -> int:
     """How many parts an Undo of this saved row would take back; none when it is not offered."""
     with opened(path) as (saves, _):
-        return saves.undo_parts(key(number), name)
+        return saves.undo_parts(key(number), name, MONDAY)
 
 
 def kept_on(path: pathlib.Path, day: date = MONDAY) -> frozenset[str]:
@@ -346,9 +346,9 @@ def test_a_save_writes_its_reports_its_key_its_row_and_the_version_and_no_check_
     assert (receipt.row.work_after, receipt.row.hand_in_after) == ("done", "turned_in")
     assert (receipt.row.parts, receipt.row.kept, receipt.row.undone_at) == (2, True, None)
     with opened(path) as (saves, _):
-        assert saves.receipt(key(1)) == receipt
-        assert saves.receipt(key(2)) is None
-        assert saves.receipt("not a key") is None
+        assert saves.receipt(key(1), MONDAY) == receipt
+        assert saves.receipt(key(2), MONDAY) is None
+        assert saves.receipt("not a key", MONDAY) is None
         assert saves.version(MONDAY) == 1
         assert saves.record(MONDAY) is None
 
@@ -408,7 +408,7 @@ def test_a_report_the_record_answers_as_not_saved_rolls_both_parts_back(
     assert outcome == NotSaved()
     assert dump(path) == before
     with opened(path) as (saves, _):
-        assert saves.outcome(key(1), digest_of(MATH, DONE_AND_IN)) == NotKnown()
+        assert saves.outcome(key(1), digest_of(MATH, DONE_AND_IN), MONDAY) == NotKnown()
 
 
 @pytest.mark.parametrize("step", ["report_status", "record_hand_in", "_keep_key", "_keep_row"])
@@ -501,7 +501,7 @@ def test_the_same_key_with_the_same_answers_answers_its_receipt_and_writes_nothi
     assert save(path, 1, drawn=drawn, now=LATER) == SavedAlready(receipt)
     assert dump(path) == before
     with opened(path) as (saves, _):
-        assert saves.outcome(key(1), digest_of(MATH, DONE_AND_IN)) == SavedAlready(receipt)
+        assert saves.outcome(key(1), digest_of(MATH, DONE_AND_IN), MONDAY) == SavedAlready(receipt)
 
 
 def test_a_saved_key_with_another_work_answer_is_never_given_the_receipt(
@@ -517,8 +517,8 @@ def test_a_saved_key_with_another_work_answer_is_never_given_the_receipt(
     assert outcome == SavedOtherwise()
     assert dump(path) == before
     with opened(path) as (saves, _):
-        assert saves.outcome(key(1), digest_of(MATH, other)) == SavedOtherwise()
-        assert saves.outcome(key(1), digest_of(HISTORY, DONE_AND_IN)) == SavedOtherwise()
+        assert saves.outcome(key(1), digest_of(MATH, other), MONDAY) == SavedOtherwise()
+        assert saves.outcome(key(1), digest_of(HISTORY, DONE_AND_IN), MONDAY) == SavedOtherwise()
 
 
 def test_a_stopped_key_stores_nothing_ever(path: pathlib.Path) -> None:
@@ -537,8 +537,8 @@ def test_a_stopped_key_stores_nothing_ever(path: pathlib.Path) -> None:
     assert chains(path) == {"work": [], "hand_in": []}
     assert kept_on(path) == frozenset()
     with opened(path) as (saves, _):
-        assert saves.outcome(key(1), digest_of(MATH, DONE_AND_IN)) == KeyStopped()
-        assert saves.receipt(key(1)) is None
+        assert saves.outcome(key(1), digest_of(MATH, DONE_AND_IN), MONDAY) == KeyStopped()
+        assert saves.receipt(key(1), MONDAY) is None
 
 
 def test_a_stop_after_a_save_answers_its_receipt_and_stops_nothing(path: pathlib.Path) -> None:
@@ -556,11 +556,11 @@ def test_an_outcome_only_reads_and_tells_the_five_apart(path: pathlib.Path) -> N
     same = digest_of(MATH, DONE_AND_IN)
 
     with opened(path) as (saves, _):
-        assert saves.outcome(key(1), same) == SavedAlready(receipt)
-        assert saves.outcome(key(1), "another digest") == SavedOtherwise()
-        assert saves.outcome(key(2), same) == KeyStopped()
-        assert saves.outcome(key(3), same) == NotKnown()
-        assert saves.outcome("not a key", same) == Malformed()
+        assert saves.outcome(key(1), same, MONDAY) == SavedAlready(receipt)
+        assert saves.outcome(key(1), "another digest", MONDAY) == SavedOtherwise()
+        assert saves.outcome(key(2), same, MONDAY) == KeyStopped()
+        assert saves.outcome(key(3), same, MONDAY) == NotKnown()
+        assert saves.outcome("not a key", same, MONDAY) == Malformed()
     assert dump(path) == before
 
 
@@ -696,7 +696,7 @@ def test_a_head_that_moved_since_the_card_was_drawn_stores_nothing_and_says_what
     assert (outcome.row.work_head, outcome.row.hand_in_head) == heads(path, MATH)
     assert dump(path) == before
     with opened(path) as (saves, _):
-        assert saves.outcome(key(1), digest_of(MATH, DONE_AND_IN)) == NotKnown()
+        assert saves.outcome(key(1), digest_of(MATH, DONE_AND_IN), MONDAY) == NotKnown()
 
 
 def test_a_second_tab_is_not_given_the_first_tabs_receipt_and_its_own_save_is_stored_after(
@@ -796,7 +796,7 @@ def test_words_that_moved_under_the_same_heads_store_nothing_and_say_what_stands
     assert check_in.row_words(outcome.row, MONDAY).seen == seen(path) != read_as
     assert dump(path) == before
     with opened(path) as (saves, _):
-        assert saves.outcome(key(1), digest_of(MATH, DONE_AND_IN)) == NotKnown()
+        assert saves.outcome(key(1), digest_of(MATH, DONE_AND_IN), MONDAY) == NotKnown()
     assert isinstance(saving(seen(path)), SaveWritten)
 
 
@@ -1016,7 +1016,7 @@ def test_an_undo_takes_both_parts_back_marks_the_row_and_raises_the_version(
     assert undo(path, 7) == NotTakenBack()
     assert dump(path) == before
     with opened(path) as (saves, _):
-        receipt = saves.receipt(key(1))
+        receipt = saves.receipt(key(1), MONDAY)
     assert receipt is not None
     assert receipt.row.undone_at == LATER
 

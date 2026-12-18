@@ -582,14 +582,14 @@ class CheckInStore:
         return armed
 
     def sweep(self, today: date) -> None:
-        """Remove every day, check-in record and save, with its rows, more than ``KEPT_DAYS``
-        days before ``today``."""
+        """Remove every day, check-in record and save, with its rows, whose day is before
+        ``kept_from(today)``."""
         self._write(lambda: self._sweep(today))
 
     def _sweep(self, today: date) -> None:
         """The sweep's statements, inside the caller's transaction: a save's rows go with
         the save."""
-        oldest = ((today - timedelta(days=KEPT_DAYS)).isoformat(),)
+        oldest = (kept_from(today).isoformat(),)
         self._connection.execute(
             "DELETE FROM check_in_saved_rows WHERE save_key IN "
             "(SELECT save_key FROM check_in_saves WHERE day < ?)",
@@ -598,6 +598,13 @@ class CheckInStore:
         self._connection.execute("DELETE FROM check_in_saves WHERE day < ?", oldest)
         self._connection.execute("DELETE FROM check_in_records WHERE day < ?", oldest)
         self._connection.execute("DELETE FROM check_in_days WHERE day < ?", oldest)
+
+
+def kept_from(today: date) -> date:
+    """The oldest day that is kept on ``today``: a day's marks, its check-in record and a
+    save with its row are kept while their day is on or after it, ``KEPT_DAYS`` days
+    before ``today`` on the household's calendar, whether or not the sweep has run."""
+    return today - timedelta(days=KEPT_DAYS)
 
 
 def send_from(row: sqlite3.Row) -> Send:
