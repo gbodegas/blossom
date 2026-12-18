@@ -1634,6 +1634,7 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
             "denied": DENIED,
             "home_screen": HOME_SCREEN,
             "failed": DID_NOT_GO_THROUGH,
+            "not_enrolled": NOT_ENROLLED,
             "public_key": "" if key is None else public_key_text(key_from_text(key)),
             "remind": f"{HOME}/remind",
             "test": f"{HOME}/test",

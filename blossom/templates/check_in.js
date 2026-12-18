@@ -164,6 +164,12 @@
     const standalone = () =>
       navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
     const canSubscribe = () => standalone() && Boolean(window.pushManager);
+    // Whether a status answer says what this device's reminders are: both flags
+    // true or false, and this device's own never while none is enrolled.
+    const known = (status) =>
+      typeof status.enrolled === "boolean" &&
+      typeof status.this_device === "boolean" &&
+      (status.enrolled || !status.this_device);
 
     // The part set to one of the three states an answer gives: this device's
     // own reminders, with the test and the stop that are its alone; another
@@ -201,11 +207,14 @@
       turn += 1;
       const asked = turn;
       // Only the last asking's answer is drawn, and none while her press of
-      // Remind is on its way. No answer in time, a request that fails and any
-      // answer but the status itself leave nothing known of this device.
+      // Remind is on its way. No answer in time, a request that fails, any
+      // answer but the status itself, and a status whose flags are not both
+      // true or false or that says this device while none is enrolled leave
+      // nothing known of this device.
       const status = await within(statusAt(place.dataset.status));
       if (asked !== turn || pressing) return;
       if (!status) return neutral();
+      if (!known(status)) return neutral();
       if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
       else redraw("off");
       try {
@@ -254,8 +263,10 @@
     // request each get the wait, and a subscription that fails or outlasts it
     // sends nothing. When the request is answered or outlasts the wait, the
     // turn moves before anything is drawn. Any outcome but the server's three
-    // answers leaves nothing known: the neutral state, and the status asked
-    // one time, whose answer is drawn only if nothing newer came first.
+    // answers, a 422 among them unless it says the page's own refusal, leaves
+    // nothing known: the neutral state, and the status asked one time, whose
+    // answer is drawn only if nothing newer came first. Nothing sends the press
+    // again.
     const remind = async () => {
       const replace = shows === "other";
       if (pressing) return;
@@ -285,7 +296,9 @@
           return go(words.week);
         }
         if (answer && answer.code === 409 && answer.said === words.other) return redraw("other");
-        if (answer && answer.code === 422) return say(answer.said);
+        if (answer && answer.code === 422 && answer.said === words.notEnrolled) {
+          return say(answer.said);
+        }
         neutral();
         refresh();
       } catch (error) {

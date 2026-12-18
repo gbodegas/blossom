@@ -111,11 +111,14 @@ SET_FROM_THE_ANSWER = """\
       turn += 1;
       const asked = turn;
       // Only the last asking's answer is drawn, and none while her press of
-      // Remind is on its way. No answer in time, a request that fails and any
-      // answer but the status itself leave nothing known of this device.
+      // Remind is on its way. No answer in time, a request that fails, any
+      // answer but the status itself, and a status whose flags are not both
+      // true or false or that says this device while none is enrolled leave
+      // nothing known of this device.
       const status = await within(statusAt(place.dataset.status));
       if (asked !== turn || pressing) return;
       if (!status) return neutral();
+      if (!known(status)) return neutral();
       if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
       else redraw("off");
       try {

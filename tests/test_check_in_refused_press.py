@@ -173,7 +173,7 @@ def test_a_refused_press_says_only_what_the_server_or_the_page_gave() -> None:
     lines = lines_of(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
     assert [line for line in lines if re.search(r"\bsay\(", line) and "answer" in line] == [
         "say(answer.said);",
-        "if (answer && answer.code === 422) return say(answer.said);",
+        "return say(answer.said);",
         "say(answer.said);",
         "say(answer.said);",
     ]

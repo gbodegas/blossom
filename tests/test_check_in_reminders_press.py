@@ -4,10 +4,12 @@
 check-in's script: whether the press asks to take another device's place is read at the
 tap, a tap while one is on its way does nothing, the subscription and the request each get
 the script's wait, the turn moves at the tap and again when the request is answered or
-outlasts the wait, each of the server's three answers is drawn as it says, and any other
-outcome draws the neutral state and asks the status one time. Also the neutral state's
-sentence, carried on the page. What the script does with those lines in a browser is shown
-by browser journeys, not here."""
+outlasts the wait, each of the server's three answers is drawn as it says, a 422 only with
+its documented refusal, and any other outcome draws the neutral state and asks the status
+one time. A status answer is drawn only when both its flags are true or false and it never
+says this device while none is enrolled. Also the neutral state's sentence and the
+refusal's, carried on the page. What the script does with those lines in a browser is
+shown by browser journeys, not here."""
 
 import re
 from collections.abc import Iterator
@@ -29,6 +31,8 @@ from tests.support import HERS, THEIRS, fixture_settings, signed_in
 
 COULD_NOT_TELL: Final = "We couldn't tell if reminders are on."
 """The neutral state's sentence, with the straight apostrophe of the module's others."""
+NOT_ENROLLED: Final = "That device could not be enrolled, so nothing was changed."
+"""The documented refusal of a press: the one 422 the press says as it is."""
 THE_PRESS: Final = """\
     const remind = async () => {
       const replace = shows === "other";
@@ -59,7 +63,9 @@ THE_PRESS: Final = """\
           return go(words.week);
         }
         if (answer && answer.code === 409 && answer.said === words.other) return redraw("other");
-        if (answer && answer.code === 422) return say(answer.said);
+        if (answer && answer.code === 422 && answer.said === words.notEnrolled) {
+          return say(answer.said);
+        }
         neutral();
         refresh();
       } catch (error) {
@@ -89,9 +95,25 @@ ASKED: Final = (
     "const status = await within(statusAt(place.dataset.status));",
     "if (asked !== turn || pressing) return;",
     "if (!status) return neutral();",
+    "if (!known(status)) return neutral();",
 )
 """The status request's lines, in order: within the wait, nothing drawn unless it is the
-last asking and no press is on its way, and the neutral state when it gets no answer."""
+last asking and no press is on its way, and the neutral state when it gets no answer or an
+answer that does not say what this device's reminders are."""
+THE_STATUS_KNOWN: Final = """\
+    const known = (status) =>
+      typeof status.enrolled === "boolean" &&
+      typeof status.this_device === "boolean" &&
+      (status.enrolled || !status.this_device);
+"""
+"""Whether a status answer says what this device's reminders are, as exact text: both flags
+true or false, and this device's own never while none is enrolled."""
+KNOWN: Final = (
+    "const known = (status) =>",
+    "if (!known(status)) return neutral();",
+)
+"""Every line that names the status check, in order: where it is made and where the answer
+is read."""
 PRESSING: Final = (
     "let pressing = false;",
     "if (asked !== turn || pressing) return;",
@@ -113,6 +135,7 @@ answer's."""
 NEUTRAL: Final = (
     "const neutral = () => {",
     "if (!status) return neutral();",
+    "if (!known(status)) return neutral();",
     "neutral();",
 )
 """Every line that names the neutral state, in order."""
@@ -229,6 +252,27 @@ BREAKS: Final = {
         "      pressing = true;\n",
         "      pressing = true;\n      if (!confirm(words.instead)) return;\n",
     ),
+    "a status answer drawn without its flags known": (
+        "      if (!known(status)) return neutral();\n",
+        "",
+    ),
+    "the enrolled flag not known to be true or false": (
+        '      typeof status.enrolled === "boolean" &&\n',
+        "",
+    ),
+    "this device's flag not known to be true or false": (
+        '      typeof status.this_device === "boolean" &&\n',
+        "",
+    ),
+    "this device's own drawn while none is enrolled": (
+        '      typeof status.this_device === "boolean" &&\n'
+        "      (status.enrolled || !status.this_device);\n",
+        '      typeof status.this_device === "boolean";\n',
+    ),
+    "any 422 said as the refusal": (
+        "answer.code === 422 && answer.said === words.notEnrolled) {",
+        "answer.code === 422) {",
+    ),
     "a new element made for the part": (
         "      remindButton.hidden = false;\n",
         '      remindButton.hidden = false;\n      said.append(document.createElement("p"));\n',
@@ -256,7 +300,11 @@ def press_problems(script: str) -> list[str]:
     in the pinned lines alone."""
     problems = [
         f"{name} stands {script.count(text)} times"
-        for name, text in (("the press", THE_PRESS), ("the neutral state", THE_NEUTRAL_STATE))
+        for name, text in (
+            ("the press", THE_PRESS),
+            ("the neutral state", THE_NEUTRAL_STATE),
+            ("the status check", THE_STATUS_KNOWN),
+        )
         if script.count(text) != 1
     ]
     lines = lines_of(script)
@@ -267,6 +315,7 @@ def press_problems(script: str) -> list[str]:
         "pressing": PRESSING,
         "turn": TURN,
         "neutral": NEUTRAL,
+        "known": KNOWN,
         "refresh": ASKING,
     }
     for name, expected in listed.items():
@@ -293,6 +342,8 @@ def press_problems(script: str) -> list[str]:
         problems.append("the script makes an element of its own for the part")
     if code.count("words.couldNotTell") != 1:
         problems.append("the neutral sentence is said outside the neutral state")
+    if code.count("words.notEnrolled") != 1:
+        problems.append("the refusal's words are read outside the press's 422")
     return problems
 
 
@@ -327,13 +378,22 @@ def test_the_neutral_sentence_is_its_exact_text_and_the_page_carries_it(week: st
     assert COULD_NOT_TELL not in unescape(week.replace(carried[0], "", 1))
 
 
+def test_the_refusal_sentence_is_its_exact_text_and_the_page_carries_it(week: str) -> None:
+    assert routes.NOT_ENROLLED == NOT_ENROLLED
+    opening = week.split('<div id="reminders"', 1)[1].split(">", 1)[0]
+    carried = re.findall(r'data-not-enrolled="([^"]*)"', opening)
+    assert [unescape(value) for value in carried] == [NOT_ENROLLED]
+    assert NOT_ENROLLED not in unescape(week.replace(carried[0], "", 1))
+
+
 def test_the_script_holds_the_pinned_press_and_neutral_state() -> None:
     """Closed world, as exact text: the replacement is read before the first await and
     asked in one guarded place, a tap while a press is on its way does nothing and the
     press is cleared on every path, the permission is the first awaited call, the
     subscription and the request each run within the wait, the turn moves at the tap and
-    again when the request settles, and the neutral state with one status request follows
-    any outcome but the server's three answers."""
+    again when the request settles, a 422 is said only with its documented refusal, and
+    the neutral state with one status request follows any outcome but the server's three
+    answers. A status answer is drawn only after the check of its flags."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     assert press_problems(script) == []
     press = THE_PRESS
@@ -350,6 +410,8 @@ def test_the_script_holds_the_pinned_press_and_neutral_state() -> None:
     assert press.index("words.failed", unknown) > press.index("catch (error)")
     assert press[unknown:].count("refresh();") == 1
     assert press.index("finally {") > press.index("catch (error)")
+    assert press.index("answer.said === words.notEnrolled") < unknown
+    assert ASKED.index("if (!known(status)) return neutral();") == len(ASKED) - 1
 
 
 @pytest.mark.parametrize("name", sorted(BREAKS))

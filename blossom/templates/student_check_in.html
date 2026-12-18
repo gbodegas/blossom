@@ -50,7 +50,7 @@
   {% endif %}
 {%- elif part == "reminders" and check_in.reminders is defined -%}
   {% with r = check_in.reminders, instead = "Remind me on this device instead", to_check_in = "Remind me to check in", stop_words = "Stop reminders" %}
-  <div id="{{ r.anchor }}" tabindex="-1" data-public-key="{{ r.public_key }}" data-remind="{{ r.remind }}" data-test="{{ r.test }}" data-stop="{{ r.stop }}" data-stopped="{{ r.stopped }}" data-week="{{ r.week }}" data-unconfirmed="{{ r.unconfirmed }}" data-on="{{ r.on }}" data-other="{{ r.other }}" data-off="{{ r.off }}" data-could-not-tell="{{ r.could_not_tell }}" data-instead="{{ instead }}" data-to-check-in="{{ to_check_in }}" data-denied="{{ r.denied }}" data-home-screen="{{ r.home_screen }}" data-failed="{{ r.failed }}">
+  <div id="{{ r.anchor }}" tabindex="-1" data-public-key="{{ r.public_key }}" data-remind="{{ r.remind }}" data-test="{{ r.test }}" data-stop="{{ r.stop }}" data-stopped="{{ r.stopped }}" data-week="{{ r.week }}" data-unconfirmed="{{ r.unconfirmed }}" data-on="{{ r.on }}" data-other="{{ r.other }}" data-off="{{ r.off }}" data-could-not-tell="{{ r.could_not_tell }}" data-instead="{{ instead }}" data-to-check-in="{{ to_check_in }}" data-denied="{{ r.denied }}" data-home-screen="{{ r.home_screen }}" data-failed="{{ r.failed }}" data-not-enrolled="{{ r.not_enrolled }}">
     <h3>Reminders</h3>
     {% if r.enrolled %}
       <p class="note" id="reminders-said" role="status">{{ r.unconfirmed }}</p>
