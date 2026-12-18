@@ -323,17 +323,11 @@ def next_school_day(day: date) -> date:
 
 
 def todays_list(everything: Everything, today: date) -> list[Assignment]:
-    """The assignments in today's plan: the planning week from today, then any earlier work
-    she chose for today's plan that is on record and not already there."""
-    listed = list(planning_week(everything, today).assignments)
-    there = {item.assignment_id for item in listed}
-    chosen = everything.catch_up.get(today, frozenset())
-    listed.extend(
-        item
-        for item in everything.assignments
-        if item.assignment_id in chosen and item.assignment_id not in there
-    )
-    return listed
+    """The assignments in today's plan, exactly as Plan today reads them: the window from
+    today, and the earlier work she chose for today that every date puts before today, that
+    she has not reported Done and whose date claims can be read. A choice of any other work
+    adds nothing; the window decides that work as it decides any other."""
+    return list(planning_week(everything, today).assignments)
 
 
 def _readable(everything: Everything, assignment_id: str) -> bool:
