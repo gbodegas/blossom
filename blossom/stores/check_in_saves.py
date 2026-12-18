@@ -56,7 +56,7 @@ from blossom.check_in import (
 )
 from blossom.hand_in import HandInSaved, HandInUndone
 from blossom.noticing import Everything, read_everything
-from blossom.stores.check_in import LIST, SAVED, STOPPED, kept_from, kept_time
+from blossom.stores.check_in import LIST, SAVED, STOPPED, kept_from, kept_time, stored_time
 from blossom.stores.project_state import DONE, ProjectStateStore, Saved, Undone
 
 KEY_BYTES: Final = 32
@@ -665,7 +665,7 @@ class CheckInSaves:
         ).fetchone()
         if kept is None:
             return None
-        return CheckInRecord(day, datetime.fromisoformat(str(kept[0])), str(kept[1]))
+        return CheckInRecord(day, stored_time(kept[0]), str(kept[1]))
 
     def _keep_key(self, key: str, state: str, day: date, at: datetime, digest: str | None) -> None:
         """Keep a key with its outcome and the digest of its card's answers, inside the

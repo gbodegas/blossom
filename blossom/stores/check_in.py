@@ -205,6 +205,13 @@ class Send:
     """When an undelivered message stops being kept by the push service."""
 
 
+class StoredValueUnreadable(ValueError):
+    """A time or the signing key the check-in keeps that cannot be read back. It is a
+    ``ValueError``, so every caller that meets one answers as it answers any value it
+    cannot read; only the check-in's part that a page works out for itself, rather than
+    one its caller hands in, tells it apart, to leave that part out."""
+
+
 def device_id_of(endpoint: str) -> str:
     """The id of the device a push endpoint belongs to: the endpoint's SHA-256, in hex."""
     return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()
@@ -216,8 +223,19 @@ def kept_time(moment: datetime) -> str:
 
 
 def read_time(text: object) -> datetime | None:
-    """A time read back from a table, or ``None`` where none is kept."""
-    return None if text is None else datetime.fromisoformat(str(text))
+    """A time read back from a table, or ``None`` where none is kept. Text that is no time
+    raises ``StoredValueUnreadable``."""
+    return None if text is None else stored_time(text)
+
+
+def stored_time(text: object) -> datetime:
+    """A kept time read back from a table. Text that is no time raises
+    ``StoredValueUnreadable``, raised from the error that said so."""
+    try:
+        return datetime.fromisoformat(str(text))
+    except ValueError as error:
+        msg = "a kept time cannot be read back"
+        raise StoredValueUnreadable(msg) from error
 
 
 class CheckInStore:
@@ -313,7 +331,7 @@ class CheckInStore:
             endpoint=str(row["endpoint"]),
             p256dh=str(row["p256dh"]),
             auth=str(row["auth"]),
-            enrolled_at=datetime.fromisoformat(str(row["enrolled_at"])),
+            enrolled_at=stored_time(row["enrolled_at"]),
             last_test_at=read_time(row["last_test_at"]),
         )
 

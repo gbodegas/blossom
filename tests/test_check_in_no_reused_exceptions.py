@@ -27,6 +27,7 @@ CHECK_IN_MODULES: Final = (
     "test_check_in_confirmation_lines",
     "test_check_in_confirmed",
     "test_check_in_corrections",
+    "test_check_in_current_week_responses",
     "test_check_in_enroll_safeguard",
     "test_check_in_enrolled_device",
     "test_check_in_flag",

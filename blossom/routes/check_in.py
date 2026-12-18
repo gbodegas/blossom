@@ -153,7 +153,14 @@ from blossom.routes.forms import (
 from blossom.routes.household import WAIT, WRONG, take_passphrase
 from blossom.routes.navigation import WEEK_PAGE, address, segment
 from blossom.routes.student import HersAlone
-from blossom.stores.check_in import CheckInStore, DayRecord, Device, Enrolled, kept_from
+from blossom.stores.check_in import (
+    CheckInStore,
+    DayRecord,
+    Device,
+    Enrolled,
+    StoredValueUnreadable,
+    kept_from,
+)
 from blossom.stores.check_in_saves import (
     CardRefused,
     CheckedIn,
@@ -1613,10 +1620,17 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
     part. Send me a test and Stop reminders are always drawn hidden, for the page's script
     to show; the remind button is drawn hidden while a device is enrolled, and only then is
     the Stop form for a page without scripts drawn. The part carries the sentences the
-    script says of the reminders; the others it says come in the server's answers."""
+    script says of the reminders; the others it says come in the server's answers. A kept
+    signing key that cannot be read back raises ``StoredValueUnreadable``, carrying none
+    of its text."""
     asked = request.query_params.get("check_in")
     found = evaluate(state, today)
     key = state.push_key
+    try:
+        signing = None if key is None else key_from_text(key)
+    except ValueError:
+        msg = "the kept signing key cannot be read back"
+        raise StoredValueUnreadable(msg) from None
     return {
         **week_card(state, found),
         "status": STATUS,
@@ -1636,7 +1650,7 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
             "home_screen": HOME_SCREEN,
             "failed": DID_NOT_GO_THROUGH,
             "not_enrolled": NOT_ENROLLED,
-            "public_key": "" if key is None else public_key_text(key_from_text(key)),
+            "public_key": "" if signing is None else public_key_text(signing),
             "remind": f"{HOME}/remind",
             "test": f"{HOME}/test",
             "stop": f"{HOME}/stop",
