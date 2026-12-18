@@ -38,28 +38,45 @@ AFTER_A_REFUSAL = """\
       stopForm.hidden = true;
       refresh();
     };
+    // A test's answer that comes after a newer press of Remind, Send a test
+    // or Stop changes nothing.
     const test = async () => {
+      presses += 1;
+      const counted = presses;
+      turn += 1;
       const answer = await post(words.test);
+      if (counted !== presses) return;
+      turn += 1;
       say(answer.said);
       if (answer.refused) afterRefusal();
     };
 """
 """The function that follows a refused press, and the test press, as exact text: what the
 part shows is set to a state no status answer gives, both controls are hidden, and only
-then is the status asked, once."""
+then is the status asked, once. The test press is counted among her presses first, and
+moves the turn at the tap and again at its answer, before anything is said, so a status
+asked before it or while it is on its way is never drawn after its answer. An answer that
+comes after a newer press of Remind, Send a test or Stop is left alone before the turn
+moves: nothing is said, followed or hidden."""
 THE_STOP_PRESS = """\
       const answer = await post(words.stop);
+      if (counted !== presses && !answer.ok) return;
+      turn += 1;
       say(answer.said);
       if (answer.refused) afterRefusal();
       if (!answer.ok) return;
 """
-"""The opening of the Stop press, as exact text."""
+"""The opening of the Stop press after its request, as exact text: an answer that is not a
+success, a refusal among them, and comes after a newer press is left alone, so nothing is
+said, followed or asked; any other answer moves the turn before anything is said or
+followed."""
 NO_ANSWER = "if (!status) return neutral();"
 """The line that decides what a status request with no answer does, after a refused press
 as at any other time: it draws the neutral state."""
 ASKING = (
     "const refresh = async () => {",
     "refresh();",
+    "if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();",
     "refresh();",
     'window.addEventListener("pageshow", refresh);',
     'if (document.visibilityState === "visible") refresh();',

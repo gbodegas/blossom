@@ -4,8 +4,8 @@
 this device is the enrolled one: what the page draws while a device is enrolled, what it
 draws for scripts off, and, as pinned text, the lines of the check-in's script that set
 the part from each status answer and from no answer, that name the device on each press,
-that enroll only from her press and that set the list's badge. What the script does with
-those lines in a browser is shown by browser journeys, not here."""
+that enroll only from her press and that set the badge on her list and her week. What the
+script does with those lines in a browser is shown by browser journeys, not here."""
 
 import base64
 import re
@@ -110,11 +110,15 @@ SET_FROM_THE_ANSWER = """\
     const refresh = async () => {
       turn += 1;
       const asked = turn;
-      // Only the last asking's answer is drawn, and none while her press of
-      // Remind is on its way. No answer in time, a request that fails, any
-      // answer but the status itself, and a status whose flags are not both
-      // true or false or that says this device while none is enrolled leave
-      // nothing known of this device.
+      // Only the last asking's answer is drawn: none once the status is asked
+      // again, or Remind, Send a test or Stop is pressed or answered, after
+      // this asking, and none while her press of Remind is on its way. A
+      // test's answer that comes after a newer press does not count here.
+      // Neither does a stop's answer that is not a success and comes after
+      // one. No answer in time, a request that fails, any answer but the
+      // status itself, and a status whose flags are not both true or false or
+      // that says this device while none is enrolled leave nothing known of
+      // this device.
       const status = await within(statusAt(place.dataset.status));
       if (asked !== turn || pressing) return;
       if (!status) return neutral();
@@ -130,7 +134,7 @@ SET_FROM_THE_ANSWER = """\
       } catch (error) {
         // A card that cannot be drawn stays as it was.
       }
-      showBadge(status.badge);
+      badgeFrom(status);
     };
 """
 """The three functions of the script that set the part, as exact text: what each state says
@@ -173,12 +177,45 @@ ENROLLS = (
 """Every line of the script that may name the function that enrolls: where it is made,
 and where it is given to the button's click."""
 LIST_BADGE = (
-    "if (status) showBadge(status.badge);",
     "if (count === 1 && navigator.setAppBadge) await navigator.setAppBadge(1);",
     "if (count === 0 && navigator.clearAppBadge) await navigator.clearAppBadge();",
 )
-"""The lines that set and clear the app's badge from the list's status answer: the badge
-is handed on whatever it is, 0 too, and 0 clears."""
+"""The lines that set and clear the app's badge: 1 sets it and 0 clears it."""
+THE_BADGE_ALLOWED = """\
+  // The badge a status reply allows: set only by a numeric 1 for this device,
+  // cleared only by a numeric 0 with flags that agree, and otherwise kept.
+  const badgeFrom = (status) => {
+    if (!status || !known(status)) return;
+    if (status.badge === 1 && status.enrolled && status.this_device) return showBadge(1);
+    if (status.badge === 0) return showBadge(0);
+  };
+"""
+"""The one function both pages set the badge through, as exact text: no answer, or flags
+that are not both true or false or that say this device while none is enrolled, keep the
+badge; the number 1 sets it only for this device enrolled; the number 0 clears it; any
+other value keeps it."""
+BADGE_FROM = (
+    "const badgeFrom = (status) => {",
+    "badgeFrom(status);",
+    "badgeFrom(status);",
+)
+"""Every line that names that function, in order: where it is made, the list's status
+answer, and her week's."""
+SHOW_BADGE = (
+    "const showBadge = async (count) => {",
+    "if (status.badge === 1 && status.enrolled && status.this_device) return showBadge(1);",
+    "if (status.badge === 0) return showBadge(0);",
+    "showBadge(0);",
+)
+"""Every line that names the function that sets or clears the badge, in order: where it is
+made, the two the status answers reach it through, and the stop she confirmed."""
+THE_LIST_BADGE = """\
+    try {
+      const status = await statusAt(list.dataset.status);
+      badgeFrom(status);
+    } catch (error) {
+"""
+"""Her list's status answer handed to the badge whatever it is, as exact text."""
 BARE_REMIND = re.compile(r'(?<![\w.$"-])remind(?![\w"-])')
 """The enrolling function's name standing alone: not a property, a word of a longer name
 or text between quotes."""
@@ -200,15 +237,44 @@ BREAKS = {
         "  week();\n  remind();\n",
     ),
     "a badge of 0 never handed on": (
-        "if (status) showBadge(status.badge);",
-        "if (status && status.badge) showBadge(status.badge);",
+        "      const status = await statusAt(list.dataset.status);\n      badgeFrom(status);\n",
+        "      const status = await statusAt(list.dataset.status);\n"
+        "      if (status && status.badge) badgeFrom(status);\n",
     ),
     "a badge of 0 never cleared": (
         "      if (count === 0 && navigator.clearAppBadge) await navigator.clearAppBadge();\n",
         "",
     ),
+    "a badge read without the flags known": (
+        "    if (!status || !known(status)) return;\n",
+        "    if (!status) return;\n",
+    ),
+    "a badge of 1 set for another device": (
+        "status.badge === 1 && status.enrolled && status.this_device) return showBadge(1);",
+        "status.badge === 1 && status.enrolled) return showBadge(1);",
+    ),
+    "a badge of 1 read loosely": (
+        "if (status.badge === 1 && status.enrolled",
+        "if (status.badge == 1 && status.enrolled",
+    ),
+    "a badge cleared for off or another device whatever its value": (
+        "    if (!status || !known(status)) return;\n",
+        "    if (!status || !known(status)) return;\n"
+        "    if (!status.enrolled || !status.this_device) return showBadge(0);\n",
+    ),
+    "the list handing its badge on directly": (
+        "      const status = await statusAt(list.dataset.status);\n      badgeFrom(status);\n",
+        "      const status = await statusAt(list.dataset.status);\n"
+        "      if (status) showBadge(status.badge);\n",
+    ),
+    "her week handing its badge on directly": (
+        "        // A card that cannot be drawn stays as it was.\n"
+        "      }\n      badgeFrom(status);\n",
+        "        // A card that cannot be drawn stays as it was.\n"
+        "      }\n      showBadge(status.badge);\n",
+    ),
 }
-"""Changes to the script's text that each undo one of the three behaviors, as the text
+"""Changes to the script's text that each undo one of the four behaviors, as the text
 before and the text after. Each is refused by the pins below."""
 
 
@@ -286,19 +352,31 @@ def lines_of(script: str) -> list[str]:
 
 
 def press_problems(script: str) -> list[str]:
-    """What is wrong with a script's text against the pinned lines of the three behaviors:
-    the device named on each press, enrolling only from the press, and the list's badge.
-    Empty when every pinned line stands exactly once and nothing else names the enrolling
-    function."""
+    """What is wrong with a script's text against the pinned lines of the four behaviors:
+    the device named on each press, enrolling only from the press, the badge allowed by a
+    status answer, and both pages setting it through that alone. Empty when every pinned
+    line and block stands exactly once, nothing else names the enrolling function, and the
+    badge is reached only through the pinned lines."""
     lines = lines_of(script)
     problems = [
         f"{line!r} stands {lines.count(line)} times"
         for line in (*DEVICE_ON_EACH_PRESS, *ENROLLS, *LIST_BADGE)
         if lines.count(line) != 1
     ]
+    problems.extend(
+        f"{text!r} stands {script.count(text)} times"
+        for text in (THE_BADGE_ALLOWED, THE_LIST_BADGE)
+        if script.count(text) != 1
+    )
     naming = [line for line in lines if BARE_REMIND.search(line)]
     if naming != list(ENROLLS):
         problems.append(f"the enrolling function is named in {naming!r}")
+    allowed = [line for line in lines if re.search(r"\bbadgeFrom\b", line)]
+    if allowed != list(BADGE_FROM):
+        problems.append(f"the badge's rule is named in {allowed!r}")
+    shown = [line for line in lines if re.search(r"\bshowBadge\b", line)]
+    if shown != list(SHOW_BADGE):
+        problems.append(f"the badge is set or cleared in {shown!r}")
     if script.count("fetch(") != 3:
         problems.append("a request is made outside the status, a press and a page's send")
     if "status && status.badge" in script:
@@ -397,6 +475,10 @@ def test_the_script_sets_the_part_from_each_status_answer() -> None:
         "if (asked !== turn || pressing) return;",
         "turn += 1;",
         "turn += 1;",
+        "turn += 1;",
+        "turn += 1;",
+        "turn += 1;",
+        "turn += 1;",
     ]
     assert [line for line in lines if ".textContent = " in line and "remindButton" in line] == [
         'if (state === "other") remindButton.textContent = words.instead;',
@@ -424,6 +506,8 @@ def test_the_script_shows_neither_control_when_the_status_gives_no_answer() -> N
     assert [line for line in lines if re.search(r"\brefresh\b", line)] == [
         "const refresh = async () => {",
         "refresh();",
+        "if (late && late.code === 200 && late.said === words.on && counted === presses)"
+        " refresh();",
         "refresh();",
         *SHOWN_AGAIN,
     ]
@@ -432,8 +516,10 @@ def test_the_script_shows_neither_control_when_the_status_gives_no_answer() -> N
 def test_the_script_names_its_device_enrolls_only_from_the_press_and_sets_the_badge() -> None:
     """Closed world, as exact lines: the device's header is spread into a press's request,
     a test and a Stop are sent through it, the enrolling function is named only where it
-    is made and where the button's click takes it, and the list hands on the badge its
-    status answer gives, 0 included."""
+    is made and where the button's click takes it, and both the list and her week hand
+    every status answer to the one function that sets the badge only on the number 1 for
+    this device enrolled, clears it only on the number 0 with flags that agree, and keeps
+    it otherwise."""
     assert press_problems(routes.SCRIPT_FILE.read_text(encoding="utf-8")) == []
 
 

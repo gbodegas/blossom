@@ -44,7 +44,7 @@ TODAY = date(2026, 12, 14)
 AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
 HOME = "/student/check-in"
 SCRIPT = f"{HOME}/script.js"
-SCRIPT_SHA256 = "f4dab4f6a36892b27f7e29020cce273929bf97b83607da2111c501637d65cfd9"
+SCRIPT_SHA256 = "83f1792a8a6f2ece01a4ac33d2bf4043a58af8da8d270f729ebd46825b372dc4"
 """The SHA-256 of the script as served. Run its browser journeys again before pinning a new
 value."""
 MATH = "assignment-made-up-fractions"
@@ -113,6 +113,53 @@ GONE_FROM_THE_SCRIPT = (
 """Names of what the check-in does not have: a picker and its counts, sittings, a page of
 its own for what a save came to, a next step, Skip, the day's version, and the answers a
 look-up gave as data. Compared with the script in lower case."""
+CARD_PRESSES = """\
+    // Each of the two presses stays a plain submit until its own work is done.
+    if (mine) {
+      mine.addEventListener("click", (event) => {
+        unmark(["a", "t"]);
+        box.checked = savedDone;
+        if (opposite) opposite.checked = false;
+        choose(quick, asSaved());
+        choose(more, moreSaved);
+        all("p.problem").forEach((line) => line.remove());
+        all(".changed-box").forEach((box) => box.remove());
+        render();
+        event.preventDefault();
+      });
+    }
+    if (clear) {
+      clear.addEventListener("click", (event) => {
+        unmark(["t"]);
+        choose(quick, "");
+        choose(more, "");
+        all(".changed-box").forEach((box) => box.remove());
+        render();
+        event.preventDefault();
+      });
+    }
+"""
+"""A card's Undo my changes and Clear turn-in answer, as exact text: each takes away the
+box that says what changed under the card, as the server's own answer to either press
+draws no such box, and neither sends anything."""
+CARD_ONLY = "const all = (selector) => Array.from(section.querySelectorAll(selector));"
+"""What a card's handlers look in: that card's own section, so a press leaves every other
+card as it was."""
+NO_BOX = 'all(".changed-box").forEach((box) => box.remove());'
+"""The line that takes the box away, in each of the two presses."""
+CARD_PRESS_BREAKS = {
+    "Undo my changes leaving the box": (
+        '        all("p.problem").forEach((line) => line.remove());\n'
+        '        all(".changed-box").forEach((box) => box.remove());\n',
+        '        all("p.problem").forEach((line) => line.remove());\n',
+    ),
+    "Clear turn-in answer leaving the box": (
+        '        choose(more, "");\n        all(".changed-box").forEach((box) => box.remove());\n',
+        '        choose(more, "");\n',
+    ),
+}
+"""Changes to the script's text that each leave the box of one press, as the text before
+and the text after. Each is refused by the pins below."""
 
 
 @pytest.fixture
@@ -396,3 +443,38 @@ def test_the_status_answer_draws_the_card_as_her_week_does(hers: TestClient) -> 
     assert "Checked in at 4:03 PM." in after["block"]
     assert one_word("Time for your check-in") not in after["block"]
     assert after["block"] in hers.get(WEEK, headers=PAGE).text
+
+
+def card_press_problems(script: str) -> list[str]:
+    """What is wrong with a script's text against the pinned text of a card's two presses
+    that only change the card. Empty when the two handlers stand exactly once, the box is
+    taken away in their two lines alone, and a card's handlers look only in its section."""
+    problems = [
+        f"{text!r} stands {script.count(text)} times"
+        for text in (CARD_PRESSES, CARD_ONLY)
+        if script.count(text) != 1
+    ]
+    code = script.split("*/", 1)[1]
+    if code.count(NO_BOX) != 2 or code.count(".changed-box") != 2:
+        problems.append("the box is taken away outside the two presses, or not by both")
+    return problems
+
+
+def test_undo_my_changes_and_clear_turn_in_answer_take_the_changed_box_away() -> None:
+    """Closed world, as exact text: each of the two presses takes away the box that says
+    what changed under its own card, beside the rest of its work, and sends nothing."""
+    assert card_press_problems(routes.SCRIPT_FILE.read_text(encoding="utf-8")) == []
+    undo, clear = CARD_PRESSES.split("    if (clear) {\n")
+    for press in (undo, clear):
+        assert press.count(NO_BOX) == 1
+        assert press.index(NO_BOX) < press.index("render();") < press.index("preventDefault()")
+        assert ".submit(" not in press
+        assert "fetch(" not in press
+
+
+@pytest.mark.parametrize("name", sorted(CARD_PRESS_BREAKS))
+def test_the_card_presses_refuse_each_way_to_leave_the_box(name: str) -> None:
+    before, after = CARD_PRESS_BREAKS[name]
+    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert script.count(before) == 1, name
+    assert card_press_problems(script.replace(before, after)) != [], name

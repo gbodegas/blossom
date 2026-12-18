@@ -75,7 +75,7 @@ AUTH = bytes(range(16))
 REMIND = "/student/check-in/remind"
 TEST = "/student/check-in/test"
 SCRIPT = "/student/check-in/script.js"
-SCRIPT_SHA256 = "f4dab4f6a36892b27f7e29020cce273929bf97b83607da2111c501637d65cfd9"
+SCRIPT_SHA256 = "83f1792a8a6f2ece01a4ac33d2bf4043a58af8da8d270f729ebd46825b372dc4"
 """The script as served. When it changes, run the browser journeys of the check-in again,
 then pin the new value."""
 MURAL = Assignment(
@@ -734,7 +734,7 @@ def test_the_script_is_served_only_under_the_flag_and_is_the_pinned_text(
     assert served.headers["content-type"].startswith("text/javascript")
     assert served.headers["cache-control"] == "no-store"
     assert served.text.startswith("// SPDX-License-Identifier: AGPL-3.0-or-later\n")
-    assert len(served.text.splitlines()) < 700
+    assert len(served.text.splitlines()) < 800
     assert hashlib.sha256(served.content).hexdigest() == SCRIPT_SHA256, (
         "The check-in's script changed: run its browser journeys again, then pin the new value."
     )

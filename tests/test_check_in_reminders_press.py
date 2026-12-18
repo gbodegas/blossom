@@ -6,9 +6,11 @@ tap, a tap while one is on its way does nothing, the subscription and the reques
 the script's wait, a request not yet sent when the wait is over is never sent, the turn
 moves at the tap and again when the request is answered or outlasts the wait, each of the
 server's three answers is drawn as it says, a 422 only with its documented refusal, and any
-other outcome draws the neutral state and asks the status one time. A status answer is
-drawn only when both its flags are true or false and it never says this device while none
-is enrolled. Also the neutral state's sentence and the refusal's, carried on the page. What
+other outcome draws the neutral state and asks the status one time. A request that outlasts
+the wait and later answers that reminders are on here asks the status one more time, only
+while no press of Remind, Send a test or Stop has come since. A status answer is drawn only
+when both its flags are true or false and it never says this device while none is
+enrolled. Also the neutral state's sentence and the refusal's, carried on the page. What
 the script does with those lines in a browser is shown by browser journeys, not here."""
 
 import re
@@ -39,6 +41,8 @@ THE_PRESS: Final = """\
       if (pressing) return;
       pressing = true;
       turn += 1;
+      presses += 1;
+      const counted = presses;
       try {
         if (!canSubscribe() || typeof Notification === "undefined") return say(words.homeScreen);
         if ((await Notification.requestPermission()) !== "granted") return say(words.denied);
@@ -50,14 +54,13 @@ THE_PRESS: Final = """\
         if (!subscribed) return say(words.failed);
         const given = subscribed.toJSON();
         let waiting = true;
-        const answer = await within(
-          post(words.remind, {
-            endpoint: given.endpoint,
-            p256dh: given.keys.p256dh,
-            auth: given.keys.auth,
-            ...(replace ? { replace: true } : {}),
-          }, () => waiting),
-        );
+        const sent = post(words.remind, {
+          endpoint: given.endpoint,
+          p256dh: given.keys.p256dh,
+          auth: given.keys.auth,
+          ...(replace ? { replace: true } : {}),
+        }, () => waiting);
+        const answer = await within(sent);
         waiting = false;
         turn += 1;
         if (answer && answer.code === 200 && answer.said === words.on) {
@@ -70,6 +73,10 @@ THE_PRESS: Final = """\
         }
         neutral();
         refresh();
+        if (answer) return;
+        sent.then((late) => {
+          if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();
+        });
       } catch (error) {
         // Only what comes before the request can fail here: nothing was sent.
         say(words.failed);
@@ -78,7 +85,51 @@ THE_PRESS: Final = """\
       }
     };
 """
-"""Her press of Remind, as exact text."""
+"""Her press of Remind, as exact text: a request that outlasts the wait is still heard, and
+its later answer that reminders are on here asks the status one more time, only while no
+press of Remind, Send a test or Stop has come since."""
+LATE: Final = (
+    "if (answer) return;",
+    "sent.then((late) => {",
+    "if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();",
+)
+"""The lines that follow a request that outlasted the wait, in order: only a request with no
+answer in time is followed, by the one request it made, and only its documented success with
+no newer press asks the status, once."""
+PRESSES: Final = (
+    "let presses = 0;",
+    "presses += 1;",
+    "const counted = presses;",
+    "if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();",
+    "presses += 1;",
+    "const counted = presses;",
+    "if (counted !== presses) return;",
+    "presses += 1;",
+    "const counted = presses;",
+    "if (counted !== presses && !answer.ok) return;",
+)
+"""Every line that names the count of her presses, in order: made, raised by her press of
+Remind and read at it, compared when its late answer comes, raised by a test, read at it
+and compared when its answer comes, and raised by a stop, read at it and compared when an
+answer that is not a success comes."""
+COUNTED: Final = (
+    "const counted = presses;",
+    "if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();",
+    "const counted = presses;",
+    "if (counted !== presses) return;",
+    "const counted = presses;",
+    "if (counted !== presses && !answer.ok) return;",
+)
+"""Every line that names a press's own count, in order: her press of Remind's, read at the
+tap and compared at its late answer, a test's, read at the tap and compared at its answer,
+and a stop's, read at the tap and compared at an answer that is not a success."""
+SENT: Final = (
+    "const sent = post(words.remind, {",
+    "const answer = await within(sent);",
+    "sent.then((late) => {",
+)
+"""Every line that names her press of Remind's request, in order: made once, waited for
+within the wait, and followed after it."""
 THE_REQUEST: Final = """\
     const post = async (address, body, wanted = () => true) => {
       try {
@@ -91,7 +142,7 @@ caller's check, then the request itself. A request whose caller has stopped wait
 time the headers are ready is never sent; one already sent is left as it is."""
 WAITING: Final = (
     "let waiting = true;",
-    "}, () => waiting),",
+    "}, () => waiting);",
     "waiting = false;",
 )
 """Every line that names whether her press still waits for its request, in order: set before
@@ -126,19 +177,20 @@ ASKED: Final = (
 last asking and no press is on its way, and the neutral state when it gets no answer or an
 answer that does not say what this device's reminders are."""
 THE_STATUS_KNOWN: Final = """\
-    const known = (status) =>
-      typeof status.enrolled === "boolean" &&
-      typeof status.this_device === "boolean" &&
-      (status.enrolled || !status.this_device);
+  const known = (status) =>
+    typeof status.enrolled === "boolean" &&
+    typeof status.this_device === "boolean" &&
+    (status.enrolled || !status.this_device);
 """
 """Whether a status answer says what this device's reminders are, as exact text: both flags
-true or false, and this device's own never while none is enrolled."""
+true or false, and this device's own never while none is enrolled. Both pages share it."""
 KNOWN: Final = (
     "const known = (status) =>",
+    "if (!status || !known(status)) return;",
     "if (!known(status)) return neutral();",
 )
-"""Every line that names the status check, in order: where it is made and where the answer
-is read."""
+"""Every line that names the status check, in order: where it is made, where the badge is
+read, and where her week's answer is read."""
 PRESSING: Final = (
     "let pressing = false;",
     "if (asked !== turn || pressing) return;",
@@ -154,9 +206,16 @@ TURN: Final = (
     "if (asked !== turn || pressing) return;",
     "turn += 1;",
     "turn += 1;",
+    "turn += 1;",
+    "turn += 1;",
+    "turn += 1;",
+    "turn += 1;",
 )
-"""Every line that names the turn, in order: the status request's three, the tap's and the
-answer's."""
+"""Every line that names the turn, in order: the status request's three, and her press of
+Remind's, a test's and a stop's, each at the tap and again at its answer, so a status asked
+before a press, or while it is on its way, is never drawn after its answer. A test's answer
+that comes after a newer press moves nothing, and neither does a stop's answer that is not
+a success."""
 NEUTRAL: Final = (
     "const neutral = () => {",
     "if (!status) return neutral();",
@@ -189,12 +248,22 @@ says another device is enrolled."""
 ASKING: Final = (
     "const refresh = async () => {",
     "refresh();",
+    "if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();",
     "refresh();",
     'window.addEventListener("pageshow", refresh);',
     'if (document.visibilityState === "visible") refresh();',
 )
 """Every line that names the status request, in order: the press's one recovery request,
-the one after a refused test or stop, and the two when the page is shown again."""
+the one after its late success, the one after a refused test or stop, and the two when the
+page is shown again."""
+CODES: Final = (
+    "if (answer && answer.code === 200 && answer.said === words.on) {",
+    'if (answer && answer.code === 409 && answer.said === words.other) return redraw("other");',
+    "if (answer && answer.code === 422 && answer.said === words.notEnrolled) {",
+    "if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();",
+)
+"""Every line that reads a press's code, in order: her press of Remind's three answers and
+its late success."""
 STARTS: Final = 'let shows = remindButton && !remindButton.hidden ? "off" : "";'
 """What the part shows as drawn: "off" when the button is drawn shown, which is with no
 device enrolled, and nothing known otherwise."""
@@ -218,8 +287,8 @@ BREAKS: Final = {
         "        waiting = false;\n        if (answer",
     ),
     "the request without the wait": (
-        "        const answer = await within(\n          post(words.remind, {",
-        "        const answer = await (\n          post(words.remind, {",
+        "        const answer = await within(sent);\n",
+        "        const answer = await sent;\n",
     ),
     "the subscription without the wait": (
         "        const subscribed = await within(\n",
@@ -254,8 +323,8 @@ BREAKS: Final = {
         "if (!status) return;",
     ),
     "a replacement asked on every press": (
-        "            ...(replace ? { replace: true } : {}),\n",
-        "            replace: true,\n",
+        "          ...(replace ? { replace: true } : {}),\n",
+        "          replace: true,\n",
     ),
     "the test shown in the neutral state": (
         "      say(words.couldNotTell);\n      testButton.hidden = true;\n",
@@ -282,17 +351,17 @@ BREAKS: Final = {
         "",
     ),
     "the enrolled flag not known to be true or false": (
-        '      typeof status.enrolled === "boolean" &&\n',
+        '    typeof status.enrolled === "boolean" &&\n',
         "",
     ),
     "this device's flag not known to be true or false": (
-        '      typeof status.this_device === "boolean" &&\n',
+        '    typeof status.this_device === "boolean" &&\n',
         "",
     ),
     "this device's own drawn while none is enrolled": (
-        '      typeof status.this_device === "boolean" &&\n'
-        "      (status.enrolled || !status.this_device);\n",
-        '      typeof status.this_device === "boolean";\n',
+        '    typeof status.this_device === "boolean" &&\n'
+        "    (status.enrolled || !status.this_device);\n",
+        '    typeof status.this_device === "boolean";\n',
     ),
     "any 422 said as the refusal": (
         "answer.code === 422 && answer.said === words.notEnrolled) {",
@@ -313,6 +382,82 @@ BREAKS: Final = {
     "a new element made for the part": (
         "      remindButton.hidden = false;\n",
         '      remindButton.hidden = false;\n      said.append(document.createElement("p"));\n',
+    ),
+    "a late success never followed": (
+        "        if (answer) return;\n"
+        "        sent.then((late) => {\n"
+        "          if (late && late.code === 200 && late.said === words.on && counted === presses)"
+        " refresh();\n"
+        "        });\n",
+        "",
+    ),
+    "a late success followed after a newer press": (
+        " && late.said === words.on && counted === presses) refresh();",
+        " && late.said === words.on) refresh();",
+    ),
+    "any late answer followed": (
+        "if (late && late.code === 200 && late.said === words.on && counted === presses)",
+        "if (counted === presses)",
+    ),
+    "a late success that asks twice": (
+        "&& counted === presses) refresh();\n",
+        "&& counted === presses) {\n            refresh();\n            refresh();\n          }\n",
+    ),
+    "a late success that asks on a timer": (
+        "&& counted === presses) refresh();\n",
+        "&& counted === presses) setTimeout(refresh, WAIT);\n",
+    ),
+    "a late answer that sends the press again": (
+        "        sent.then((late) => {\n",
+        "        sent.then((late) => {\n"
+        "          if (!late || late.code !== 200) post(words.remind, given, () => true);\n",
+    ),
+    "a later press of Remind not counted": (
+        "      turn += 1;\n      presses += 1;\n      const counted = presses;\n",
+        "      turn += 1;\n      const counted = presses;\n",
+    ),
+    "a later test not counted": (
+        "    const test = async () => {\n      presses += 1;\n",
+        "    const test = async () => {\n",
+    ),
+    "a later stop not counted": (
+        "      event.preventDefault();\n      presses += 1;\n",
+        "      event.preventDefault();\n",
+    ),
+    "a test that does not raise the turn": (
+        "      const counted = presses;\n"
+        "      turn += 1;\n"
+        "      const answer = await post(words.test);\n",
+        "      const counted = presses;\n      const answer = await post(words.test);\n",
+    ),
+    "a stop that does not raise the turn": (
+        "      const counted = presses;\n"
+        "      turn += 1;\n"
+        "      const answer = await post(words.stop);\n",
+        "      const counted = presses;\n      const answer = await post(words.stop);\n",
+    ),
+    "a test whose answer does not raise the turn": (
+        "      if (counted !== presses) return;\n      turn += 1;\n      say(answer.said);\n",
+        "      if (counted !== presses) return;\n      say(answer.said);\n",
+    ),
+    "a test whose superseded answer is still used": (
+        "      const answer = await post(words.test);\n      if (counted !== presses) return;\n",
+        "      const answer = await post(words.test);\n",
+    ),
+    "a stop whose answer does not raise the turn": (
+        "      if (counted !== presses && !answer.ok) return;\n"
+        "      turn += 1;\n"
+        "      say(answer.said);\n",
+        "      if (counted !== presses && !answer.ok) return;\n      say(answer.said);\n",
+    ),
+    "a stop whose superseded unsuccessful answer is still used": (
+        "      const answer = await post(words.stop);\n"
+        "      if (counted !== presses && !answer.ok) return;\n",
+        "      const answer = await post(words.stop);\n",
+    ),
+    "a stop that drops a superseded successful answer": (
+        "if (counted !== presses && !answer.ok) return;",
+        "if (counted !== presses) return;",
     ),
 }
 """Changes to the script's text that each undo one part of the behavior, as the text before
@@ -346,7 +491,7 @@ def press_problems(script: str) -> list[str]:
         if script.count(text) != 1
     ]
     lines = lines_of(script)
-    for line in (*ASKED, STARTS, CODE):
+    for line in (*ASKED, STARTS, CODE, *LATE):
         if lines.count(line) != 1:
             problems.append(f"{line!r} stands {lines.count(line)} times")
     listed = {
@@ -357,6 +502,9 @@ def press_problems(script: str) -> list[str]:
         "refresh": ASKING,
         "waiting": WAITING,
         "wanted": WANTED,
+        "presses": PRESSES,
+        "counted": COUNTED,
+        "sent": SENT,
     }
     for name, expected in listed.items():
         found = naming(lines, name)
@@ -368,9 +516,7 @@ def press_problems(script: str) -> list[str]:
     redrawn = [line for line in lines if "redraw(" in line and "const redraw" not in line]
     if redrawn != list(REDRAWN):
         problems.append(f"the part is set in {redrawn!r}")
-    if [line for line in lines if ".code" in line] != [
-        line for line in lines if "answer.code ===" in line
-    ] or len([line for line in lines if ".code" in line]) != 3:
+    if [line for line in lines if ".code" in line] != list(CODES):
         problems.append("a press's code is read outside her press of Remind")
     if lines.count('const replace = shows === "other";') != 1 or script.count("replace: true") != 1:
         problems.append("the replacement is asked outside the one guarded place")
@@ -434,7 +580,9 @@ def test_the_script_holds_the_pinned_press_and_neutral_state() -> None:
     as the wait settles, so a request not yet sent is never sent, the turn moves at the tap
     and again when the request settles, a 422 is said only with its documented refusal, and
     the neutral state with one status request follows any outcome but the server's three
-    answers. A status answer is drawn only after the check of its flags."""
+    answers. After that, a request that outlasted the wait is followed, and only its later
+    documented success with no newer press asks the status, once. A status answer is drawn
+    only after the check of its flags."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     assert press_problems(script) == []
     press = THE_PRESS
@@ -445,13 +593,16 @@ def test_the_script_holds_the_pinned_press_and_neutral_state() -> None:
     assert press[first_await:].startswith("await Notification.requestPermission()")
     assert press.count("await ") == 3
     assert press.count("await within(") == 2
-    settled = press.index("await within(\n          post(")
-    assert press.index("let waiting = true;") < settled
-    assert "        );\n        waiting = false;\n        turn += 1;\n" in press[settled:]
+    settled = press.index("const answer = await within(sent);")
+    assert press.index("let waiting = true;") < press.index("const sent = post(") < settled
+    assert "within(sent);\n        waiting = false;\n        turn += 1;\n" in press[settled:]
     assert press.index("turn += 1;", settled) < press.index("if (answer", settled)
     unknown = press.index("        neutral();\n")
     assert press.index("words.failed", unknown) > press.index("catch (error)")
-    assert press[unknown:].count("refresh();") == 1
+    late = press.index("        if (answer) return;\n")
+    assert press[unknown:late] == "        neutral();\n        refresh();\n"
+    assert press[late:].count("refresh();") == 1
+    assert press.index("presses += 1;") < press.index("const counted = presses;") < first_await
     assert press.index("finally {") > press.index("catch (error)")
     assert press.index("answer.said === words.notEnrolled") < unknown
     assert ASKED.index("if (!known(status)) return neutral();") == len(ASKED) - 1
