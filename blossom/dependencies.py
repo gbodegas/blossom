@@ -34,15 +34,17 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from blossom.agent.retention import sweep_saved_state
 from blossom.agent.trace import LocalRunTracer
 from blossom.anthropic_client import quiet_the_model_client
+from blossom.check_in import already_has_key
 from blossom.clock import Clock, SystemClock, clock_from
 from blossom.grades.identity import name_form_key
-from blossom.household import SignInAttempts, keys_for, secret_beside
+from blossom.household import SIGN_INS_END_ATTRIBUTE, SignInAttempts, keys_for, secret_beside
 from blossom.routes.forms import quiet_the_parser
 from blossom.sample_notes import plant_notes
 from blossom.screenshot_review import carry, piece_names
 from blossom.screenshots import homework_rows
-from blossom.settings import Settings, enforce_local_only_tracing
+from blossom.settings import CHECK_IN_APPLE, Settings, enforce_local_only_tracing
 from blossom.sources import FixtureSource, read_whole
+from blossom.stores.check_in import CheckInStore
 from blossom.stores.checkpoints import open_checkpointer
 from blossom.stores.drafts import DraftsStore
 from blossom.stores.help_requests import HelpRequestsStore
@@ -55,8 +57,27 @@ from blossom.stores.support_rules import SupportRulesStore
 from blossom.stores.traces import TraceStore
 from blossom.stores.workload_signals import WorkloadSignalsStore
 from blossom.uploads import quiet_the_image_library
+from blossom.web_push import (
+    ApplePushTransport,
+    PushTransport,
+    SenderTokens,
+    StandInTransport,
+    key_text,
+    vapid_keypair,
+)
 
 logger = logging.getLogger(__name__)
+
+PUSH_CLIENT_LOGGER: Final = "httpx"
+"""The logger the HTTP client writes each request's whole address to, at INFO."""
+
+
+def quiet_the_push_client() -> None:
+    """Hold the HTTP client's logger above INFO, where it writes the address of every request
+    it makes. A push endpoint is the device's own secret address, so where the check-in is
+    served those lines stay out of the log."""
+    logging.getLogger(PUSH_CLIENT_LOGGER).setLevel(logging.WARNING)
+
 
 SWEEP_INTERVAL_SECONDS: Final = 60 * 60
 """How often a running process sweeps what has aged out. Retention is stated in
@@ -132,6 +153,20 @@ class ApplicationState:
     """The key that signs what a save carries to the page it returns to, and the answers a
     paste review was made with, drawn afresh at every start and never written anywhere: a
     result worked out from the address, or one signed before a restart, says nothing."""
+    check_in: CheckInStore | None = None
+    """What the homework check-in keeps, in tables of its own in the file at
+    ``BLOSSOM_DATABASE_PATH``. Opened only while ``BLOSSOM_CHECK_IN`` or
+    ``BLOSSOM_CHECK_IN_TRIAL`` is on; ``None`` otherwise, and then no table of it is made."""
+    push_transport: PushTransport | None = None
+    """What a check-in reminder is handed to: a stand-in that sends nothing, or, under the
+    trial alone, Apple's push service when ``BLOSSOM_CHECK_IN_PUSH`` says so. Made only
+    while the check-in or its trial is on."""
+    push_key: str | None = None
+    """The key reminders are signed with, as the check-in store keeps it. Read only while the
+    check-in or its trial is on, and never shown or logged."""
+    push_tokens: SenderTokens = field(default_factory=SenderTokens)
+    """The sender token reminders go out with, made at the first message of a start and used
+    again for the next ones. Kept in memory alone, and never shown or logged."""
 
     def close(self) -> None:
         """Release resources held for the lifetime of the application.
@@ -149,6 +184,8 @@ class ApplicationState:
             ("help requests", self.help_requests.close),
             ("import drafts", self.import_drafts.close),
         )
+        if self.check_in is not None:
+            closes = (*closes, ("check-in", self.check_in.close))
         first: Exception | None = None
         for name, close in closes:
             try:
@@ -201,7 +238,11 @@ def build_application_state(
         | WorkloadSignalsStore
         | HelpRequestsStore
         | ImportDraftsStore
+        | CheckInStore
     ] = [project_state]
+    check_in: CheckInStore | None = None
+    push_key: str | None = None
+    push_transport: PushTransport | None = None
     # A later step can refuse its path or fail to open its file. Whatever was
     # opened before it is closed on the way out, so a startup that fails and is
     # retried leaves no connection behind.
@@ -247,6 +288,24 @@ def build_application_state(
         opened.append(import_drafts)
         import_drafts.clear_attempts()
         import_drafts.sweep()
+        # The check-in's store shares the file and is opened only while the check-in or its
+        # trial is on, so a file served with both off holds none of its tables. Its times are
+        # the real clock's; which day a row is about, and so what the sweep keeps, is the
+        # household's.
+        if settings.check_in_served:
+            check_in = CheckInStore.open(settings.database_path, real)
+            opened.append(check_in)
+            check_in.sweep(clock.today())
+            # The signing key is made at the first start and kept in the store. The one
+            # transport that can reach a push service is made only when the trial is on and
+            # names it: the check-in on a household's server hands every reminder to the
+            # stand-in, whatever the push setting holds.
+            push_key = check_in.signing_key(lambda: key_text(vapid_keypair()))
+            push_transport = (
+                ApplePushTransport()
+                if settings.check_in_trial and settings.check_in_push == CHECK_IN_APPLE
+                else StandInTransport()
+            )
     except Exception:
         for store in reversed(opened[1:]):
             store.close()
@@ -269,6 +328,9 @@ def build_application_state(
         import_drafts=import_drafts,
         real_clock=real,
         monotonic=monotonic,
+        check_in=check_in,
+        push_transport=push_transport,
+        push_key=push_key,
     )
 
 
@@ -329,6 +391,10 @@ def create_lifespan(
         # The SDK's debug lines hold a whole request, a screenshot or a plan's prompt included,
         # whatever ANTHROPIC_LOG set at its import; they stay out too.
         quiet_the_model_client()
+        if settings.check_in_served:
+            # Where the check-in is served, the HTTP client's own request lines, which name
+            # the whole address of a push endpoint, stay out too.
+            quiet_the_push_client()
         # One process serves a household. The claim covers both files that
         # make up its state, is taken before either is opened, so a second
         # process is refused with a sentence rather than left to share state
@@ -364,7 +430,10 @@ def create_lifespan(
                     # The key that name forms are made under comes from the same read of
                     # the secret as the sign-in keys. With sign-in off, the first grade review
                     # reads it, so a household that never adds a report never makes one.
+                    # So does the key the check-in's "Blossom already has this" is signed
+                    # with, under its own label; with sign-in off there is no check-in.
                     app.state.grade_name_key = None
+                    app.state.check_in_has_key = None
                     if settings.household_sign_in:
                         # A key per person, drawn from the secret kept beside the
                         # database and that person's passphrase: a restart keeps
@@ -372,6 +441,13 @@ def create_lifespan(
                         secret = secret_beside(settings.database_path)
                         app.state.household_keys = keys_for(secret, settings)
                         app.state.grade_name_key = name_form_key(secret)
+                        app.state.check_in_has_key = already_has_key(secret)
+                    if state.check_in is not None:
+                        # The gate reads, with each request, the time before which her
+                        # sign-ins on a check-in trial copy have ended.
+                        setattr(
+                            app.state, SIGN_INS_END_ATTRIBUTE, state.check_in.sign_ins_end_before
+                        )
                     # The same rules on a schedule, so a process that outlives a
                     # signal's week or a draft's fortnight keeps them without a restart.
                     sweeper = asyncio.create_task(

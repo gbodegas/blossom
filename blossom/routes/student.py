@@ -2822,8 +2822,11 @@ def student_page(
     plan_answer: PlanAnswer | None = None,
     signal_answer: SignalAnswer | None = None,
     turn_in: TurnIn | None = None,
+    check_in: "CheckInDrawn | None" = None,
 ) -> HTMLResponse:
     """Render her page. ``problem`` is what an action could not do, said once at the top.
+    ``check_in``, handed in only where the check-in is served, works out what the page shows of
+    today's check-in, from a reading of its own made as the page is drawn.
 
        ``refreshed`` says when the page was last asked for; ``card`` is what one
        card shows beyond its record. Both change how the page is presented and
@@ -3164,6 +3167,7 @@ def student_page(
             "update_note_max_length": UPDATE_NOTE_MAX_LENGTH,
             "card": card,
             "marks": state.settings.page_marks,
+            "check_in": None if check_in is None else check_in(today),
             "earlier_note": earlier_note,
             "earlier_listed": {item.assignment_id for item in view.earlier},
             "earlier_by_id": {item.assignment_id: item for item in view.earlier},
@@ -3370,6 +3374,7 @@ def due_this_week(
             run_asked=run,
             signal_removed=removed,
             turn_in=turn_in,
+            check_in=check_in_drawn(request, state),
         )
     except (sqlite3.Error, StoreBusy, WriterBusy) as error:
         again = asked_address(WEEK_PAGE, carrying(request.scope["query_string"], kept))
@@ -3619,6 +3624,7 @@ def week_page(
     run_asked: str | None = None,
     signal_removed: bool = False,
     turn_in: TurnIn | None = None,
+    check_in: "CheckInDrawn | None" = None,
 ) -> HTMLResponse:
     """Her week as an address asks for it, with the cards a visit keeps in place, what a
     choice in Earlier homework to check did, what today's panel says about a planning run,
@@ -3641,6 +3647,7 @@ def week_page(
             run_asked=run_asked,
             signal_removed=signal_removed,
             turn_in=turn_in,
+            check_in=check_in,
         )
     try:
         chosen = date.fromisoformat(week.strip())
@@ -4365,6 +4372,24 @@ class Origin:
     back: ReturnTo
     valid: bool
     """Whether the form said where it came from in words these pages make."""
+
+
+CHECK_IN_PAGE: Final = "check_in_page"
+"""Where the application keeps, only where the check-in is served, what draws today's
+check-in on her week: called with the request, the state, the page's reading of the record
+and the day. Absent anywhere else, and then her week shows no check-in and reads nothing
+for one."""
+CheckInDrawn = Callable[[date], Mapping[str, object]]
+"""What works out the check-in's part of her week for the household day it is handed."""
+
+
+def check_in_drawn(request: Request, state: ApplicationState) -> CheckInDrawn | None:
+    """What draws today's check-in on her week for this request, or ``None``: where the
+    check-in is served, for anyone but a parent."""
+    draws = getattr(request.app.state, CHECK_IN_PAGE, None)
+    if draws is None or viewer_of(request) == "parent":
+        return None
+    return partial(draws, request, state)
 
 
 def origin_of(request: Request, fields: Mapping[str, str]) -> Origin:

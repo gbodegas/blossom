@@ -41,15 +41,22 @@ ALLOWED_IMPORTS: dict[str, str] = {
         "the async layer under Starlette; shields a decision lock's wait for a worker's call "
         "from a repeated cancel; it can open sockets, so it is confined, see NETWORK_CAPABLE"
     ),
+    "argparse": "standard library; reads the check-in trial launcher's command line",
     "asyncio": "standard library; the lock around decisions and her signals; the sweep schedule",
     "base64": (
         "standard library; encodes a prepared screenshot for the one request that sends it to "
-        "be read, in the model seam"
+        "be read, in the model seam, and writes and reads the unpadded URL-safe form of a "
+        "push message's sender token and its public key"
     ),
     "blossom": "the package itself",
     "collections": "standard library containers and ABCs",
     "contextlib": "standard library context managers",
     "contextvars": "standard library; a call on a worker thread runs with its caller's context",
+    "cryptography": (
+        "encrypts a push message for one device and signs its sender token, with P-256, "
+        "HKDF and AES-GCM from its primitives alone; it computes in memory and opens no "
+        "file and no connection"
+    ),
     "fcntl": "standard library; the POSIX lock behind one process per household",
     "ctypes": "standard library; asks Windows whether a drive letter is a network share",
     "dataclasses": "standard library",
@@ -62,12 +69,16 @@ ALLOWED_IMPORTS: dict[str, str] = {
     "fastapi": "the web framework; receives requests, never initiates them",
     "functools": "standard library",
     "html": "standard library; escapes copied text inside a prompt block",
-    "httpx": "the HTTP client under the SDK; confined to the model seam, see NETWORK_CAPABLE",
+    "httpx": (
+        "the HTTP client under the SDK, and the one request that hands a push message to the "
+        "push service; confined to the model seam and the push seam, see NETWORK_CAPABLE"
+    ),
     "json": (
         "standard library; reads fixture files from disk, writes a grade report's canonical "
         "form, keeps the keys of the values a grade save accepted, parses the answer a "
-        "screenshot reading gives, and writes the one fixed form a screenshot row's key is "
-        "taken from"
+        "screenshot reading gives, writes the one fixed form a screenshot row's key is "
+        "taken from, and writes a push message and its sender token and reads a push "
+        "service's reason"
     ),
     "langchain": "agent middleware; the tool backstop is confined, see TOOL_CONSTRUCTION",
     "langchain_anthropic": "the model client; confined to the model seam, see NETWORK_CAPABLE",
@@ -105,7 +116,8 @@ ALLOWED_IMPORTS: dict[str, str] = {
         "standard library; makes the sign-in secret and her student ID, draws the key a "
         "save's result and a paste review's answers are signed with at every start, compares "
         "passphrases in constant time, and draws an import draft's id and page key, its "
-        "images' and Read attempts' ids, and the creation token of an Add screenshots form"
+        "images' and Read attempts' ids, the creation token of an Add screenshots form, and "
+        "the salt of each push message"
     ),
     "starlette": "the toolkit under FastAPI; the middleware base the household gate extends",
     "urllib": (
@@ -136,6 +148,11 @@ ALLOWED_IMPORTS: dict[str, str] = {
         "student line"
     ),
     "uuid": "standard library",
+    "uvicorn": (
+        "the server the application runs under; imported only by the check-in trial "
+        "launcher, which starts it over TLS; it opens a listening socket, so it is "
+        "confined, see NETWORK_CAPABLE"
+    ),
     "zlib": "standard library; packs the list a review page signs, and reads it back in memory",
     "zoneinfo": "standard library; resolves the household zone, backed by tzdata",
 }
@@ -147,9 +164,10 @@ ALLOWED_IMPORTS: dict[str, str] = {
 NETWORK_CAPABLE: dict[str, frozenset[str]] = {
     "anthropic": frozenset({"anthropic_client.py"}),
     "anyio": frozenset({"agent/runs.py"}),
-    "httpx": frozenset({"anthropic_client.py"}),
+    "httpx": frozenset({"anthropic_client.py", "web_push.py"}),
     "langchain_anthropic": frozenset({"anthropic_client.py"}),
     "langsmith": frozenset({"settings.py"}),
+    "uvicorn": frozenset({"check_in_trial.py"}),
 }
 
 # Storage drivers and the checkpoint saver, mapped to the one module that may
@@ -499,8 +517,9 @@ def client_constructions(source: str) -> set[tuple[str, str]]:
 
 
 def test_the_sdk_client_is_constructed_only_in_the_model_seam() -> None:
-    """Closed-world: the planner's two clients and the screenshot reader's one, nowhere else,
-    each reached through the module itself so no alias can hide a construction."""
+    """Closed-world: the planner's two clients and the screenshot reader's one, and the one
+    client a push message is handed over with, nowhere else, each reached through the module
+    itself so no alias can hide a construction."""
     built = {
         relative: hits
         for relative, hits in (
@@ -519,8 +538,11 @@ def test_the_sdk_client_is_constructed_only_in_the_model_seam() -> None:
             ("_reader_client", "httpx.HTTPTransport"),
             ("_reader_client", "httpx.Client"),
             ("_reader_client", "anthropic.Anthropic"),
-        }
+        },
+        "web_push.py": {("ApplePushTransport.send", "httpx.Client")},
     }
+    push = dotted_imports_by_file()["web_push.py"]
+    assert {name for name in push if name.split(".")[0] in {"anthropic", "httpx"}} == {"httpx"}
     seam = dotted_imports_by_file()["anthropic_client.py"]
     assert {name for name in seam if name.split(".")[0] in {"anthropic", "httpx"}} == {
         "anthropic",

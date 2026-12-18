@@ -45,6 +45,13 @@ dependencies = [
     # a bounded size. 12.3.0 is the first release outside the version ranges of
     # the advisories published for it on 2026-07-20.
     "pillow==12.3.0",
+    # The check-in trial's reminder is a Web Push message: its body is encrypted
+    # for the device (RFC 8291) and its sender is proved by a signed token
+    # (RFC 8292). The standard library has neither P-256 nor AES-GCM.
+    "cryptography==51.0.1",
+    # Arrives through anthropic; named because blossom/web_push.py imports it
+    # for the one request that hands a reminder to the push service.
+    "httpx==0.28.1",
 ]
 
 [dependency-groups]

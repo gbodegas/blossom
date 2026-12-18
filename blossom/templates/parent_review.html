@@ -166,6 +166,7 @@
       <li><a href="/parent?add=1#add-assignments">Add assignments</a></li>
       <li><a href="/parent/grades/add">Add a grade report</a></li>
       <li><a href="/parent?planning=1#help-with-a-plan">Help with a plan</a></li>
+      {%- if check_in_reminders %}<li><a href="{{ check_in_reminders.href }}">{{ check_in_reminders.words }}</a></li>{% endif %}
     </ul>
   </section>
 

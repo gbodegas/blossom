@@ -1,0 +1,82 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Copyright (C) 2026 Gerardo Bodegas Martinez -#}
+{#
+  The daily homework check-in on her week, drawn only where the check-in is
+  served and only for her. Her week includes this file twice, each time behind a guard
+  that writes nothing when the page was handed no check-in: once under the
+  page's problem line, for the check-in's card, and once at the end of Today,
+  for the reminders controls.
+
+  The card is there while a check-in is pending and holds its title and one
+  link to the list, which reads Start, or Finish check-in when every homework
+  on the list is there only because she saved it today. The link records
+  nothing. Once she is checked in, one link says the time and opens the list. Every
+  sentence here is handed in, so each is written once, in Python. The macro
+  whole writes such words with each "check-in" inside a span that never wraps,
+  and the card's link holds its words in one plain span. The status
+  answer draws the card alone, as the part "card", for the page's script to
+  put in the card's place.
+
+  Send me a test and Stop reminders are the enrolled device's alone. While a
+  device is enrolled the page does not say which: it is drawn with the sentence
+  handed in as unconfirmed and with both controls hidden, beside the hidden
+  button that enrolls this device in the other's place. The page's script
+  shows the two controls only after the status answer says this device is the
+  enrolled one, and sets the sentence and the button from each answer. With
+  scripts off the plain Stop form inside noscript is the one control, and its
+  press stops nothing: her week then says, in the line handed in as
+  not_stopped, that reminders were not stopped and how to stop them.
+#}
+{%- macro whole(words) -%}{%- for cased in words.split("Check-in") -%}{%- if not loop.first -%}<span class="one-word">Check-in</span>{%- endif -%}{%- for piece in cased.split("check-in") -%}{%- if not loop.first -%}<span class="one-word">check-in</span>{%- endif -%}{{- piece -}}{%- endfor -%}{%- endfor -%}{%- endmacro -%}
+{%- macro card_of(check_in) -%}
+      {%- if check_in.card -%}
+        <section class="check-in-card" aria-labelledby="check-in-waiting">
+          <h2 id="check-in-waiting">{{ whole(check_in.card.title) }}</h2>
+          <a class="check-in-button filled" href="{{ check_in.card.start }}"><span>{{ whole(check_in.card.reads) }}</span></a>
+        </section>
+      {%- elif check_in.not_possible -%}
+        <p class="note" id="check-in-line">{{ whole(check_in.not_possible) }}</p>
+      {%- elif check_in.checked_in -%}
+        <p class="note" id="check-in-line"><a href="{{ check_in.checked_in.href }}">{{ check_in.checked_in.said }}</a></p>
+      {%- endif -%}
+{%- endmacro -%}
+{%- if part == "card" -%}
+  {{- card_of(check_in) -}}
+{%- elif part == "top" -%}
+  {% if check_in.reminders is defined and view.week.current %}
+    <link rel="stylesheet" href="{{ check_in.style }}">
+    <div id="todays-check-in" data-status="{{ check_in.status }}">{{- card_of(check_in) -}}</div>
+    <script defer src="{{ check_in.script }}"></script>
+  {% endif %}
+{%- elif part == "reminders" and check_in.reminders is defined -%}
+  {% with r = check_in.reminders, instead = "Remind me on this device instead", to_check_in = "Remind me to check in", stop_words = "Stop reminders" %}
+  <div id="{{ r.anchor }}" tabindex="-1" data-public-key="{{ r.public_key }}" data-remind="{{ r.remind }}" data-test="{{ r.test }}" data-stop="{{ r.stop }}" data-stopped="{{ r.stopped }}" data-week="{{ r.week }}" data-unconfirmed="{{ r.unconfirmed }}" data-on="{{ r.on }}" data-other="{{ r.other }}" data-off="{{ r.off }}" data-could-not-tell="{{ r.could_not_tell }}" data-instead="{{ instead }}" data-to-check-in="{{ to_check_in }}" data-denied="{{ r.denied }}" data-home-screen="{{ r.home_screen }}" data-failed="{{ r.failed }}" data-not-enrolled="{{ r.not_enrolled }}">
+    <h3>Reminders</h3>
+    {% if r.enrolled %}
+      <p class="note" id="reminders-said" role="status">{{ r.unconfirmed }}</p>
+      {% if r.not_stopped %}<p class="note" id="reminders-not-stopped" role="status">{{ r.not_stopped }}</p>{% endif %}
+    {% endif %}
+    <div class="actions">
+      {% if r.enrolled %}
+        <button type="button" class="secondary" id="remind-me" hidden>{{ instead }}</button>
+      {% else %}
+        <button type="button" class="secondary" id="remind-me">{{ to_check_in }}</button>
+      {% endif %}
+      <button type="button" class="secondary" id="send-test" hidden>Send me a test</button>
+      <form method="post" action="{{ r.stop }}" class="action" id="stop-reminders" hidden>
+        <button type="submit" class="secondary">{{ stop_words }}</button>
+      </form>
+      {% if r.enrolled %}
+        <noscript>
+          <form method="post" action="{{ r.stop }}" class="action">
+            <button type="submit" class="secondary">{{ stop_words }}</button>
+          </form>
+        </noscript>
+      {% endif %}
+    </div>
+    {% if not r.enrolled %}
+      <p class="note" id="reminders-said" role="status">{{ r.said }}</p>
+    {% endif %}
+  </div>
+  {% endwith %}
+{%- endif -%}

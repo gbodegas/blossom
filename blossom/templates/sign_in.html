@@ -9,10 +9,10 @@
     {% if problem %}
       <p class="problem" role="alert">{{ problem }}</p>
     {% endif %}
-    <form method="post" action="/sign-in" class="ask">
+    <form method="post" action="{% if kept is defined %}{{ keeps }}{% else %}/sign-in{% endif %}" class="ask"{% if kept is defined %} data-check-in-kept{% endif %}>
       <label for="passphrase">Your passphrase</label>
       <input id="passphrase" type="password" name="passphrase" autocomplete="current-password" autofocus>
-      {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+      {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}{% if kept is defined %}{% for name, value in kept %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}{% endif %}
       <button type="submit" class="primary">Come in</button>
     </form>
     <p class="note">

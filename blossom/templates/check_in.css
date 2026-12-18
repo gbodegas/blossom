@@ -1,0 +1,649 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 Gerardo Bodegas Martinez */
+/*
+  The daily homework check-in's own style, served only where the check-in or its
+  trial is on, and loaded after Blossom's stylesheet, whose tokens it uses. Phone first: one
+  column from 320px, text that wraps, controls at least 44px tall, and a bar of
+  forward actions that stays in view without covering the last row.
+*/
+
+/* The bar is sticky in the flow, so it takes its own room at any text size and never lies
+   over the last row. Where the page can be asked what it holds, the page is a column as
+   tall as the screen and the bar's free margin puts it at the bottom of a short page. */
+@supports selector(:has(*)) {
+  body:has(.check-in) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  html:has(.check-in-bar) {
+    scroll-padding-bottom: 8rem;
+  }
+
+  body:has(.check-in) > .masthead {
+    box-sizing: border-box;
+    width: 100%;
+  }
+
+  body:has(.check-in) > main {
+    box-sizing: border-box;
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    width: 100%;
+    padding-bottom: 0;
+  }
+
+  .check-in,
+  .check-in > .check-in-form {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+  }
+
+  .check-in .back {
+    align-self: flex-start;
+  }
+}
+
+.check-in h1 {
+  margin: 4px 0 8px;
+  font-size: min(1.5rem, 10.5vw);
+  line-height: 1.25;
+  color: var(--blue-action);
+  overflow-wrap: anywhere;
+}
+
+/* The page's title takes the focus so that a reader starts there; it is no control, and the
+   page it heads is new, so it needs no ring. */
+.check-in h1:focus {
+  outline: none;
+}
+
+.check-in h1.sentence {
+  font-size: 1.125rem;
+}
+
+.check-in .back,
+.check-in .as-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 600 0.9062rem Quicksand, sans-serif;
+  color: var(--blue-action);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.check-in .as-link {
+  font: inherit;
+  text-decoration: underline;
+}
+
+.check-in-form p > a,
+#todays-check-in #check-in-line a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.check-in .check-in-update .note {
+  margin: 8px 0 4px;
+}
+
+.check-in .title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 8px;
+}
+
+.check-in .title-row h1 {
+  margin: 0;
+}
+
+.check-in .help[open] {
+  flex-basis: 100%;
+}
+
+.check-in .help summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  margin: 9px 0;
+  border: 2px solid var(--blue-action);
+  border-radius: 50%;
+  color: var(--blue-action);
+  font-weight: 700;
+  list-style: none;
+  cursor: pointer;
+}
+
+.check-in .help summary::-webkit-details-marker {
+  display: none;
+}
+
+.check-in .help summary::before {
+  content: "";
+  position: absolute;
+  width: 44px;
+  height: 44px;
+}
+
+.check-in .help {
+  position: relative;
+}
+
+.check-in-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.check-in-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 9px 0;
+  border-bottom: 1px solid rgba(155, 184, 211, 0.28);
+}
+
+.check-in .opens {
+  display: flex;
+  flex: 1 1 60%;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.check-in .what {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.check-in .title,
+.check-in-update h2,
+.check-in-card h2 {
+  margin: 0;
+  font: 700 1rem Quicksand, sans-serif;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+
+.check-in .facts,
+.check-in .time,
+.check-in .optional {
+  margin: 0;
+  font-size: 0.7812rem;
+  color: var(--text-soft);
+}
+
+.check-in .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.check-in .chip {
+  padding: 2px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font: 600 0.7812rem Quicksand, sans-serif;
+  background: var(--sage-bg);
+  color: var(--sage-ink);
+}
+
+.check-in .chip-not-yet {
+  background: var(--rose-bg);
+  color: var(--rose-ink);
+}
+
+.check-in .chip-to-turn-in {
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+}
+
+.check-in .chip-quiet,
+.check-in .chip-new {
+  background: var(--slate-bg);
+  color: var(--slate-ink);
+}
+
+.check-in .opens .chips {
+  flex: 0 1 auto;
+}
+
+.check-in-row:last-child {
+  border-bottom: 0;
+}
+
+/* A row of the list is one raised link to its homework's card: the class, the title and
+   the due day in a column that takes the room it needs, then the statuses, then the mark
+   that it opens. The statuses go under the words before any word is cut in two. The class
+   and the due day are styled by Blossom's own rules for her week's homework card. */
+.check-in-list .check-in-row {
+  margin: 0 0 10px;
+  padding: 0;
+  border: 1px solid rgba(155, 184, 211, 0.4);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.check-in-list .opens {
+  position: relative;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding: 10px 34px 10px 14px;
+}
+
+.check-in-list .what {
+  flex: 1 1 9rem;
+}
+
+.check-in-list .chips {
+  justify-content: flex-end;
+}
+
+.check-in-list .chevron {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+}
+
+.check-in-list .opens:focus-visible {
+  outline: 3px solid var(--blue-action);
+  outline-offset: 2px;
+  border-radius: var(--radius);
+}
+
+.check-in .says {
+  margin: 0 0 10px;
+}
+
+.check-in .find {
+  margin: 6px 0;
+}
+
+/* The line over the list says what came of one save, or that a homework is not in
+   Blossom. A save that stands is in the tint of Done, with its Undo beside the words or
+   under them. */
+.check-in-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: var(--slate-bg);
+  color: var(--slate-ink);
+  overflow-wrap: anywhere;
+}
+
+.check-in-line.stands {
+  background: var(--sage-bg);
+  color: var(--sage-ink);
+}
+
+.check-in-line .what {
+  flex: 1 1 9rem;
+}
+
+.check-in-line p {
+  margin: 0;
+}
+
+.check-in-line .title,
+.check-in-line .facts {
+  color: inherit;
+}
+
+.check-in-line form {
+  display: flex;
+  margin: 0;
+}
+
+.check-in-line .check-in-button {
+  flex: 0 0 auto;
+  border-color: currentColor;
+  color: inherit;
+}
+
+.check-in .chevron {
+  color: var(--blue-action);
+  font-size: 1.25rem;
+}
+
+/* The square: the box itself is the control, drawn by its state. */
+.check-in .finished input {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  margin: 9px 10px 9px 0;
+  appearance: none;
+  border: 2px solid var(--blue-action);
+  border-radius: 7px;
+  background: #fff;
+}
+
+.check-in .finished input:checked {
+  border-color: var(--sage-ink);
+  background: var(--sage-ink);
+}
+
+.check-in .finished input:checked::after {
+  content: "";
+  display: block;
+  width: 7px;
+  height: 13px;
+  margin: 2px auto 0;
+  border: solid #fff;
+  border-width: 0 3px 3px 0;
+  transform: rotate(45deg);
+}
+
+.check-in-update,
+.check-in-saved,
+.check-in-card {
+  display: block;
+  margin: 0 0 10px;
+  padding: 12px 14px;
+  border: 1px solid rgba(155, 184, 211, 0.4);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.check-in .finished {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  min-height: 48px;
+  font: 700 1rem Quicksand, sans-serif;
+  color: var(--text-strong);
+  cursor: pointer;
+}
+
+.check-in .turn-in {
+  margin: 8px 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.check-in .turn-in legend {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0;
+  color: var(--text);
+}
+
+.check-in .answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.check-in .answer {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: min(100%, 4.4rem);
+  min-height: 44px;
+  padding: 4px;
+  border: 2px solid var(--blue-action);
+  border-radius: 24px;
+  text-align: center;
+  background: #fff;
+  font: 700 0.875rem Quicksand, sans-serif;
+  color: var(--blue-action);
+  cursor: pointer;
+}
+
+.check-in .answer input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.check-in .answer:has(input:checked) {
+  background: var(--blue-action);
+  color: #fff;
+}
+
+.check-in .answer.saved {
+  border-style: dashed;
+}
+
+.check-in .answer small {
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+.check-in .answer:has(input:focus-visible),
+.check-in .finished input:focus-visible {
+  outline: 3px solid var(--blue-action);
+  outline-offset: 2px;
+}
+
+.check-in .more summary {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 10px 0;
+  color: var(--blue-action);
+  font: 600 0.9062rem Quicksand, sans-serif;
+  cursor: pointer;
+}
+
+.check-in .card-presses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.check-in-button {
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 50px;
+  padding: 6px 12px;
+  border: 2px solid var(--blue-action);
+  border-radius: 28px;
+  background: #fff;
+  font: 700 1.0312rem Quicksand, sans-serif;
+  color: var(--blue-action);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.check-in-button.filled {
+  background: var(--blue-action);
+  color: #fff;
+}
+
+/* The word "check-in" stays on one line wherever a page says it. */
+.one-word {
+  white-space: nowrap;
+}
+
+.check-in-button.small {
+  flex: 0 1 auto;
+  min-height: 44px;
+  font-size: 0.875rem;
+}
+
+.check-in-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.check-in-card .check-in-button {
+  flex: 0 1 auto;
+}
+
+.check-in-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-inline: -1.25rem;
+  padding: 10px 1.25rem calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid rgba(155, 184, 211, 0.35);
+  background: var(--canvas);
+}
+
+.check-in .result {
+  text-align: center;
+}
+
+.check-in .said,
+.check-in .problem {
+  overflow-wrap: anywhere;
+}
+
+/* One homework's card: the class, the title, the due line and what is saved, each on a
+   line of its own, as a row of the list stacks them. */
+.check-in-update .course,
+.check-in-update .due,
+.check-in-update .saved-line {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.check-in-update .saved-line {
+  margin-top: 2px;
+}
+
+.check-in-update .started {
+  margin: 10px 0 0;
+  font-weight: 700;
+}
+
+/* The box that says what changed under the card, in the tint of a date that is near. */
+.check-in .changed-box {
+  margin: 10px 0;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+  overflow-wrap: anywhere;
+}
+
+.check-in .changed-box p {
+  margin: 0 0 6px;
+}
+
+.check-in .changed-box .title {
+  color: inherit;
+}
+
+/* The newest save of the card's homework, with its Undo beside the words or under them. */
+.check-in .receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(155, 184, 211, 0.4);
+}
+
+.check-in .receipt p {
+  flex: 1 1 9rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/*
+  What follows hides only what the inputs' own state makes idle, and only in a
+  browser that can tell. The turn-in row under the square shows once the square
+  is ticked, or always on work saved as Done. More's own copy of the question
+  goes while the square is ticked and none of its three answers is chosen, so an
+  answer that will count is never hidden. A browser without :has() shows it all.
+*/
+@supports selector(:has(*)) {
+  .check-in-update:not(.saved-done):not(:has(.finished-box:checked)) .quick {
+    display: none;
+  }
+
+  .check-in-update:has(.finished-box:checked) .deliberate:not(:has(.copy input:checked)) .copy {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .check-in-button,
+  .check-in .answer {
+    transition: background-color 0.12s ease;
+  }
+}
+
+/* The parent's page of the reminders, on a phone with large text. Its card reaches into the
+   page's side margin as a page's heading does, until it is 0.3rem from the screen's edge,
+   and the card's side padding gives way to 0.5rem, so the button keeps to the card and the
+   page never scrolls sideways. On a screen wider than about 17.3 times the text's size, an
+   ordinary phone with ordinary text among them, the card is as every card is. */
+.panel.reminders-panel {
+  margin-inline: clamp(-0.95rem, 26vw - 4.5rem, 0px);
+  padding-inline: clamp(0.5rem, 26vw - 3.3rem, 1.6rem);
+}
+
+@media (max-width: 30rem) {
+  .panel.reminders-panel {
+    padding-inline: clamp(0.5rem, 26vw - 3.3rem, 1.2rem);
+  }
+}
+
+/* The same page's heading under any way of enlarging text. Blossom's stylesheet lets a
+   heading break at its soft hyphen on a screen narrower than 13.75 times the browser's own
+   text size. A text size set on the page itself is not counted by that, so here the page's
+   main part, 2.5rem of side padding narrower than the screen, is asked for its own width
+   in the page's text size, and the heading may break at its soft hyphen under the same
+   13.75rem. A browser that cannot tell which page this is keeps Blossom's rule alone. */
+@supports selector(:has(*)) {
+  main:has(> .reminders-panel) {
+    container-type: inline-size;
+  }
+}
+
+@container (max-width: 11.25rem) {
+  main > h1 {
+    -webkit-hyphens: manual;
+    hyphens: manual;
+  }
+}

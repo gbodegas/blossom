@@ -3980,6 +3980,11 @@ CLASS_HEADINGS_REACH = (
     ".grade-heading {\n  margin-inline: clamp(-0.95rem, 26vw - 4.5rem, 0px);\n}\n"
 )
 """Class details' headings, the class's name among them, reaching as a page's heading does."""
+CHECK_IN_HEADING = (
+    '<h1 id="check-in-title"{% if look %} class="{{ look }}"{% endif %} tabindex="-1" autofocus>'
+)
+"""The heading of every page of the homework check-in, which takes the focus when the page
+opens. Its size and its breaking are the check-in's own stylesheet's."""
 RULES_NAMING_H1 = [
     "h1,",
     "h1 {",
@@ -4006,8 +4011,9 @@ def test_a_page_s_heading_rules_are_pinned_and_every_line_naming_an_h1_is_listed
     font or font-size line, so the heading's size is its pinned 2.1rem with any text size,
     and nothing hyphenates by itself: a page heading takes its soft hyphens only where its
     pinned rule allows them. The pages write an h1 bare, as class details' heading,
-    whose own rule reaches by the same amount, or as a result's homework heading, whose id
-    only its cues name, each on a page of the shared layout, which names its language."""
+    whose own rule reaches by the same amount, as a result's homework heading, whose id
+    only its cues name, or as the check-in's heading, each on a page of the shared layout,
+    which names its language."""
     styles = stylesheet()
     templates = sorted((REPOSITORY_ROOT / "blossom" / "templates").glob("*.html"))
     pages = {page.name: page.read_text(encoding="utf-8") for page in templates}
@@ -4034,6 +4040,7 @@ def test_a_page_s_heading_rules_are_pinned_and_every_line_naming_an_h1_is_listed
     ] == []
     assert sorted({tag for text in pages.values() for tag in re.findall(r"<h1\b[^>]*>", text)}) == [
         '<h1 class="grade-heading">',
+        CHECK_IN_HEADING,
         '<h1 id="homework" tabindex="-1">',
         "<h1>",
     ]
@@ -4056,6 +4063,7 @@ SOFT_HYPHENED_HEADINGS = {
     "import_review.html": ["  <h1>Home&shy;work screen&shy;shots</h1>"],
     "import_said.html": ["  <h1>Home&shy;work screen&shy;shots</h1>"],
     "inbox_preview.html": ["  <h1>Review assign&shy;ments</h1>"],
+    "parent_check_in.html": ["  <h1>Check-in remind&shy;ers</h1>"],
     "page_unavailable.html": ["  <h1>{{ heading|heading_breaks }}</h1>"],
     "school_instructions_review.html": ["  <h1>Review school instruc&shy;tions</h1>"],
     "student_assignment_gone.html": ["  <h1>Assign&shy;ment</h1>"],

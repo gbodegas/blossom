@@ -88,6 +88,7 @@ from blossom.noticing import Everything, read_everything
 from blossom.pairing import pair
 from blossom.plan_dates import DatesNow, dates_now
 from blossom.plan_reading import DoneMark, PlanReading, read_plan
+from blossom.routes.check_in_parent import link as check_in_reminders_link
 from blossom.routes.forms import TOKEN_MAX_LENGTH, FormRoute, fields_of
 from blossom.routes.imports import screenshot_entry
 from blossom.routes.navigation import (
@@ -1712,6 +1713,9 @@ def review_page(
         "parent_review.html",
         {
             "screenshots": screenshot_entry(request, state),
+            # The way to the page of the check-in's reminders, only where the check-in is
+            # served.
+            "check_in_reminders": check_in_reminders_link(state),
             "today": today,
             # The date the plan form is filled with: the one a refused press chose, kept,
             # or today; with Help with a plan open on a plan press's answer, or when a

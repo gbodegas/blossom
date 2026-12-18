@@ -28,6 +28,7 @@ import pytest
 from blossom.grades.identity import name_form_key
 from blossom.reconciliation import SourceChannel
 from blossom.settings import REPOSITORY_ROOT
+from blossom.stores.check_in import CheckInStore
 from blossom.stores.gradebook import NameFormAdded, NameFormNotSaved
 from blossom.stores.help_requests import HelpRequestsStore
 from blossom.stores.homework_saves import TransactionLeftOpen
@@ -830,6 +831,7 @@ CONTEXTS: Final = ("self._connection", "connection")
 OTHER_USES: Final = ("all_or_none(self._connection)",)
 STATEMENTS: Final = ("BEGIN", "BEGIN DEFERRED", "BEGIN IMMEDIATE", "SAVEPOINT grade_save")
 PINNED: Final = {
+    "check_in.py": {"BEGIN IMMEDIATE": 2},
     "drafts.py": {"BEGIN": 2, "BEGIN IMMEDIATE": 1},
     "gradebook.py": {"SAVEPOINT grade_save": 1},
     "help_requests.py": {"BEGIN IMMEDIATE": 3, "with self._connection": 2},
@@ -885,3 +887,46 @@ def test_the_connection_contexts_and_by_hand_begins_under_the_stores_are_the_pin
     }
 
     assert {name: shapes for name, shapes in found.items() if shapes} == PINNED
+
+
+# ------------------------------------------------------------- the check-in store's sites
+
+CHECK_IN_WRITES: Final[dict[str, Callable[[CheckInStore], object]]] = {
+    "the signing key": lambda store: store.signing_key(lambda: "made up"),
+    "a device": lambda store: store.enroll(
+        "https://push.test/made-up", "key", "auth", SAID_AT, replace=False
+    ),
+    "a reminder mark": lambda store: store.mark_reminded(SAID_ON, SAID_AT),
+    "a cleared day": lambda store: store.clear_day(SAID_ON),
+    "a sweep": lambda store: store.sweep(SAID_ON),
+}
+"""One call of each kind of write the check-in store makes. Every one begins by hand through
+the same site, and the store's other site runs once, as a file is opened."""
+
+
+@pytest.mark.parametrize("write", list(CHECK_IN_WRITES))
+def test_the_check_in_store_begins_its_own_transaction_and_joins_none(
+    write: str, tmp_path: pathlib.Path
+) -> None:
+    path = tmp_path / "check-in.sqlite3"
+    store = CheckInStore.open(path, fixture_clock(SAID_AT))
+    before = every_row(path)
+    store._connection.execute("BEGIN")
+    store._connection.execute(
+        "INSERT INTO check_in_switches (name, value) VALUES ('made-up', ?)", (HELD,)
+    )
+    held = rows_through(store._connection)
+
+    with pytest.raises(sqlite3.OperationalError, match="within a transaction"):
+        CHECK_IN_WRITES[write](store)
+
+    left_open = store._connection.in_transaction
+    assert left_open
+    assert rows_through(store._connection) == held
+    assert every_row(path) == before
+    assert store._lock.acquire(blocking=False)
+    store._lock.release()
+    store._connection.rollback()
+    CHECK_IN_WRITES[write](store)
+    assert not store._connection.in_transaction
+    store.close()

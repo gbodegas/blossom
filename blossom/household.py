@@ -48,11 +48,18 @@ from starlette.types import ASGIApp
 
 from blossom.principals import Principal
 from blossom.routes.navigation import asked_address
-from blossom.settings import Settings
+from blossom.settings import HOUSEHOLD_COOKIE, Settings
+from blossom.settings import TRIAL_COOKIE as TRIAL_COOKIE
 from blossom.stores.paths import SECRET_NAME, refuse_unsafe_path
 from blossom.templating import page_templates
 
-COOKIE: Final = "blossom_household"
+COOKIE: Final = HOUSEHOLD_COOKIE
+"""The household's sign-in cookie. A check-in trial copy reads ``TRIAL_COOKIE`` in its
+place; ``Settings.sign_in_cookie`` names the one in use."""
+SIGN_INS_END_ATTRIBUTE: Final = "check_in_sign_ins_end_before"
+"""Where the application keeps, wherever the check-in's store is open, the reader of the
+time before which her sign-ins have ended. The gate reads it only while the check-in trial
+is on."""
 SESSION_SECONDS: Final = 30 * 24 * 60 * 60
 """A sign-in lasts a month, then asks again."""
 SECRET_LENGTH: Final = 64
@@ -179,7 +186,11 @@ def issue(role: Principal, key: bytes, now: datetime) -> str:
 
 
 def read_token(
-    token: str | None, keys: Mapping[Principal, bytes], now: datetime
+    token: str | None,
+    keys: Mapping[Principal, bytes],
+    now: datetime,
+    *,
+    ended_before: Mapping[Principal, int] | None = None,
 ) -> Principal | None:
     """Who a token names, or ``None`` for one missing, altered, aged out, dated ahead, or odd.
 
@@ -187,6 +198,10 @@ def read_token(
     token signed with one person's key never names the other. A token dated
     further ahead than a slightly fast clock explains is refused too, so a
     clock set far ahead and put right cannot stretch the month.
+
+    ``ended_before`` gives, for a person, the earliest issue time still accepted, in whole
+    seconds since the epoch: a token of that person issued before it names no one. A person
+    it leaves out, and every token when it is not given, is read by the rules above alone.
     """
     # A cookie can carry any characters; the hash and the comparison take
     # ASCII only, so anything else is refused here rather than raised there.
@@ -210,6 +225,10 @@ def read_token(
     age = int(now.timestamp()) - int(issued)
     if age > SESSION_SECONDS or age < -SKEW_SECONDS:
         return None
+    if ended_before is not None:
+        earliest = ended_before.get(Principal(role))
+        if earliest is not None and int(issued) < earliest:
+            return None
     return Principal(role)
 
 
@@ -571,13 +590,43 @@ class HouseholdGate(BaseHTTPMiddleware):
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    def ended_before(self, request: Request) -> Mapping[Principal, int] | None:
+        """The time before which her sign-ins have ended, on a check-in trial copy that has
+        ended some; ``None`` otherwise. With the trial off nothing is looked up, and only
+        her sign-ins can be ended."""
+        if not self.settings.check_in_trial:
+            return None
+        read: Callable[[], int | None] | None = getattr(
+            request.app.state, SIGN_INS_END_ATTRIBUTE, None
+        )
+        earliest = None if read is None else read()
+        return None if earliest is None else {Principal.STUDENT: earliest}
+
+    async def check_in_press_kept(self, request: Request) -> Response | None:
+        """Where the check-in is served, the sign-in page that keeps what a press of the
+        check-in's own form carried, for a browser's press that met no sign-in; ``None``
+        for every other press, and always with the check-in and its trial off, when nothing
+        is read and the check-in's routes are not looked at. The press is not carried out:
+        the answer is made here, before any route, so nothing was written."""
+        if not self.settings.check_in_served:
+            return None
+        # Read here and not at the top: the check-in's routes read this module.
+        from blossom.routes.check_in import sign_in_keeping
+
+        return await sign_in_keeping(request)
+
     async def answer(
         self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         """The answer before it is marked: the page or call asked for, or the gate's own."""
         path = request.url.path
         keys: Mapping[Principal, bytes] = request.app.state.household_keys
-        role = read_token(request.cookies.get(COOKIE), keys, datetime.now(UTC))
+        role = read_token(
+            request.cookies.get(self.settings.sign_in_cookie),
+            keys,
+            datetime.now(UTC),
+            ended_before=self.ended_before(request),
+        )
         request.state.household = role
         if path.startswith(OPEN_PREFIXES):
             return await call_next(request)
@@ -585,8 +634,13 @@ class HouseholdGate(BaseHTTPMiddleware):
             if wants_a_page(request):
                 # A page asked for is brought back afterward, the whole address,
                 # query included. A form cannot be sent again by a sign-in, so
-                # it leads to the sign-in page alone.
+                # it leads to the sign-in page alone. Where the check-in is served a
+                # press of the check-in's own form is answered with the sign-in
+                # page that keeps its fields.
                 if request.method != "GET":
+                    kept = await self.check_in_press_kept(request)
+                    if kept is not None:
+                        return kept
                     return RedirectResponse("/sign-in", status_code=303)
                 wanted = way_back(request.scope["path"], request.scope["query_string"])
                 return RedirectResponse(f"/sign-in?next={quote(wanted, safe='')}", status_code=303)

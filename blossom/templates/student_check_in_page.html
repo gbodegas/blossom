@@ -1,0 +1,217 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Copyright (C) 2026 Gerardo Bodegas Martinez -#}
+{#
+  The pages of the daily homework check-in, drawn only where the check-in is
+  served and only for her: today's list under whatever stands over it, the page
+  for a press the store failed under, and the answer the trial page drops.
+
+  The list is one ordinary form whose only button is the one in the bar at the
+  bottom, so the page works with scripts off. The form carries the day and the
+  rows the page shows in two hidden fields the server writes. Each row is a
+  link to its homework's card: the class on a line of its own and the due day
+  under the title, both in the markup her week's homework card uses for them
+  (student_card.html and student_card_facts.html), so the same rules style
+  them. A date that is near says "Due" and then Today or Tomorrow in her
+  week's tint; a date in doubt says "Recorded date" and never carries it.
+
+  One homework's card is one ordinary form too. Its class, title and due line
+  are drawn in the list's markup. Every button is a submit of that same form:
+  Save in the bar, Undo of the homework's newest save, the presses inside More,
+  Back, and "Use Blossom's" in the box that says what changed. Back is a
+  submit on every card, so with scripts off an answer she has just chosen goes
+  with it and the server asks before she leaves. What Blossom has is said on a
+  line of its own, also for work with no update. The form carries the save key, the homework, the day, the
+  heads and the digest of the words the card was drawn over, and the marks of
+  her answers, all written by the server, and the title, class and due words
+  it was drawn with, which only a page that can read nothing draws. A card
+  whose homework cannot be read says so over the card. The pages for leaving, for a press
+  the store failed under and for a save still being looked up carry the whole
+  card as hidden fields, so each of their buttons sends it on.
+
+  The line over the heading says what came of one save. Its Undo is a form of
+  its own, which names the save and its homework. Every sentence that depends
+  on the record or on a press is handed in from Python; the fixed words of
+  links are written here. The macro whole writes handed-in words with each
+  "check-in" inside a span that never wraps, so the word is not broken at its
+  hyphen. The button under the list holds its words in one plain span, so they
+  stay one run of text inside the button.
+
+  The page's script is handed everything it says and every address it asks in
+  data attributes: a card's form carries the notes that come and go as she
+  taps, and every page with a press the script sends itself (Save, "Check
+  again" and "Stop that save" of a card, and the button under the list) holds
+  one empty template element with the words and addresses of a press whose
+  outcome is not known. On a page that carries a card, that element also holds
+  the table of her answer lines, worked out by the server for every state of
+  the card's four answer controls, in which the script looks up the line to
+  show under the title. With scripts off none of it is seen or used.
+#}
+{% extends "base.html" %}
+{% block title %}Blossom - Check-in{% endblock %}
+{%- macro whole(words) -%}{%- for cased in words.split("Check-in") -%}{%- if not loop.first -%}<span class="one-word">Check-in</span>{%- endif -%}{%- for piece in cased.split("check-in") -%}{%- if not loop.first -%}<span class="one-word">check-in</span>{%- endif -%}{{- piece -}}{%- endfor -%}{%- endfor -%}{%- endmacro -%}
+{% macro heading(words, look="") %}<h1 id="check-in-title"{% if look %} class="{{ look }}"{% endif %} tabindex="-1" autofocus>{{ whole(words) }}</h1>{% endmacro %}
+{% macro carried() %}{% for name, value in hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}{% endmacro %}
+{% macro chips_of(chips) %}{% for chip in chips %}<span class="chip chip-{{ chip.look }}">{{ chip.words }}</span>{% endfor %}{% endmacro %}
+{% macro unknown_states() %}<template id="check-in-states"{% for name, value in states.items() %} data-{{ name }}="{{ value }}"{% endfor %}{% if lines %} data-answer-lines="{{ lines }}"{% endif %}></template>{% endmacro %}
+{% macro left_out() %}
+  {% if unreadable %}
+    <ul class="check-in-rows left-out">
+      {% for title in unreadable %}<li class="check-in-row"><span class="what"><span class="title">{{ title }}</span><span class="facts">{{ whole(cannot_read_one) }}</span></span></li>{% endfor %}
+    </ul>
+  {% endif %}
+{% endmacro %}
+{% block content %}
+<link rel="stylesheet" href="{{ style }}">
+<div class="check-in" data-kind="{{ kind }}" data-status="{{ status }}" data-home="{{ home }}">
+{% if kind == "list" %}
+  {% if not over or over.back %}<a class="back" href="{{ week }}">&lt; Back</a>{% endif %}
+  {% if line %}
+    <div class="check-in-line{% if line.undo %} stands{% endif %}" role="status">
+      <div class="what">
+        <p class="title">{{ line.title }}</p>
+        {% if line.statuses %}<p class="facts">{{ line.statuses }}</p>{% endif %}
+        {% if line.note %}<p class="facts">{{ line.note }}</p>{% endif %}
+      </div>
+      {% if line.undo %}
+        <form method="post" action="{{ actions.undo }}"><input type="hidden" name="key" value="{{ line.undo.key }}"><input type="hidden" name="assignment" value="{{ line.undo.assignment }}"><button type="submit" class="check-in-button small" aria-label="{{ line.undo.named }}">{{ undo }}</button></form>
+      {% endif %}
+    </div>
+  {% endif %}
+  {% if gone %}<p class="check-in-line" role="status">{{ gone }}</p>{% endif %}
+  {% if not over %}
+    <p><a href="{{ week }}">Back to my week</a></p>
+  {% else %}
+    <{% if finish %}form method="post" action="{{ actions.finish }}"{% else %}div{% endif %} class="check-in-form">
+      {% if finish %}{{ carried() }}{% endif %}
+      {% if over.flower %}<div class="result"><img class="still-flower" src="/static/mark.svg" alt="" width="88" height="66">{{ heading(over.title) }}<p class="time">{{ over.time }}</p></div>{% else %}{{ heading(over.title, "sentence" if over.sentence else "") }}{% endif %}
+      {% for words in over.says %}<p class="says">{{ whole(words) }}</p>{% endfor %}
+      {% if rows %}
+        <ul class="check-in-rows check-in-list">
+          {% for row in rows %}
+            <li class="check-in-row"><a class="opens" href="{{ row.href }}"><div class="what"><p class="course">{{ row.course }}</p><p class="title">{{ row.title }}</p><p class="due">{% if row.near %}Due <span class="due-near">{{ row.near }}</span>{% else %}{{ row.due }}{% endif %}</p></div><span class="chips">{% if row.mark %}<span class="chip chip-new">{{ row.mark }}</span>{% endif %}{{ chips_of(row.chips) }}</span><span class="chevron" aria-hidden="true">&rsaquo;</span></a></li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+      {{ left_out() }}
+      {% if not over.bare %}
+        {% if not over.flower %}<p class="find"><a href="{{ week }}">Find homework by week</a></p>{% endif %}
+        <div class="check-in-bar">
+          {% if finish %}<button type="submit" class="check-in-button {% if filled %}filled{% else %}outlined{% endif %}"><span>{{ whole(finish) }}</span></button>{% else %}<a class="check-in-button filled" href="{{ week }}">Back to my week</a>{% endif %}
+        </div>
+      {% endif %}
+    </{% if finish %}form{% else %}div{% endif %}>
+    {% if finish %}{{ unknown_states() }}{% endif %}
+  {% endif %}
+{% elif kind == "card" %}
+  {% set draft = card.draft %}
+  <form method="post" action="{{ actions.page }}" class="check-in-form" id="check-in-form"{% for name, value in live.items() %} data-{{ name }}="{{ value }}"{% endfor %}>
+    <button type="submit" name="go" value="keep" class="visually-hidden" tabindex="-1" aria-hidden="true"></button>
+    {{ carried() }}
+    <button type="submit" name="go" value="back" class="back">&lt; Back</button>
+    <div class="title-row">
+      {{ heading(title) }}
+      <details class="help"><summary aria-label="Help">?</summary><p>{{ help }}</p></details>
+    </div>
+    {% if said %}<p class="said" role="alert">{{ said }}</p>{% endif %}
+    <section class="check-in-update{% if card.saved_done %} saved-done{% endif %}" aria-labelledby="homework-title">
+      <p class="course">{{ card.course }}</p>
+      <h2 id="homework-title">{{ card.title }}</h2>
+      <p class="due">{% if card.near %}Due <span class="due-near">{{ card.near }}</span>{% else %}{{ card.due }}{% endif %}</p>
+      <p class="facts saved-line">{{ card.saved }}</p>
+      {% if started %}<p class="said started" role="alert">{{ started }}</p>{% endif %}
+      {% if box %}
+        <div class="changed-box" role="alert">
+          <p class="title">{{ box.title }}</p>
+          {% for line in box.lines %}<p>{{ line }}</p>{% endfor %}
+          {% if box.use %}<button type="submit" name="go" value="blossoms" class="check-in-button small" aria-label="Use Blossom's: {{ card.title }}">Use Blossom's</button>{% endif %}
+        </div>
+      {% endif %}
+      {% if card.problem %}<p class="problem" role="alert">{{ card.problem }}</p>{% endif %}
+      {% for note in card.notes %}<p class="note">{{ note }}</p>{% endfor %}
+      <label class="finished"><input type="checkbox" class="finished-box" name="f" value="1"{% if draft.finished %} checked{% endif %}><span>I finished this</span></label>
+      <fieldset class="turn-in quick">
+        <legend><span>Did you turn it in?</span> <span class="optional">Optional</span></legend>
+        <div class="answers">
+          {% for state, words in quick.items() %}
+            <label class="answer{% if card.saved_hand_in == state %} saved{% endif %}"><input type="radio" name="q" value="{{ state }}"{% if draft.quick == state %} checked{% endif %}><span>{{ words }}</span>{% if card.saved_hand_in == state %}<small>Saved</small>{% endif %}</label>
+          {% endfor %}
+          {% if card.saved_hand_in == "unknown" %}
+            <label class="answer saved"><input type="radio" name="q" value="unknown"{% if draft.quick == "unknown" %} checked{% endif %}><span>{{ more["unknown"] }}</span><small>Saved</small></label>
+          {% endif %}
+        </div>
+      </fieldset>
+      <details class="more"{% if card.more_open %} open{% endif %}>
+        <summary><span>More</span></summary>
+        {% if card.may_say_not_finished %}
+          <label class="finished not-finished"><input type="checkbox" name="n" value="1"{% if draft.not_finished %} checked{% endif %}><span>Not finished yet</span></label>
+        {% endif %}
+        <fieldset class="turn-in deliberate">
+          <legend class="copy"><span>Did you turn it in?</span></legend>
+          <div class="answers">
+            {% for state, words in more.items() if not (state == "unknown" and card.saved_done and card.saved_hand_in == "unknown") %}
+              <label class="answer{% if state != "unknown" %} copy{% endif %}{% if card.saved_hand_in == state %} saved{% endif %}"><input type="radio" name="m" value="{{ state }}"{% if draft.more == state %} checked{% endif %}><span>{{ words }}</span>{% if card.saved_hand_in == state %}<small>Saved</small>{% endif %}</label>
+            {% endfor %}
+          </div>
+        </fieldset>
+        <div class="card-presses">
+          <button type="submit" name="go" value="mine" class="check-in-button small">Undo my changes</button>
+          <button type="submit" name="go" value="clear" class="check-in-button small">Clear turn-in answer</button>
+        </div>
+      </details>
+      {% if receipt %}
+        <div class="receipt">
+          <p>{{ receipt.said }}{% if receipt.changed %} {{ receipt.changed }}{% endif %}</p>
+          {% if receipt.undo %}<button type="submit" formaction="{{ actions.undo }}" name="go" value="undo" class="check-in-button small" aria-label="{{ receipt.undo.named }}">{{ undo }}</button>{% endif %}
+        </div>
+      {% endif %}
+    </section>
+    <div class="check-in-bar">
+      <button type="submit" formaction="{{ actions.save }}" name="go" value="save" class="check-in-button filled">Save</button>
+    </div>
+  </form>
+  {{ unknown_states() }}
+{% elif kind == "leave" %}
+  <form method="post" action="{{ actions.page }}" class="check-in-form">
+    {{ carried() }}
+    {{ heading(title) }}
+    <p class="says">{{ about }}</p>
+    <div class="check-in-bar">
+      <button type="submit" name="go" value="keep" class="check-in-button filled">Keep editing</button>
+      <a class="check-in-button outlined" href="{{ home }}">Leave</a>
+    </div>
+  </form>
+{% elif kind == "checking" %}
+  <form method="post" action="{{ actions.outcome }}" class="check-in-form">
+    {{ carried() }}
+    {{ heading(title) }}
+    <div class="check-in-bar">
+      <button type="submit" name="go" value="check" class="check-in-button outlined">{{ check_again }}</button>
+      <button type="submit" formaction="{{ actions.stop }}" name="go" value="stop" class="check-in-button outlined">{{ stop }}</button>
+    </div>
+  </form>
+  {{ unknown_states() }}
+{% elif kind == "unsure" and hidden %}
+  <form method="post" action="{{ actions.outcome }}" class="check-in-form">
+    {{ carried() }}
+    {{ heading(title) }}
+    {% if about %}<div class="check-in-update"><h2>{{ about.title }}</h2>{% if about.statuses %}<p class="facts">{{ about.statuses }}</p>{% endif %}</div>{% endif %}
+    <div class="check-in-bar">
+      <button type="submit" name="go" value="check" class="check-in-button outlined">{{ check_again }}</button>
+      <a class="check-in-button outlined" href="{{ week }}">Back to my week</a>
+    </div>
+  </form>
+  {{ unknown_states() }}
+{% elif kind == "unsure" %}
+  <div class="check-in-form">
+    {{ heading(title) }}
+    <div class="check-in-bar">
+      <a class="check-in-button filled" href="{{ home }}">{{ check_again }}</a>
+    </div>
+  </div>
+{% elif kind == "dropped" %}
+  <p class="said" id="check-in-title" tabindex="-1">{{ title }}</p>
+  <p><a href="{{ week }}">Back to my week</a></p>
+{% endif %}
+</div>
+<script defer src="{{ script }}"></script>
+{% endblock %}

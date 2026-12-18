@@ -1,0 +1,445 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Gerardo Bodegas Martinez
+"""Tests that her week shows Send me a test and Stop reminders only once the server says
+this device is the enrolled one: what the page draws while a device is enrolled, what it
+draws for scripts off, and, as pinned text, the lines of the check-in's script that set
+the part from each status answer and from no answer, that name the device on each press,
+that enroll only from her press and that set the list's badge. What the script does with
+those lines in a browser is shown by browser journeys, not here."""
+
+import base64
+import re
+from collections.abc import Iterator
+from datetime import UTC, date, datetime
+from html import unescape
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
+from fastapi.testclient import TestClient
+
+from blossom.app import create_app
+from blossom.routes import check_in as routes
+from blossom.routes import check_in_parent as parent
+from blossom.settings import (
+    CHECK_IN_TRIAL_VARIABLE,
+    PARENT_PASSPHRASE_VARIABLE,
+    SAMPLE_VARIABLE,
+    STUDENT_PASSPHRASE_VARIABLE,
+)
+from blossom.stores.check_in import CheckInStore, device_id_of
+from tests.support import HERS, THEIRS, fixture_clock, fixture_settings, signed_in, state_of
+
+ORIGIN = "https://testserver"
+TODAY = date(2026, 8, 19)
+"""A Wednesday: a school day, and the day the fixtures are pinned to."""
+FOUR_O_CLOCK = datetime(2026, 8, 19, 20, 0, tzinfo=UTC)
+PHONE = "https://web.push.apple.com/MadeUpShownPhoneSentinel"
+"""A made-up address on the one push host accepted. Nothing is ever sent to it."""
+HOME = "/student/check-in"
+WEEK = "/student/due-this-week"
+REMIND = f"{HOME}/remind"
+STOP = f"{HOME}/stop"
+PAGE = {"Accept": "text/html"}
+
+NEUTRAL = "Reminders are on for a phone."
+INSTEAD = "Remind me on this device instead"
+TO_CHECK_IN = "Remind me to check in"
+PLAIN_STOP = (
+    f'<form method="post" action="{STOP}" class="action">'
+    '<button type="submit" class="secondary">Stop reminders</button></form>'
+)
+"""The Stop form a browser with scripts off shows: one with no id, which no script takes."""
+ENROLLED_PART = (
+    '<div id="reminders" tabindex="-1"><h3>Reminders</h3>'
+    f'<p class="note" id="reminders-said" role="status">{NEUTRAL}</p>'
+    '<div class="actions">'
+    f'<button type="button" class="secondary" id="remind-me" hidden>{INSTEAD}</button>'
+    '<button type="button" class="secondary" id="send-test" hidden>Send me a test</button>'
+    f'<form method="post" action="{STOP}" class="action" id="stop-reminders" hidden>'
+    '<button type="submit" class="secondary">Stop reminders</button></form>'
+    f"<noscript>{PLAIN_STOP}</noscript>"
+    "</div></div>"
+)
+"""The whole part as drawn while a device is enrolled, without its data attributes and
+the space between its tags: nothing says which device, each control a script shows is
+drawn hidden, and the plain Stop form is drawn for a browser with scripts off alone."""
+NOT_STOPPED_LINE = (
+    f'<p class="note" id="reminders-not-stopped" role="status">{routes.NOT_STOPPED}</p>'
+)
+NONE_ENROLLED_PART = (
+    '<div id="reminders" tabindex="-1"><h3>Reminders</h3>'
+    '<div class="actions">'
+    f'<button type="button" class="secondary" id="remind-me">{TO_CHECK_IN}</button>'
+    '<button type="button" class="secondary" id="send-test" hidden>Send me a test</button>'
+    f'<form method="post" action="{STOP}" class="action" id="stop-reminders" hidden>'
+    '<button type="submit" class="secondary">Stop reminders</button></form>'
+    "</div>"
+    f'<p class="note" id="reminders-said" role="status">{routes.HOME_SCREEN}</p>'
+    "</div>"
+)
+"""The whole part as drawn while no device is enrolled: the button that enrolls this device
+and the sentence under it, with the test and the stop drawn hidden so that a status answer
+can show them, and no plain Stop for scripts off."""
+
+SET_FROM_THE_ANSWER = """\
+    const redraw = (state) => {
+      if (!remindButton || !testButton || !stopForm || state === shows) return;
+      shows = state;
+      say({ mine: words.on, other: words.other, off: words.off }[state]);
+      testButton.hidden = state !== "mine";
+      stopForm.hidden = state !== "mine";
+      remindButton.hidden = state !== "other" && state !== "off";
+      if (state === "other") remindButton.textContent = words.instead;
+      if (state === "off") remindButton.textContent = words.toCheckIn;
+    };
+    // The neutral state, drawn whenever nothing is known of this device's
+    // reminders, whatever the part showed or a press said before: a sentence
+    // that says so and claims neither on nor off, the test, the stop and the
+    // offer hidden, and the ordinary button, which never asks to take another
+    // device's place.
+    const neutral = () => {
+      if (!remindButton || !testButton || !stopForm) return;
+      shows = "unknown";
+      say(words.couldNotTell);
+      testButton.hidden = true;
+      stopForm.hidden = true;
+      remindButton.hidden = false;
+      remindButton.textContent = words.toCheckIn;
+    };
+
+    const refresh = async () => {
+      turn += 1;
+      const asked = turn;
+      // Only the last asking's answer is drawn, and none while her press of
+      // Remind is on its way. No answer in time, a request that fails, any
+      // answer but the status itself, and a status whose flags are not both
+      // true or false or that says this device while none is enrolled leave
+      // nothing known of this device.
+      const status = await within(statusAt(place.dataset.status));
+      if (asked !== turn || pressing) return;
+      if (!status) return neutral();
+      if (!known(status)) return neutral();
+      if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
+      else redraw("off");
+      try {
+        if (typeof status.block === "string") {
+          const drawn = document.createElement("template");
+          drawn.innerHTML = status.block;
+          if (drawn.innerHTML !== place.innerHTML) place.innerHTML = status.block;
+        }
+      } catch (error) {
+        // A card that cannot be drawn stays as it was.
+      }
+      showBadge(status.badge);
+    };
+"""
+"""The three functions of the script that set the part, as exact text: what each state says
+and shows, and that a status request with no answer draws the neutral state, whatever the
+part showed before."""
+ASKED_WITHIN_THE_WAIT = """\
+  const within = (asked) =>
+    Promise.race([
+      Promise.resolve(asked).catch(() => null),
+      new Promise((done) => setTimeout(() => done(null), WAIT)),
+    ]);
+"""
+"""The script's wait, as exact text: a request that fails or outlasts it comes to null."""
+ONLY_THE_STATUS = """\
+  const statusAt = async (address) => {
+    const headers = await named();
+    const answer = await fetch(address, { headers, credentials: "same-origin" });
+    return answer.status === 200 ? answer.json() : null;
+  };
+"""
+"""The script's status request, as exact text: any answer but 200 comes to null."""
+SHOWN_AGAIN = (
+    'window.addEventListener("pageshow", refresh);',
+    'if (document.visibilityState === "visible") refresh();',
+)
+"""The two lines that ask again when the page is shown again or comes back into view."""
+
+DEVICE_ON_EACH_PRESS = (
+    "const device = await named();",
+    'headers: { ...device, "Content-Type": "application/json", Accept: "application/json" },',
+    'if (testButton) testButton.addEventListener("click", test);',
+    "const answer = await post(words.test);",
+    "const answer = await post(words.stop);",
+)
+"""The lines that put this device's header on a test press and on a Stop press."""
+ENROLLS = (
+    "const remind = async () => {",
+    'if (remindButton) remindButton.addEventListener("click", remind);',
+)
+"""Every line of the script that may name the function that enrolls: where it is made,
+and where it is given to the button's click."""
+LIST_BADGE = (
+    "if (status) showBadge(status.badge);",
+    "if (count === 1 && navigator.setAppBadge) await navigator.setAppBadge(1);",
+    "if (count === 0 && navigator.clearAppBadge) await navigator.clearAppBadge();",
+)
+"""The lines that set and clear the app's badge from the list's status answer: the badge
+is handed on whatever it is, 0 too, and 0 clears."""
+BARE_REMIND = re.compile(r'(?<![\w.$"-])remind(?![\w"-])')
+"""The enrolling function's name standing alone: not a property, a word of a longer name
+or text between quotes."""
+BREAKS = {
+    "no device header on a press": (
+        'headers: { ...device, "Content-Type"',
+        'headers: { "Content-Type"',
+    ),
+    "a test sent past the one place that names the device": (
+        "const answer = await post(words.test);",
+        'const answer = await fetch(words.test, { method: "POST" });',
+    ),
+    "enrolling when the page is shown": (
+        'window.addEventListener("pageshow", refresh);',
+        'window.addEventListener("pageshow", remind);',
+    ),
+    "enrolling as the script starts": (
+        "  week();\n",
+        "  week();\n  remind();\n",
+    ),
+    "a badge of 0 never handed on": (
+        "if (status) showBadge(status.badge);",
+        "if (status && status.badge) showBadge(status.badge);",
+    ),
+    "a badge of 0 never cleared": (
+        "      if (count === 0 && navigator.clearAppBadge) await navigator.clearAppBadge();\n",
+        "",
+    ),
+}
+"""Changes to the script's text that each undo one of the three behaviors, as the text
+before and the text after. Each is refused by the pins below."""
+
+
+def padless(data: bytes) -> str:
+    """Octets as base64url text without padding, as a browser's subscription gives them."""
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def a_point() -> str:
+    """The public half of a made-up device's key, as a subscription carries it."""
+    numbers = ec.generate_private_key(ec.SECP256R1()).public_key().public_numbers()
+    return padless(b"\x04" + numbers.x.to_bytes(32, "big") + numbers.y.to_bytes(32, "big"))
+
+
+@pytest.fixture
+def hers() -> Iterator[TestClient]:
+    """A running trial copy on a school afternoon, her signed in, no device enrolled."""
+    settings = fixture_settings(
+        **{
+            CHECK_IN_TRIAL_VARIABLE: "yes",
+            SAMPLE_VARIABLE: "yes",
+            STUDENT_PASSPHRASE_VARIABLE: HERS,
+            PARENT_PASSPHRASE_VARIABLE: THEIRS,
+            "BLOSSOM_TODAY": TODAY.isoformat(),
+            "BLOSSOM_CHECK_IN_ADDRESS": "https://blossom.example.test:8001",
+        }
+    )
+    app = create_app(settings, real_clock=fixture_clock(FOUR_O_CLOCK))
+    with TestClient(
+        app, base_url=ORIGIN, follow_redirects=False, headers={"Origin": ORIGIN}
+    ) as client:
+        signed_in(client, HERS)
+        yield client
+
+
+def kept(client: TestClient) -> CheckInStore:
+    """The check-in store of a running copy."""
+    store = state_of(client).check_in
+    assert store is not None
+    return store
+
+
+def enrolled(client: TestClient) -> None:
+    """Her own press of Remind me on the made-up phone."""
+    answer = client.post(
+        REMIND, json={"endpoint": PHONE, "p256dh": a_point(), "auth": padless(bytes(range(16)))}
+    )
+    assert answer.status_code == 200, answer.text
+
+
+def part_of(page: str) -> str:
+    """The reminders part of her week as the page holds it, to the end of its section."""
+    assert page.count('<div id="reminders"') == 1
+    return '<div id="reminders"' + page.split('<div id="reminders"', 1)[1].split("</section>")[0]
+
+
+def drawn(part: str) -> str:
+    """A part without its data attributes and without the space between its tags."""
+    bare = re.sub(r'\s+data-[a-z-]+="[^"]*"', "", part)
+    return re.sub(r">\s+<", "><", bare).strip()
+
+
+def words_of(part: str) -> dict[str, str]:
+    """What the part's first tag hands the script, by attribute name."""
+    opening = part.split(">", 1)[0]
+    found = re.findall(r'(data-[a-z-]+)="([^"]*)"', opening)
+    return {name: unescape(value) for name, value in found}
+
+
+def lines_of(script: str) -> list[str]:
+    """A script's lines of code without the space around each: what follows the comment
+    the file opens with, less every line that is a comment alone."""
+    code = script.split("\n(() => {\n", 1)[1]
+    return [line.strip() for line in code.splitlines() if not line.strip().startswith("//")]
+
+
+def press_problems(script: str) -> list[str]:
+    """What is wrong with a script's text against the pinned lines of the three behaviors:
+    the device named on each press, enrolling only from the press, and the list's badge.
+    Empty when every pinned line stands exactly once and nothing else names the enrolling
+    function."""
+    lines = lines_of(script)
+    problems = [
+        f"{line!r} stands {lines.count(line)} times"
+        for line in (*DEVICE_ON_EACH_PRESS, *ENROLLS, *LIST_BADGE)
+        if lines.count(line) != 1
+    ]
+    naming = [line for line in lines if BARE_REMIND.search(line)]
+    if naming != list(ENROLLS):
+        problems.append(f"the enrolling function is named in {naming!r}")
+    if script.count("fetch(") != 3:
+        problems.append("a request is made outside the status, a press and a page's send")
+    if "status && status.badge" in script:
+        problems.append("a badge of 0 is not handed on")
+    return problems
+
+
+def test_the_neutral_sentence_is_the_parent_pages_own() -> None:
+    assert routes.ON_FOR_A_PHONE == parent.ON_FOR_A_PHONE == NEUTRAL
+
+
+@pytest.mark.parametrize("naming", [False, True], ids=["names no device", "names the enrolled"])
+def test_an_enrolled_part_is_drawn_neutral_with_its_controls_hidden(
+    hers: TestClient, naming: bool
+) -> None:
+    """The page is drawn the same whichever phone asks: only the status answer says whose
+    reminders they are."""
+    enrolled(hers)
+    headers = {**PAGE, **({routes.DEVICE_HEADER: device_id_of(PHONE)} if naming else {})}
+    part = part_of(hers.get(WEEK, headers=headers).text)
+    assert drawn(part) == ENROLLED_PART
+    assert routes.ON not in drawn(part)
+    words = words_of(part)
+    assert words["data-unconfirmed"] == NEUTRAL
+    assert words["data-on"] == routes.ON
+    assert words["data-other"] == routes.OTHER_DEVICE
+    assert words["data-off"] == routes.OFF
+    assert words["data-instead"] == INSTEAD
+    assert words["data-to-check-in"] == TO_CHECK_IN
+
+
+def test_with_scripts_off_the_plain_stop_is_offered_and_stops_nothing(hers: TestClient) -> None:
+    """The one Stop form outside the hidden controls is the plain one, drawn for scripts
+    off; its press removes no device, and the page it lands on says so, still neutral."""
+    enrolled(hers)
+    part = drawn(part_of(hers.get(WEEK, headers=PAGE).text))
+    assert part.count(f"<noscript>{PLAIN_STOP}</noscript>") == 1
+    assert part.count("<noscript>") == 1
+    assert part.count("Send me a test") == 1
+    assert "Send me a test" not in part.split("<noscript>")[1]
+    before = kept(hers).device()
+    pressed = hers.post(STOP, headers=PAGE)
+    assert pressed.status_code == 303
+    assert pressed.headers["location"] == f"{WEEK}?check_in=not-stopped#reminders"
+    assert kept(hers).device() == before
+    assert before is not None
+    after = drawn(part_of(hers.get(f"{WEEK}?check_in=not-stopped", headers=PAGE).text))
+    saying = f'role="status">{NEUTRAL}</p>'
+    assert after == ENROLLED_PART.replace(saying, saying + NOT_STOPPED_LINE)
+
+
+def test_with_no_device_enrolled_the_part_is_drawn_as_it_was(hers: TestClient) -> None:
+    assert kept(hers).device() is None
+    part = part_of(hers.get(WEEK, headers=PAGE).text)
+    assert drawn(part) == NONE_ENROLLED_PART
+    assert "<noscript>" not in part
+    assert drawn(part).count(" hidden>") == 2
+
+
+def test_the_script_sets_the_part_from_each_status_answer() -> None:
+    """Closed world, as exact text: the function that sets the part and the one that asks,
+    and that nothing else in the script shows or hides a control, sets the part or keeps
+    what it shows."""
+    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert script.count(SET_FROM_THE_ANSWER) == 1
+    lines = lines_of(script)
+    assert [line for line in lines if ".hidden = " in line] == [
+        'testButton.hidden = state !== "mine";',
+        'stopForm.hidden = state !== "mine";',
+        'remindButton.hidden = state !== "other" && state !== "off";',
+        "testButton.hidden = true;",
+        "stopForm.hidden = true;",
+        "remindButton.hidden = false;",
+        "testButton.hidden = true;",
+        "stopForm.hidden = true;",
+        "testButton.hidden = true;",
+        "stopForm.hidden = true;",
+    ]
+    assert [line for line in lines if "redraw(" in line] == [
+        'if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");',
+        'else redraw("off");',
+        'if (answer && answer.code === 409 && answer.said === words.other) return redraw("other");',
+    ]
+    assert [line for line in lines if re.search(r"\bshows\b", line)] == [
+        'let shows = remindButton && !remindButton.hidden ? "off" : "";',
+        "if (!remindButton || !testButton || !stopForm || state === shows) return;",
+        "shows = state;",
+        'shows = "unknown";',
+        'const replace = shows === "other";',
+        'shows = "refused";',
+    ]
+    assert [line for line in lines if re.search(r"\bturn\b", line)] == [
+        "let turn = 0;",
+        "turn += 1;",
+        "const asked = turn;",
+        "if (asked !== turn || pressing) return;",
+        "turn += 1;",
+        "turn += 1;",
+    ]
+    assert [line for line in lines if ".textContent = " in line and "remindButton" in line] == [
+        'if (state === "other") remindButton.textContent = words.instead;',
+        'if (state === "off") remindButton.textContent = words.toCheckIn;',
+        "remindButton.textContent = words.toCheckIn;",
+    ]
+
+
+def test_the_script_shows_neither_control_when_the_status_gives_no_answer() -> None:
+    """Closed world, as exact text: the status is asked within the script's wait, a
+    request that fails, outlasts the wait or is answered anything but 200 comes to null,
+    null draws the neutral state, which shows neither control, and the page asks again
+    each time it is shown."""
+    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    for text in (ASKED_WITHIN_THE_WAIT, ONLY_THE_STATUS):
+        assert script.count(text) == 1, text
+    lines = lines_of(script)
+    assert lines.count("const WAIT = 10000;") == 1
+    assert lines.count("const status = await within(statusAt(place.dataset.status));") == 1
+    asking = SET_FROM_THE_ANSWER.index("const status = await within(")
+    unanswered = SET_FROM_THE_ANSWER.index("if (!status) return neutral();")
+    assert asking < unanswered < SET_FROM_THE_ANSWER.index("if (status.enrolled)")
+    for line in SHOWN_AGAIN:
+        assert lines.count(line) == 1, line
+    assert [line for line in lines if re.search(r"\brefresh\b", line)] == [
+        "const refresh = async () => {",
+        "refresh();",
+        "refresh();",
+        *SHOWN_AGAIN,
+    ]
+
+
+def test_the_script_names_its_device_enrolls_only_from_the_press_and_sets_the_badge() -> None:
+    """Closed world, as exact lines: the device's header is spread into a press's request,
+    a test and a Stop are sent through it, the enrolling function is named only where it
+    is made and where the button's click takes it, and the list hands on the badge its
+    status answer gives, 0 included."""
+    assert press_problems(routes.SCRIPT_FILE.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("name", sorted(BREAKS))
+def test_the_pinned_lines_refuse_each_way_to_undo_them(name: str) -> None:
+    before, after = BREAKS[name]
+    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert script.count(before) == 1, name
+    assert press_problems(script.replace(before, after)) != [], name

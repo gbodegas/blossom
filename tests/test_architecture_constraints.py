@@ -471,6 +471,8 @@ LITERAL_AUTOFOCUS = {
     "sign_in.html": 1,
     "student_assignment.html": 1,
     "student_assignment_gone.html": 1,
+    # Every page of the check-in writes its heading through one macro.
+    "student_check_in_page.html": 1,
     "student_due_this_week.html": 5,
     "student_earlier_item.html": 1,
     "student_earlier_work.html": 1,
