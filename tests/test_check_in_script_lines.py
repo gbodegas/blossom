@@ -3,7 +3,8 @@
 """Tests of the check-in's script on her week as pinned text: which lines name the three
 reminder controls, that the script presses nothing itself, that each sentence it says
 takes the place of the one before, that a page coming back into view asks the status
-again, and what a stop the server confirms does. What the script does with those lines in
+again, what a stop the server confirms does, also when her press of Remind came after it,
+and the one guard of the unsubscribes in progress. What the script does with those lines in
 a browser is shown by browser journeys, not here."""
 
 import re
@@ -54,16 +55,46 @@ SHOWN_AGAIN: Final = """\
 """Her week asking the status again when it is shown again and when it comes back into
 view, as exact text."""
 THE_STOP: Final = """\
+    // Asks the status once both end, unless her press ended later, asking it or leaving.
+    const settled = () => {
+      owed = false;
+      const own = [words.homeScreen, words.denied, words.failed, words.notEnrolled];
+      if (said && own.includes(said.textContent)) kept = { text: said.textContent, at: presses };
+      refresh();
+    };
+    const superseded = () => {
+      turn += 1;
+      if (pressing) owed = true;
+      else settled();
+    };
+    // This device's unsubscribe, added to the guard her press of Remind waits
+    // for. The guard settles once every unsubscribe in it has, each either
+    // way, and one settling clears it only when no other was added since.
+    const unsubscribing = (mine) => {
+      const own = mine.unsubscribe();
+      const every = Promise.allSettled([ending, own]);
+      ending = every;
+      every.then(() => {
+        if (ending === every) ending = null;
+      });
+      return own;
+    };
     // A stop's answer that is not a success, a refusal among them, and comes
-    // after a newer press of Remind, Send a test or Stop changes nothing; a
-    // successful one is always carried through.
+    // after a newer press of Remind, Send a test or Stop changes nothing. A
+    // successful one is carried through unless her press of Remind came after
+    // it, which is checked when the answer comes, just before this device's
+    // subscription is ended and once that settles. From the first check that
+    // finds one, the stop says and unsubscribes nothing more, clears no badge
+    // and stays on the page.
     const stop = async (event) => {
       event.preventDefault();
       presses += 1;
       const counted = presses;
+      const remindsAtStop = reminds;
       turn += 1;
       const answer = await post(words.stop);
       if (counted !== presses && !answer.ok) return;
+      if (reminds !== remindsAtStop) return superseded();
       turn += 1;
       say(answer.said);
       if (answer.refused) afterRefusal();
@@ -72,20 +103,44 @@ THE_STOP: Final = """\
       stopForm.hidden = true;
       try {
         const mine = await subscription();
-        if (mine) await mine.unsubscribe();
+        if (reminds !== remindsAtStop) return superseded();
+        if (mine) await unsubscribing(mine);
       } catch (error) {
         // The server has stopped; what this device could not undo ends with its next start.
       }
+      if (reminds !== remindsAtStop) return superseded();
       showBadge(0);
       go(words.stopped);
     };
 """
-"""The Stop press, as exact text with the comment over it: counted among her presses first
-and moving the turn at the tap and again at its answer, before anything is said or the
-subscription is ended, so a status asked before it or while it is on its way is never drawn
-after its answer; an answer that is not a success and comes after a newer press is left
-alone; and a stop the server confirms, whatever came since, hides both controls before this
-device's subscription is ended, then clears the badge and goes to the stopped page."""
+"""The Stop press, as exact text with the comment over it and the two functions it uses
+over that: counted among her presses first and moving the turn at the tap and again at its
+answer, before anything is said or the subscription is ended, so a status asked before it
+or while it is on its way is never drawn after its answer; an answer that is not a success
+and comes after a newer press is left alone; and a stop the server confirms hides both
+controls before this device's subscription is ended, then clears the badge and goes to the
+stopped page. A confirmed stop that her press of Remind came after, checked when its answer
+comes, just before the unsubscribe and once that settles, moves the turn and ends nothing
+more: once both have ended, the status is asked one time, unless her press ended after the
+stop's answer and asked it or went to her week, and a sentence of the press's own on the
+part is kept with the count of her presses then, while what the part shows and its buttons
+stay as they are. The first eligible answer after both have ended, the last asked with no
+press on its way, uses that sentence up, and only while no press of hers came since it was
+kept: with none enrolled the sentence stays; a confirmed device draws its state's sentence;
+no answer leaves the neutral state; later answers never bring it back. Every unsubscribe in
+progress is kept in one guard that settles once all of them have, either way, and is
+cleared only by the last one added."""
+ENDING: Final = (
+    "let ending = null;",
+    "if (ending && !(await within(ending))) return say(words.failed);",
+    "const every = Promise.allSettled([ending, own]);",
+    "ending = every;",
+    "if (ending === every) ending = null;",
+)
+"""Every line that names the guard of the unsubscribes in progress, in order: made empty,
+waited for by her press of Remind within the wait before it subscribes, joined by each new
+unsubscribe with whatever it already held, and cleared when what it holds settles, only if
+nothing was added since."""
 BREAKS: Final = {
     "Stop shown by taking its attribute away": (
         'if (stopForm) stopForm.addEventListener("submit", stop);\n',
@@ -122,6 +177,76 @@ BREAKS: Final = {
         "      stopForm.hidden = true;\n      try {\n",
         "      if (!answer.ok) return;\n      try {\n",
     ),
+    "a newer press of Remind not checked when the stop's answer comes": (
+        "      if (counted !== presses && !answer.ok) return;\n"
+        "      if (reminds !== remindsAtStop) return superseded();\n",
+        "      if (counted !== presses && !answer.ok) return;\n",
+    ),
+    "a newer press of Remind not checked just before the unsubscribe": (
+        "        const mine = await subscription();\n"
+        "        if (reminds !== remindsAtStop) return superseded();\n",
+        "        const mine = await subscription();\n",
+    ),
+    "a newer press of Remind not checked once the unsubscribe settles": (
+        "      }\n      if (reminds !== remindsAtStop) return superseded();\n      showBadge(0);\n",
+        "      }\n      showBadge(0);\n",
+    ),
+    "a superseded stop clearing the badge": (
+        "      turn += 1;\n      if (pressing) owed = true;\n",
+        "      turn += 1;\n      showBadge(0);\n      if (pressing) owed = true;\n",
+    ),
+    "a superseded stop going to the stopped page": (
+        "      else settled();\n",
+        "      else settled();\n      go(words.stopped);\n",
+    ),
+    "a superseded stop asking while her press of Remind is on its way": (
+        "      if (pressing) owed = true;\n      else settled();\n",
+        "      settled();\n",
+    ),
+    "a superseded stop that does not move the turn": (
+        "    const superseded = () => {\n      turn += 1;\n",
+        "    const superseded = () => {\n",
+    ),
+    "a stop's unsubscribe kept out of the guard": (
+        "        if (mine) await unsubscribing(mine);\n",
+        "        if (mine) await mine.unsubscribe();\n",
+    ),
+    "a superseded stop owing nothing while her press of Remind is on its way": (
+        "      if (pressing) owed = true;\n      else settled();\n",
+        "      if (!pressing) settled();\n",
+    ),
+    "an owed status asked again by a later press": (
+        "    const settled = () => {\n      owed = false;\n",
+        "    const settled = () => {\n",
+    ),
+    "the shown state cleared while the owed status is asked": (
+        "      if (said && own.includes(said.textContent))"
+        " kept = { text: said.textContent, at: presses };\n",
+        "      if (said && own.includes(said.textContent))"
+        " kept = { text: said.textContent, at: presses };\n"
+        '      shows = "";\n',
+    ),
+    "any sentence on the part kept, not only a press's own": (
+        "      if (said && own.includes(said.textContent))"
+        " kept = { text: said.textContent, at: presses };\n",
+        "      if (said) kept = { text: said.textContent, at: presses };\n",
+    ),
+    "a denied press's sentence not kept": (
+        "const own = [words.homeScreen, words.denied, words.failed, words.notEnrolled];",
+        "const own = [words.homeScreen, words.failed, words.notEnrolled];",
+    ),
+    "the guard cleared before the unsubscribe settles": (
+        "      every.then(() => {\n        if (ending === every) ending = null;\n      });\n",
+        "      if (ending === every) ending = null;\n",
+    ),
+    "a new unsubscribe taking the guard's place instead of joining it": (
+        "      const every = Promise.allSettled([ending, own]);\n",
+        "      const every = Promise.allSettled([own]);\n",
+    ),
+    "the guard cleared by an unsubscribe while a later one is in progress": (
+        "        if (ending === every) ending = null;\n",
+        "        ending = null;\n",
+    ),
 }
 """Changes to the script's text that each undo one part of the behavior, as the text
 before and the text after. Each is refused by the pins below."""
@@ -136,8 +261,9 @@ def lines_of(script: str) -> list[str]:
 
 def line_problems(script: str) -> list[str]:
     """What is wrong with a script's text against these pins. Empty when the three controls
-    are named in the pinned lines alone, nothing is clicked by the script, and each pinned
-    block stands exactly once."""
+    are named in the pinned lines alone, nothing is clicked by the script, the guard of the
+    unsubscribes is named in its pinned lines alone, and each pinned block stands exactly
+    once."""
     lines = lines_of(script)
     problems = []
     naming = [line for line in lines if re.search(r"\b(remindButton|testButton|stopForm)\b", line)]
@@ -145,6 +271,9 @@ def line_problems(script: str) -> list[str]:
         problems.append(f"the controls are named in {naming!r}")
     if ".click(" in "\n".join(lines):
         problems.append("the script presses something itself")
+    guarded = [line for line in lines if re.search(r"\bending\b", line)]
+    if guarded != list(ENDING):
+        problems.append(f"the guard of the unsubscribes is named in {guarded!r}")
     problems.extend(
         f"{text!r} stands {script.count(text)} times"
         for text in (SAY, SHOWN_AGAIN, THE_STOP)

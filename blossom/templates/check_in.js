@@ -34,7 +34,7 @@
   under the server's sentence and ask the status one time: its answer sets
   the part, and with no answer the neutral state is drawn. A stop the server
   confirms hides both controls at once too, before this device's subscription
-  is ended.
+  is ended, unless her press of Remind came after it.
 
   A device is enrolled only by her press of the button that says so: nothing
   else here subscribes or sends a subscription. The press asks to take
@@ -53,7 +53,10 @@
   asked. A test's answer that comes after a newer press of Remind, Send a
   test or Stop changes nothing. Neither does a stop's answer that comes
   after one and is not a success, a refusal among them; a successful one is
-  always carried through.
+  carried through unless her press of Remind came after it: then the status
+  is asked once both have ended, and the first answer drawn after that keeps
+  her sentence only with none enrolled. Her press of Remind waits for an
+  unsubscribe in progress on the page, and sends nothing past the wait.
 
   On a homework's card it keeps the inputs the way one answer leaves them: the
   square and its opposite clear each other, so do the two turn-in rows, a
@@ -139,11 +142,17 @@
     if (status.badge === 0) return showBadge(0);
   };
   // Her check-in list: the app's badge, set or cleared from the status answer.
+  // Only the answer to its newest asking is used: one that comes after a
+  // newer asking changes nothing.
+  let listTurn = 0;
   const listBadge = async () => {
     const list = document.querySelector('.check-in[data-kind="list"]');
     if (!list || !list.dataset.status) return;
+    listTurn += 1;
+    const asked = listTurn;
     try {
       const status = await statusAt(list.dataset.status);
+      if (asked !== listTurn) return;
       badgeFrom(status);
     } catch (error) {
       // An answer that fails leaves the badge as it was.
@@ -184,6 +193,16 @@
     // How many times she pressed Remind, Send a test or Stop: a late answer to
     // her press of Remind is followed only while no press came after it.
     let presses = 0;
+    // How many times she pressed Remind while no press of it was on its way:
+    // a successful stop that one came after ends nothing more.
+    let reminds = 0;
+    // Every unsubscribe in progress on the page, as one promise that settles
+    // once each of them has, either way; null while none is.
+    let ending = null;
+    // Whether a superseded stop is owed the status when her press of Remind ends.
+    let owed = false;
+    // Her press's sentence that a superseded stop found, and the presses then.
+    let kept = { text: "", at: -1 };
 
     const say = (text) => {
       if (said) said.textContent = text;
@@ -196,7 +215,7 @@
     // own reminders, with the test and the stop that are its alone; another
     // device's, with the button that offers to enroll this one instead; or
     // nobody's, with the button that enrolls this one. A state already shown
-    // is left alone, with whatever a press said under it. After a refused
+    // is left alone here, with whatever a press said under it. After a refused
     // press, and in the neutral state, the part shows a state no answer gives,
     // so the next answer always sets it.
     const redraw = (state) => {
@@ -235,13 +254,16 @@
       // one. No answer in time, a request that fails, any answer but the
       // status itself, and a status whose flags are not both true or false or
       // that says this device while none is enrolled leave nothing known of
-      // this device.
+      // this device. Each answer drawn here uses kept up, if any.
       const status = await within(statusAt(place.dataset.status));
       if (asked !== turn || pressing) return;
+      const live = kept.at === presses;
+      kept.at = -1;
       if (!status) return neutral();
       if (!known(status)) return neutral();
       if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
       else redraw("off");
+      if (live) say(shows === "off" ? kept.text : words[shows === "mine" ? "on" : "other"]);
       try {
         if (typeof status.block === "string") {
           const drawn = document.createElement("template");
@@ -285,20 +307,23 @@
     // Her press of Remind. Whether it asks to take another device's place is
     // read at the tap, from what the part shows then, and nothing read later
     // changes it. A tap while a press is on its way does nothing. The
-    // permission is asked first and is never timed; the subscription and the
-    // request each get the wait, and a subscription that fails or outlasts it
-    // sends nothing. A request still waiting on this device's headers when the
-    // wait is over is never sent; one already sent is left as it is. When the
-    // request is answered or outlasts the wait, the turn moves before anything
-    // is drawn. Any outcome but the server's three answers, a 422 among them
-    // unless it says the page's own refusal, leaves nothing known: the neutral
-    // state, and the status asked one time, whose answer is drawn only if
-    // nothing newer came first. A request that outlasts the wait is still
-    // heard: if it later answers that reminders are on here, and no press of
-    // Remind, Send a test or Stop has come since this one, the status is asked
-    // one more time and its answer drawn by the same rules. Any other late
-    // answer, and a request never sent, asks nothing. Nothing sends the press
-    // again.
+    // permission is asked first and is never timed. While an unsubscribe is
+    // in progress on the page, the press then waits for it, within a wait of
+    // its own, before it subscribes: when that outlasts the wait, the press
+    // says it did not go through and subscribes and sends nothing, then or
+    // later. The subscription and the request each get the wait, and a
+    // subscription that fails or outlasts it sends nothing. A request still
+    // waiting on this device's headers when the wait is over is never sent;
+    // one already sent is left as it is. When the request is answered or
+    // outlasts the wait, the turn moves before anything is drawn. Any outcome
+    // but the server's three answers, a 422 among them unless it says the
+    // page's own refusal, leaves nothing known: the neutral state, and the
+    // status asked one time, whose answer is drawn only if nothing newer came
+    // first. A request that outlasts the wait is still heard: if it later
+    // answers that reminders are on here, and no press of Remind, Send a test
+    // or Stop has come since this one, the status is asked one more time and
+    // its answer drawn by the same rules. Any other late answer, and a request
+    // never sent, asks nothing. Nothing sends the press again.
     const remind = async () => {
       const replace = shows === "other";
       if (pressing) return;
@@ -306,11 +331,13 @@
       turn += 1;
       presses += 1;
       const counted = presses;
+      reminds += 1;
       try {
         if (!canSubscribe() || typeof Notification === "undefined") return say(words.homeScreen);
         if ((await Notification.requestPermission()) !== "granted") return say(words.denied);
         const text = words.publicKey.replace(/-/g, "+").replace(/_/g, "/");
         const key = Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0));
+        if (ending && !(await within(ending))) return say(words.failed);
         const subscribed = await within(
           window.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }),
         );
@@ -328,6 +355,7 @@
         turn += 1;
         if (answer && answer.code === 200 && answer.said === words.on) {
           say(answer.said);
+          owed = false;
           return go(words.week);
         }
         if (answer && answer.code === 409 && answer.said === words.other) return redraw("other");
@@ -335,6 +363,7 @@
           return say(answer.said);
         }
         neutral();
+        owed = false;
         refresh();
         if (answer) return;
         sent.then((late) => {
@@ -345,6 +374,7 @@
         say(words.failed);
       } finally {
         pressing = false;
+        if (owed) settled();
       }
     };
 
@@ -374,16 +404,46 @@
       if (answer.refused) afterRefusal();
     };
 
+    // Asks the status once both end, unless her press ended later, asking it or leaving.
+    const settled = () => {
+      owed = false;
+      const own = [words.homeScreen, words.denied, words.failed, words.notEnrolled];
+      if (said && own.includes(said.textContent)) kept = { text: said.textContent, at: presses };
+      refresh();
+    };
+    const superseded = () => {
+      turn += 1;
+      if (pressing) owed = true;
+      else settled();
+    };
+    // This device's unsubscribe, added to the guard her press of Remind waits
+    // for. The guard settles once every unsubscribe in it has, each either
+    // way, and one settling clears it only when no other was added since.
+    const unsubscribing = (mine) => {
+      const own = mine.unsubscribe();
+      const every = Promise.allSettled([ending, own]);
+      ending = every;
+      every.then(() => {
+        if (ending === every) ending = null;
+      });
+      return own;
+    };
     // A stop's answer that is not a success, a refusal among them, and comes
-    // after a newer press of Remind, Send a test or Stop changes nothing; a
-    // successful one is always carried through.
+    // after a newer press of Remind, Send a test or Stop changes nothing. A
+    // successful one is carried through unless her press of Remind came after
+    // it, which is checked when the answer comes, just before this device's
+    // subscription is ended and once that settles. From the first check that
+    // finds one, the stop says and unsubscribes nothing more, clears no badge
+    // and stays on the page.
     const stop = async (event) => {
       event.preventDefault();
       presses += 1;
       const counted = presses;
+      const remindsAtStop = reminds;
       turn += 1;
       const answer = await post(words.stop);
       if (counted !== presses && !answer.ok) return;
+      if (reminds !== remindsAtStop) return superseded();
       turn += 1;
       say(answer.said);
       if (answer.refused) afterRefusal();
@@ -392,10 +452,12 @@
       stopForm.hidden = true;
       try {
         const mine = await subscription();
-        if (mine) await mine.unsubscribe();
+        if (reminds !== remindsAtStop) return superseded();
+        if (mine) await unsubscribing(mine);
       } catch (error) {
         // The server has stopped; what this device could not undo ends with its next start.
       }
+      if (reminds !== remindsAtStop) return superseded();
       showBadge(0);
       go(words.stopped);
     };

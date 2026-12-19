@@ -61,6 +61,7 @@ moves: nothing is said, followed or hidden."""
 THE_STOP_PRESS = """\
       const answer = await post(words.stop);
       if (counted !== presses && !answer.ok) return;
+      if (reminds !== remindsAtStop) return superseded();
       turn += 1;
       say(answer.said);
       if (answer.refused) afterRefusal();
@@ -68,8 +69,9 @@ THE_STOP_PRESS = """\
 """
 """The opening of the Stop press after its request, as exact text: an answer that is not a
 success, a refusal among them, and comes after a newer press is left alone, so nothing is
-said, followed or asked; any other answer moves the turn before anything is said or
-followed."""
+said, followed or asked; a successful one that her press of Remind came after says
+nothing and is left to the superseded path; any other answer moves the turn before
+anything is said or followed."""
 NO_ANSWER = "if (!status) return neutral();"
 """The line that decides what a status request with no answer does, after a refused press
 as at any other time: it draws the neutral state."""
@@ -77,6 +79,7 @@ ASKING = (
     "const refresh = async () => {",
     "refresh();",
     "if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();",
+    "refresh();",
     "refresh();",
     'window.addEventListener("pageshow", refresh);',
     'if (document.visibilityState === "visible") refresh();',
@@ -126,8 +129,8 @@ BREAKS = {
         "if (!status) return;",
     ),
     "asking on a timer": (
-        "      refresh();\n    };\n",
-        "      setInterval(refresh, WAIT);\n    };\n",
+        "      stopForm.hidden = true;\n      refresh();\n    };\n",
+        "      stopForm.hidden = true;\n      setInterval(refresh, WAIT);\n    };\n",
     ),
 }
 """Changes to the script's text that each undo one part of the behavior, as the text
