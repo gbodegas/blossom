@@ -181,15 +181,17 @@ SENT: Final = (
 """Every line that names her press of Remind's request, in order: made once, waited for
 within the wait, and followed after it."""
 THE_REQUEST: Final = """\
-    const post = async (address, body, wanted = () => true) => {
+    const post = async (address, body, wanted = () => true, against = null) => {
       try {
         const device = await named();
         if (!wanted()) return null;
+        if (Number.isInteger(against)) device["X-Check-In-Enrollment"] = String(against);
         const answer = await fetch(address, {
 """
 """How a press's request begins, as exact text: this device's headers first, then the
-caller's check, then the request itself. A request whose caller has stopped waiting by the
-time the headers are ready is never sent; one already sent is left as it is."""
+caller's check, then the enrollment the caller handed in, named only from that, then the
+request itself. A request whose caller has stopped waiting by the time the headers are
+ready is never sent; one already sent is left as it is."""
 WAITING: Final = (
     "let waiting = true;",
     "}, () => waiting);",
@@ -198,11 +200,11 @@ WAITING: Final = (
 """Every line that names whether her press still waits for its request, in order: set before
 the request, read by the request's check, and cleared once the wait is over."""
 WANTED: Final = (
-    "const post = async (address, body, wanted = () => true) => {",
+    "const post = async (address, body, wanted = () => true, against = null) => {",
     "if (!wanted()) return null;",
 )
-"""Every line that names the request's check, in order: a test and a stop give none, so
-theirs always holds."""
+"""Every line that names the request's check, in order: a test gives none and a stop gives
+one that always holds, so theirs always holds."""
 THE_NEUTRAL_STATE: Final = """\
     const neutral = () => {
       if (!remindButton || !testButton || !stopForm) return;
@@ -485,8 +487,8 @@ BREAKS: Final = {
         "    const test = async () => {\n",
     ),
     "a later stop not counted": (
-        "      event.preventDefault();\n      presses += 1;\n",
-        "      event.preventDefault();\n",
+        "      const against = enrollment;\n      presses += 1;\n",
+        "      const against = enrollment;\n",
     ),
     "a test that does not raise the turn": (
         "      const counted = presses;\n"
@@ -497,8 +499,9 @@ BREAKS: Final = {
     "a stop that does not raise the turn": (
         "      const remindsAtStop = reminds;\n"
         "      turn += 1;\n"
-        "      const answer = await post(words.stop);\n",
-        "      const remindsAtStop = reminds;\n      const answer = await post(words.stop);\n",
+        "      const answer = await guarded(post(words.stop, null, () => true, against));\n",
+        "      const remindsAtStop = reminds;\n"
+        "      const answer = await guarded(post(words.stop, null, () => true, against));\n",
     ),
     "a test whose answer does not raise the turn": (
         "      if (counted !== presses) return;\n      turn += 1;\n      say(answer.said);\n",
@@ -515,9 +518,20 @@ BREAKS: Final = {
         "      if (reminds !== remindsAtStop) return superseded();\n      say(answer.said);\n",
     ),
     "a stop whose superseded unsuccessful answer is still used": (
-        "      const answer = await post(words.stop);\n"
+        "      const answer = await guarded(post(words.stop, null, () => true, against));\n"
         "      if (counted !== presses && !answer.ok) return;\n",
-        "      const answer = await post(words.stop);\n",
+        "      const answer = await guarded(post(words.stop, null, () => true, against));\n",
+    ),
+    "a request that never names the enrollment it was made against": (
+        '        if (Number.isInteger(against)) device["X-Check-In-Enrollment"]'
+        " = String(against);\n",
+        "",
+    ),
+    "a request that names the enrollment as the page holds it, not as the press read it": (
+        '        if (Number.isInteger(against)) device["X-Check-In-Enrollment"]'
+        " = String(against);\n",
+        '        if (Number.isInteger(enrollment)) device["X-Check-In-Enrollment"]'
+        " = String(enrollment);\n",
     ),
     "a stop that drops a superseded successful answer": (
         "if (counted !== presses && !answer.ok) return;",

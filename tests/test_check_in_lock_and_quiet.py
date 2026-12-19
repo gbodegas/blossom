@@ -236,7 +236,7 @@ def test_with_the_check_in_off_the_parents_home_is_drawn_as_without_the_links_li
 
 WAITING_PRESSES: dict[str, tuple[str, str, dict[str, str], int]] = {
     "turn off": (THEIRS, parents.TURN_OFF, PAGE, 303),
-    "stop": (HERS, STOP, named(PHONE_A), 200),
+    "stop": (HERS, STOP, {**named(PHONE_A), routes.ENROLLMENT_HEADER: "1"}, 200),
     "test": (HERS, TEST, named(PHONE_A), 200),
     "remind": (HERS, REMIND, {}, 200),
 }
@@ -329,7 +329,8 @@ def test_each_test_and_stop_press_compares_the_device_named_in_constant_time(
     assert compared[1:] == [(first, first)]
     assert on.post(STOP, headers=named(PHONE_B)).status_code == 403
     assert compared[2:] == [(second, first)]
-    assert on.post(STOP, headers=named(PHONE_A)).status_code == 200
+    current = {routes.ENROLLMENT_HEADER: str(kept(on).enrollment())}
+    assert on.post(STOP, headers={**named(PHONE_A), **current}).status_code == 200
     assert compared[3:] == [(first, first)]
     assert kept(on).device() is None
 

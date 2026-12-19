@@ -181,7 +181,8 @@ def test_a_replaced_phone_can_neither_test_nor_stop_for_its_replacement(
     assert hers.post(TEST, headers=named(PHONE_B)).status_code == 200
     assert len(stand_in(hers).sent) == 1
     assert stand_in(hers).sent[0].endpoint == PHONE_B
-    stopped = hers.post(STOP, headers=named(PHONE_B))
+    current = {routes.ENROLLMENT_HEADER: str(kept(hers).enrollment())}
+    stopped = hers.post(STOP, headers={**named(PHONE_B), **current})
     assert (stopped.status_code, stopped.json()) == (200, {"said": routes.OFF})
     assert kept(hers).device() is None
 

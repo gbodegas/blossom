@@ -4,8 +4,8 @@
 reminder controls, that the script presses nothing itself, that each sentence it says
 takes the place of the one before, that a page coming back into view asks the status
 again, what a stop the server confirms does, also when her press of Remind came after it,
-and the one guard of the unsubscribes in progress. What the script does with those lines in
-a browser is shown by browser journeys, not here."""
+and the one guard of the Stop requests and unsubscribes in progress. What the script does
+with those lines in a browser is shown by browser journeys, not here."""
 
 import re
 from typing import Final
@@ -67,32 +67,37 @@ THE_STOP: Final = """\
       if (pressing) owed = true;
       else settled();
     };
-    // This device's unsubscribe, added to the guard her press of Remind waits
-    // for. The guard settles once every unsubscribe in it has, each either
-    // way, and one settling clears it only when no other was added since.
-    const unsubscribing = (mine) => {
-      const own = mine.unsubscribe();
-      const every = Promise.allSettled([ending, own]);
+    // A Stop request or this device's unsubscribe, added to the guard her
+    // press of Remind waits for, and handed back as it is. The guard settles
+    // once everything in it has, each either way, and one settling clears it
+    // only when nothing was added since.
+    const guarded = (work) => {
+      const every = Promise.allSettled([ending, work]);
       ending = every;
       every.then(() => {
         if (ending === every) ending = null;
       });
-      return own;
+      return work;
     };
-    // A stop's answer that is not a success, a refusal among them, and comes
-    // after a newer press of Remind, Send a test or Stop changes nothing. A
-    // successful one is carried through unless her press of Remind came after
-    // it, which is checked when the answer comes, just before this device's
-    // subscription is ended and once that settles. From the first check that
-    // finds one, the stop says and unsubscribes nothing more, clears no badge
-    // and stays on the page.
+    // A press of Stop reads the enrollment it was made against at the tap,
+    // before anything is awaited, and hands it to its request, so no status
+    // answer that comes later changes it. The request joins the guard in the
+    // same step, before this device's headers are made. A stop's answer that
+    // is not a success, a refusal among them, and comes after a newer press
+    // of Remind, Send a test or Stop changes nothing. A successful one is
+    // carried through unless her press of Remind came after it, which is
+    // checked when the answer comes, just before this device's subscription
+    // is ended and once that settles. From the first check that finds one,
+    // the stop says and unsubscribes nothing more, clears no badge and stays
+    // on the page.
     const stop = async (event) => {
       event.preventDefault();
+      const against = enrollment;
       presses += 1;
       const counted = presses;
       const remindsAtStop = reminds;
       turn += 1;
-      const answer = await post(words.stop);
+      const answer = await guarded(post(words.stop, null, () => true, against));
       if (counted !== presses && !answer.ok) return;
       if (reminds !== remindsAtStop) return superseded();
       turn += 1;
@@ -104,7 +109,7 @@ THE_STOP: Final = """\
       try {
         const mine = await subscription();
         if (reminds !== remindsAtStop) return superseded();
-        if (mine) await unsubscribing(mine);
+        if (mine) await guarded(mine.unsubscribe());
       } catch (error) {
         // The server has stopped; what this device could not undo ends with its next start.
       }
@@ -127,20 +132,45 @@ part is kept with the count of her presses then, while what the part shows and i
 stay as they are. The first eligible answer after both have ended, the last asked with no
 press on its way, uses that sentence up, and only while no press of hers came since it was
 kept: with none enrolled the sentence stays; a confirmed device draws its state's sentence;
-no answer leaves the neutral state; later answers never bring it back. Every unsubscribe in
-progress is kept in one guard that settles once all of them have, either way, and is
-cleared only by the last one added."""
+no answer leaves the neutral state; later answers never bring it back. Every Stop request
+and every unsubscribe in progress is kept in one guard that settles once all of them have,
+either way, and is cleared only by the last one added. A Stop request joins it in the same
+step as the press, and names the enrollment read at the tap, before anything is awaited."""
 ENDING: Final = (
     "let ending = null;",
     "if (ending && !(await within(ending))) return say(words.failed);",
-    "const every = Promise.allSettled([ending, own]);",
+    "const every = Promise.allSettled([ending, work]);",
     "ending = every;",
     "if (ending === every) ending = null;",
 )
-"""Every line that names the guard of the unsubscribes in progress, in order: made empty,
-waited for by her press of Remind within the wait before it subscribes, joined by each new
-unsubscribe with whatever it already held, and cleared when what it holds settles, only if
-nothing was added since."""
+"""Every line that names the guard of the Stop requests and unsubscribes in progress, in
+order: made empty, waited for by her press of Remind within the wait before it subscribes,
+joined by each new Stop request or unsubscribe with whatever it already held, and cleared
+when what it holds settles, only if nothing was added since."""
+GUARDED: Final = (
+    "const guarded = (work) => {",
+    "const answer = await guarded(post(words.stop, null, () => true, against));",
+    "if (mine) await guarded(mine.unsubscribe());",
+)
+"""Every line that names the function that adds to the guard, in order: where it is made,
+the Stop request, and this device's unsubscribe."""
+ENROLLMENT: Final = (
+    "let enrollment = null;",
+    "enrollment =",
+    "status.this_device && Number.isInteger(status.enrollment) ? status.enrollment : null;",
+    "const against = enrollment;",
+)
+"""Every line that names the enrollment this device's last status answer gave, in order:
+made empty, set from a status answer, and read by a press of Stop at the tap."""
+AGAINST: Final = (
+    "const post = async (address, body, wanted = () => true, against = null) => {",
+    'if (Number.isInteger(against)) device["X-Check-In-Enrollment"] = String(against);',
+    "const against = enrollment;",
+    "const answer = await guarded(post(words.stop, null, () => true, against));",
+)
+"""Every line that names the enrollment a press was made against, in order: the request's
+own, which names it only as the press handed it in, and the Stop press's, read at the tap
+and handed to its request."""
 BREAKS: Final = {
     "Stop shown by taking its attribute away": (
         'if (stopForm) stopForm.addEventListener("submit", stop);\n',
@@ -208,8 +238,31 @@ BREAKS: Final = {
         "    const superseded = () => {\n",
     ),
     "a stop's unsubscribe kept out of the guard": (
-        "        if (mine) await unsubscribing(mine);\n",
+        "        if (mine) await guarded(mine.unsubscribe());\n",
         "        if (mine) await mine.unsubscribe();\n",
+    ),
+    "a Stop request kept out of the guard": (
+        "      const answer = await guarded(post(words.stop, null, () => true, against));\n",
+        "      const answer = await post(words.stop, null, () => true, against);\n",
+    ),
+    "a Stop request that names no enrollment": (
+        "      const answer = await guarded(post(words.stop, null, () => true, against));\n",
+        "      const answer = await guarded(post(words.stop));\n",
+    ),
+    "the enrollment read after the device lookup": (
+        "      const against = enrollment;\n"
+        "      presses += 1;\n"
+        "      const counted = presses;\n"
+        "      const remindsAtStop = reminds;\n"
+        "      turn += 1;\n"
+        "      const answer = await guarded(post(words.stop, null, () => true, against));\n",
+        "      presses += 1;\n"
+        "      const counted = presses;\n"
+        "      const remindsAtStop = reminds;\n"
+        "      turn += 1;\n"
+        "      const answer = await guarded(\n"
+        "        named().then(() => post(words.stop, null, () => true, enrollment)),\n"
+        "      );\n",
     ),
     "a superseded stop owing nothing while her press of Remind is on its way": (
         "      if (pressing) owed = true;\n      else settled();\n",
@@ -240,8 +293,8 @@ BREAKS: Final = {
         "      if (ending === every) ending = null;\n",
     ),
     "a new unsubscribe taking the guard's place instead of joining it": (
-        "      const every = Promise.allSettled([ending, own]);\n",
-        "      const every = Promise.allSettled([own]);\n",
+        "      const every = Promise.allSettled([ending, work]);\n",
+        "      const every = Promise.allSettled([work]);\n",
     ),
     "the guard cleared by an unsubscribe while a later one is in progress": (
         "        if (ending === every) ending = null;\n",
@@ -262,8 +315,9 @@ def lines_of(script: str) -> list[str]:
 def line_problems(script: str) -> list[str]:
     """What is wrong with a script's text against these pins. Empty when the three controls
     are named in the pinned lines alone, nothing is clicked by the script, the guard of the
-    unsubscribes is named in its pinned lines alone, and each pinned block stands exactly
-    once."""
+    Stop requests and unsubscribes, the function that adds to it, the enrollment a status
+    answer gave and the one a press was made against are each named in their pinned lines
+    alone, and each pinned block stands exactly once."""
     lines = lines_of(script)
     problems = []
     naming = [line for line in lines if re.search(r"\b(remindButton|testButton|stopForm)\b", line)]
@@ -274,6 +328,14 @@ def line_problems(script: str) -> list[str]:
     guarded = [line for line in lines if re.search(r"\bending\b", line)]
     if guarded != list(ENDING):
         problems.append(f"the guard of the unsubscribes is named in {guarded!r}")
+    for name, expected in (
+        ("guarded", GUARDED),
+        ("enrollment", ENROLLMENT),
+        ("against", AGAINST),
+    ):
+        found = [line for line in lines if re.search(rf"\b{name}\b", line)]
+        if found != list(expected):
+            problems.append(f"{name} is named in {found!r}")
     problems.extend(
         f"{text!r} stands {script.count(text)} times"
         for text in (SAY, SHOWN_AGAIN, THE_STOP)

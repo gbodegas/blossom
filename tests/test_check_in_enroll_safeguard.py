@@ -275,6 +275,8 @@ whether it asks to replace."""
 def test_the_store_decides_each_enrollment_by_the_row_standing_when_it_writes(
     store: CheckInStore, standing: str, *, replace: bool
 ) -> None:
+    """Each outcome by the row standing. ``KEPT`` leaves the device as it was and changes one
+    row, the enrollment version's; ``OTHER`` leaves the device and changes no row."""
     there = STANDING[standing]
     if there is not None:
         store.enroll(there, "point", "secret", NOW, replace=False)
@@ -287,7 +289,8 @@ def test_the_store_decides_each_enrollment_by_the_row_standing_when_it_writes(
     assert came_to.device == store.device()
     if came_to.result in {Enrolled.KEPT, Enrolled.OTHER}:
         assert store.device() == before
-        assert changes(store) == earlier
+        raised = 1 if came_to.result is Enrolled.KEPT else 0
+        assert changes(store) == earlier + raised
     else:
         assert came_to.device.device_id == device_id_of(ENDPOINT)
         assert (came_to.device.enrolled_at, came_to.device.last_test_at) == (later, None)

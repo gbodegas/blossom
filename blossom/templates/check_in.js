@@ -19,22 +19,27 @@
   Every request for the status and every press about reminders names this
   device in one header, by the digest of its push subscription's address. The
   server lets only the enrolled device send itself a test or stop its
-  reminders. Her week holds both controls drawn hidden whatever is enrolled,
-  and while a device is enrolled it is drawn without saying which device it
-  is. Each status answer sets that part: on the enrolled device both controls
-  are shown; on any other device neither is, and the button that offers to
-  enroll this one instead is; with none enrolled the page says so and offers
-  the button that enrolls this one. A status request that fails, gets no
-  answer within the wait or gets any answer but the status itself draws the
-  neutral state, whatever the part showed before: a sentence that says it
-  could not tell whether reminders are on, both controls and the offer
-  hidden, and the ordinary button shown. A test the server refuses because
-  this device is not the enrolled one, or none is, and a stop it refuses
-  because this device is not the enrolled one, hide both controls at once
-  under the server's sentence and ask the status one time: its answer sets
-  the part, and with no answer the neutral state is drawn. A stop the server
-  confirms hides both controls at once too, before this device's subscription
-  is ended, unless her press of Remind came after it.
+  reminders. A press of Stop also names, in a second header, the enrollment
+  that the last status answer used here gave for this device, read at the
+  tap: the server stops nothing for an enrollment that is not the current
+  one, or for none, and says that reminders are on. Her week holds both
+  controls drawn hidden whatever is enrolled, and while a device is enrolled
+  it is drawn without saying which device it is. Each status answer sets
+  that part: on the enrolled device both controls are shown; on any other
+  device neither is, and the button that offers to enroll this one instead
+  is; with none enrolled the page says so and offers the button that enrolls
+  this one. A status request that fails, gets no answer within the wait or
+  gets any answer but the status itself draws the neutral state, whatever
+  the part showed before: a sentence that says it could not tell whether
+  reminders are on, both controls and the offer hidden, and the ordinary
+  button shown. A test the server refuses because this device is not the
+  enrolled one, or none is, and a stop it refuses because this device is not
+  the enrolled one, or because it names no enrollment or one that is not the
+  current one, hide both controls at once under the server's sentence and
+  ask the status one time: its answer sets the part, and with no answer the
+  neutral state is drawn. A stop the server confirms hides both controls at
+  once too, before this device's subscription is ended, unless her press of
+  Remind came after it.
 
   A device is enrolled only by her press of the button that says so: nothing
   else here subscribes or sends a subscription. The press asks to take
@@ -55,8 +60,9 @@
   after one and is not a success, a refusal among them; a successful one is
   carried through unless her press of Remind came after it: then the status
   is asked once both have ended, and the first answer drawn after that keeps
-  her sentence only with none enrolled. Her press of Remind waits for an
-  unsubscribe in progress on the page, and sends nothing past the wait.
+  her sentence only with none enrolled. Her press of Remind waits for every
+  Stop request and every unsubscribe in progress on the page, and sends
+  nothing past the wait.
 
   On a homework's card it keeps the inputs the way one answer leaves them: the
   square and its opposite clear each other, so do the two turn-in rows, a
@@ -196,9 +202,15 @@
     // How many times she pressed Remind while no press of it was on its way:
     // a successful stop that one came after ends nothing more.
     let reminds = 0;
-    // Every unsubscribe in progress on the page, as one promise that settles
-    // once each of them has, either way; null while none is.
+    // Every Stop request and every unsubscribe in progress on the page, as one
+    // promise that settles once each of them has, either way; null while none
+    // is.
     let ending = null;
+    // The enrollment of this device, by its number, from the last status
+    // answer used here: a number when that answer said this device and gave
+    // one, and null otherwise. An answer that is not used, or that leaves
+    // nothing known, keeps it. A press of Stop names the one held at the tap.
+    let enrollment = null;
     // Whether a superseded stop is owed the status when her press of Remind ends.
     let owed = false;
     // Her press's sentence that a superseded stop found, and the presses then.
@@ -254,13 +266,18 @@
       // one. No answer in time, a request that fails, any answer but the
       // status itself, and a status whose flags are not both true or false or
       // that says this device while none is enrolled leave nothing known of
-      // this device. Each answer drawn here uses kept up, if any.
+      // this device. Each answer drawn here uses kept up, if any. Each answer
+      // that says what this device's reminders are keeps the enrollment it
+      // gives for this device, or none, before anything is drawn, also when
+      // the part already shows that state.
       const status = await within(statusAt(place.dataset.status));
       if (asked !== turn || pressing) return;
       const live = kept.at === presses;
       kept.at = -1;
       if (!status) return neutral();
       if (!known(status)) return neutral();
+      enrollment =
+        status.this_device && Number.isInteger(status.enrollment) ? status.enrollment : null;
       if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
       else redraw("off");
       if (live) say(shows === "off" ? kept.text : words[shows === "mine" ? "on" : "other"]);
@@ -276,10 +293,14 @@
       badgeFrom(status);
     };
 
-    const post = async (address, body, wanted = () => true) => {
+    // A press's request, with this device's headers and, when the press gives
+    // one, the enrollment it was made against, by its number, as the press
+    // read it: nothing here reads it again.
+    const post = async (address, body, wanted = () => true, against = null) => {
       try {
         const device = await named();
         if (!wanted()) return null;
+        if (Number.isInteger(against)) device["X-Check-In-Enrollment"] = String(against);
         const answer = await fetch(address, {
           method: "POST",
           credentials: "same-origin",
@@ -292,7 +313,8 @@
           code: answer.status,
           refused:
             Boolean(read.said) &&
-            (answer.status === 403 || (answer.status === 409 && read.said === words.off)),
+            (answer.status === 403 ||
+              (answer.status === 409 && (read.said === words.off || read.said === words.on))),
           said: read.said || words.failed,
         };
       } catch (error) {
@@ -307,23 +329,24 @@
     // Her press of Remind. Whether it asks to take another device's place is
     // read at the tap, from what the part shows then, and nothing read later
     // changes it. A tap while a press is on its way does nothing. The
-    // permission is asked first and is never timed. While an unsubscribe is
-    // in progress on the page, the press then waits for it, within a wait of
-    // its own, before it subscribes: when that outlasts the wait, the press
-    // says it did not go through and subscribes and sends nothing, then or
-    // later. The subscription and the request each get the wait, and a
-    // subscription that fails or outlasts it sends nothing. A request still
-    // waiting on this device's headers when the wait is over is never sent;
-    // one already sent is left as it is. When the request is answered or
-    // outlasts the wait, the turn moves before anything is drawn. Any outcome
-    // but the server's three answers, a 422 among them unless it says the
-    // page's own refusal, leaves nothing known: the neutral state, and the
-    // status asked one time, whose answer is drawn only if nothing newer came
-    // first. A request that outlasts the wait is still heard: if it later
-    // answers that reminders are on here, and no press of Remind, Send a test
-    // or Stop has come since this one, the status is asked one more time and
-    // its answer drawn by the same rules. Any other late answer, and a request
-    // never sent, asks nothing. Nothing sends the press again.
+    // permission is asked first and is never timed. While a Stop request or
+    // an unsubscribe is in progress on the page, the press then waits for
+    // every one of them, within a wait of its own, before it subscribes: when
+    // that outlasts the wait, the press says it did not go through and
+    // subscribes and sends nothing, then or later. The subscription and the
+    // request each get the wait, and a subscription that fails or outlasts it
+    // sends nothing. A request still waiting on this device's headers when the
+    // wait is over is never sent; one already sent is left as it is. When the
+    // request is answered or outlasts the wait, the turn moves before anything
+    // is drawn. Any outcome but the server's three answers, a 422 among them
+    // unless it says the page's own refusal, leaves nothing known: the neutral
+    // state, and the status asked one time, whose answer is drawn only if
+    // nothing newer came first. A request that outlasts the wait is still
+    // heard: if it later answers that reminders are on here, and no press of
+    // Remind, Send a test or Stop has come since this one, the status is asked
+    // one more time and its answer drawn by the same rules. Any other late
+    // answer, and a request never sent, asks nothing. Nothing sends the press
+    // again.
     const remind = async () => {
       const replace = shows === "other";
       if (pressing) return;
@@ -380,11 +403,12 @@
 
     // A test or a stop the server refused, in a sentence of its own, with 403,
     // or with 409 saying reminders are off here: this device is not the
-    // enrolled one, or none is. Both controls are hidden before anything is
-    // asked. Then the status is asked one time and the part set from its
-    // answer, whatever it showed before; with no answer, the neutral state. A
-    // message that could not be made is no such refusal: its sentence and the
-    // controls stay.
+    // enrolled one, or none is. A stop refused with 409 saying reminders are
+    // on here named no enrollment or one that is not the current one. Both
+    // controls are hidden before anything is asked. Then the status is asked
+    // one time and the part set from its answer, whatever it showed before;
+    // with no answer, the neutral state. A message that could not be made is
+    // no such refusal: its sentence and the controls stay.
     const afterRefusal = () => {
       shows = "refused";
       testButton.hidden = true;
@@ -416,32 +440,37 @@
       if (pressing) owed = true;
       else settled();
     };
-    // This device's unsubscribe, added to the guard her press of Remind waits
-    // for. The guard settles once every unsubscribe in it has, each either
-    // way, and one settling clears it only when no other was added since.
-    const unsubscribing = (mine) => {
-      const own = mine.unsubscribe();
-      const every = Promise.allSettled([ending, own]);
+    // A Stop request or this device's unsubscribe, added to the guard her
+    // press of Remind waits for, and handed back as it is. The guard settles
+    // once everything in it has, each either way, and one settling clears it
+    // only when nothing was added since.
+    const guarded = (work) => {
+      const every = Promise.allSettled([ending, work]);
       ending = every;
       every.then(() => {
         if (ending === every) ending = null;
       });
-      return own;
+      return work;
     };
-    // A stop's answer that is not a success, a refusal among them, and comes
-    // after a newer press of Remind, Send a test or Stop changes nothing. A
-    // successful one is carried through unless her press of Remind came after
-    // it, which is checked when the answer comes, just before this device's
-    // subscription is ended and once that settles. From the first check that
-    // finds one, the stop says and unsubscribes nothing more, clears no badge
-    // and stays on the page.
+    // A press of Stop reads the enrollment it was made against at the tap,
+    // before anything is awaited, and hands it to its request, so no status
+    // answer that comes later changes it. The request joins the guard in the
+    // same step, before this device's headers are made. A stop's answer that
+    // is not a success, a refusal among them, and comes after a newer press
+    // of Remind, Send a test or Stop changes nothing. A successful one is
+    // carried through unless her press of Remind came after it, which is
+    // checked when the answer comes, just before this device's subscription
+    // is ended and once that settles. From the first check that finds one,
+    // the stop says and unsubscribes nothing more, clears no badge and stays
+    // on the page.
     const stop = async (event) => {
       event.preventDefault();
+      const against = enrollment;
       presses += 1;
       const counted = presses;
       const remindsAtStop = reminds;
       turn += 1;
-      const answer = await post(words.stop);
+      const answer = await guarded(post(words.stop, null, () => true, against));
       if (counted !== presses && !answer.ok) return;
       if (reminds !== remindsAtStop) return superseded();
       turn += 1;
@@ -453,7 +482,7 @@
       try {
         const mine = await subscription();
         if (reminds !== remindsAtStop) return superseded();
-        if (mine) await unsubscribing(mine);
+        if (mine) await guarded(mine.unsubscribe());
       } catch (error) {
         // The server has stopped; what this device could not undo ends with its next start.
       }

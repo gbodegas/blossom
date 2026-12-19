@@ -89,6 +89,7 @@ TABLES = (
     "check_in_device",
     "check_in_keys",
     "check_in_switches",
+    "check_in_enrollment",
     "student_reports",
     "hand_in_events",
 )

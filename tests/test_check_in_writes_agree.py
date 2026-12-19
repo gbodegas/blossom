@@ -428,8 +428,9 @@ def test_an_undo_from_a_card_that_fails_at_any_write_still_offers_that_undo(
 def test_an_enrollment_that_fails_at_any_write_leaves_the_enrolled_phone(
     hers: TestClient, tally: Tally, *, replace: bool
 ) -> None:
-    """A replacement writes twice and a failure at either leaves phone A; an ordinary press
-    from phone B writes nothing at all and is refused, with phone A kept."""
+    """A replacement writes three times, the enrollment version among them, and a failure at
+    any of them leaves phone A; an ordinary press from phone B writes nothing at all and is
+    refused, with phone A kept."""
     first = {"endpoint": PHONE_A, "p256dh": P256DH, "auth": AUTH}
     body: dict[str, object] = {**first, "endpoint": PHONE_B}
     if replace:
@@ -451,7 +452,7 @@ def test_an_enrollment_that_fails_at_any_write_leaves_the_enrolled_phone(
     device = kept(hers).device()
     assert device is not None
     if replace:
-        assert failures == 2
+        assert failures == 3
         assert (answer.status_code, answer.json()) == (200, {"said": routes.ON})
         assert device.device_id == device_id_of(PHONE_B)
     else:
@@ -472,7 +473,13 @@ def test_a_stop_that_fails_leaves_reminders_on_and_never_says_off(
         assert kept(hers).device() is not None
 
     failures, answer = through_each_failure(
-        hers, tally, lambda: hers.post(STOP, headers=named(PHONE_A)), failed
+        hers,
+        tally,
+        lambda: hers.post(
+            STOP,
+            headers={**named(PHONE_A), routes.ENROLLMENT_HEADER: str(kept(hers).enrollment())},
+        ),
+        failed,
     )
 
     assert failures == 1

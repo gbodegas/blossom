@@ -322,6 +322,7 @@ def test_the_store_makes_and_writes_only_its_own_tables(tmp_path: pathlib.Path) 
         "check_in_saved_rows",
         "check_in_sends",
         "check_in_switches",
+        "check_in_enrollment",
     }
     with sqlite3.connect(path) as raw:
         columns = {
