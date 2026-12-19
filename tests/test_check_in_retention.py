@@ -9,7 +9,9 @@ absent from every path, and a card older than the cutoff is drawn again with not
 written and no key settled. The hourly cleanup removes the check-in's days, records, saves
 and rows older than the cutoff, under the decision lock and on a worker thread, and with
 the check-in off touches none of its tables. A store error from the check-in's sweep is
-logged by its kind alone, and the four sweeps after it still run that hour. A list pressed
+logged by its kind alone, and the four sweeps after it still run that hour. A cleanup canceled
+while the check-in's sweep is writing, as a server that stops does, holds the decision lock
+until that sweep's worker ends, and the store is closed only after it. A list pressed
 for another day says that day's check-in saved only while that day is kept, the same
 before and after the cleanup.
 
@@ -19,10 +21,12 @@ homework of its own and moves the one clock the server reads.
 
 import asyncio
 import logging
+import pathlib
 import re
 import sqlite3
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -609,6 +613,138 @@ def test_a_check_in_sweep_failing_with_anything_but_a_store_error_is_not_caught(
         sweep(state)
 
     assert ran == ["saved state", "check-in"]
+
+
+class HeldSweep:
+    """A check-in store's own sweep, held inside its transaction, with the store's lock taken,
+    from when it starts until ``release`` is set, or five seconds at most; ``ended`` is set once
+    it has returned."""
+
+    def __init__(self, store: check_in_store.CheckInStore, release: threading.Event) -> None:
+        self.store = store
+        self.release = release
+        self.started = threading.Event()
+        self.ended = threading.Event()
+
+    def __call__(self, today: date) -> None:
+        def work() -> None:
+            self.started.set()
+            self.release.wait(5)
+            self.store._sweep(today)
+
+        self.store._write(work)
+        self.ended.set()
+
+
+def test_a_canceled_cleanup_holds_the_lock_until_the_check_in_sweep_ends(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cleanup canceled while the check-in's sweep is writing keeps the decision lock, and
+    is not done, until that sweep's worker has ended; the loop meanwhile goes on running other
+    work. Then the cleanup ends canceled, the lock is let go, and the sweep has removed what is
+    older than the cutoff and kept the rest."""
+    on(client, TODAY)
+    raw = store_of(client)._connection
+    old_rows(raw, "canceled")
+    state = replace(state_of(client), decision_lock=asyncio.Lock())
+    assert state.check_in is not None
+    release = threading.Event()
+    held = HeldSweep(state.check_in, release)
+    monkeypatch.setattr(state.check_in, "sweep", held)
+
+    async def canceled() -> tuple[list[tuple[bool, bool, bool]], bool, bool]:
+        task = asyncio.create_task(sweep_aged(state))
+        turns = []
+        try:
+            for _ in range(1000):
+                if held.started.is_set():
+                    break
+                await asyncio.sleep(0.005)
+            task.cancel()
+            for _ in range(5):
+                await asyncio.sleep(0.005)
+                turns.append((state.decision_lock.locked(), task.done(), held.ended.is_set()))
+        finally:
+            release.set()
+        await asyncio.wait([task])
+        return turns, task.cancelled(), state.decision_lock.locked()
+
+    turns, ended_canceled, locked = asyncio.run(canceled())
+
+    assert turns == [(True, False, False)] * 5
+    assert (ended_canceled, locked, held.ended.is_set()) == (True, False, True)
+    seven = [SEVEN_AGO.isoformat()]
+    assert days_kept(raw, "canceled") == {
+        "check_in_days": seven,
+        "check_in_records": seven,
+        "check_in_saves": seven,
+        "check_in_saved_rows": seven,
+    }
+
+
+def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server stopped while its hourly check-in sweep is writing closes the check-in's store
+    only once that sweep's worker has ended. The interval is shortened to show it. When the
+    shutdown cancels the schedule, the schedule is still running one turn of the loop later,
+    with the held sweep not ended; only then is the sweep let go. The store's sweep at startup
+    runs before the patch, as it always does."""
+    monkeypatch.setattr(dependencies, "SWEEP_INTERVAL_SECONDS", 0.01)
+    settings = Settings.from_environment(
+        {
+            "BLOSSOM_TIMEZONE": FIXTURE_TIMEZONE,
+            "BLOSSOM_TODAY": TODAY.isoformat(),
+            "BLOSSOM_DATABASE_PATH": str(tmp_path / "blossom.sqlite3"),
+            "BLOSSOM_CHECKPOINT_PATH": str(tmp_path / "checkpoints.sqlite3"),
+            "BLOSSOM_TRACE_PATH": str(tmp_path / "traces.sqlite3"),
+            "BLOSSOM_STUDENT_PASSPHRASE": HERS,
+            "BLOSSOM_PARENT_PASSPHRASE": THEIRS,
+            "BLOSSOM_CHECK_IN": "yes",
+            "BLOSSOM_CHECK_IN_ADDRESS": SECURE_ORIGIN,
+        }
+    )
+    release = threading.Event()
+    sweeps: list[HeldSweep] = []
+    pending: list[bool] = []
+    closes: list[bool] = []
+    real_close = check_in_store.CheckInStore.close
+    real_repeat = dependencies.repeat
+
+    async def schedule(interval: float, tick: Callable[[], Awaitable[None]]) -> None:
+        running = asyncio.ensure_future(real_repeat(interval, tick))
+        try:
+            await asyncio.shield(running)
+        except BaseException:
+            running.cancel()
+            await asyncio.sleep(0)
+            pending.append(not running.done() and not any(held.ended.is_set() for held in sweeps))
+            raise
+        finally:
+            release.set()
+            await asyncio.wait([running])
+
+    def sweep(store: check_in_store.CheckInStore, today: date) -> None:
+        sweeps.append(HeldSweep(store, release))
+        sweeps[-1](today)
+
+    def close(store: check_in_store.CheckInStore) -> None:
+        closes.append(all(held.ended.is_set() for held in sweeps))
+        real_close(store)
+
+    monkeypatch.setattr(dependencies, "repeat", schedule)
+    with TestClient(create_app(settings), base_url=SECURE_ORIGIN):
+        monkeypatch.setattr(check_in_store.CheckInStore, "sweep", sweep)
+        monkeypatch.setattr(check_in_store.CheckInStore, "close", close)
+        for _ in range(1000):
+            if sweeps and sweeps[0].started.is_set():
+                break
+            time.sleep(0.005)
+
+    assert len(sweeps) == 1
+    assert sweeps[0].started.is_set()
+    assert pending == [True]
+    assert closes == [True]
 
 
 TODAY_CHECKED_IN = datetime(2026, 12, 15, 20, 15, tzinfo=UTC)
