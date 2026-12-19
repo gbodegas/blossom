@@ -118,13 +118,16 @@ SET_FROM_THE_ANSWER = """\
       // one. No answer in time, a request that fails, any answer but the
       // status itself, and a status whose flags are not both true or false or
       // that says this device while none is enrolled leave nothing known of
-      // this device.
+      // this device. Each answer drawn here uses kept up, if any.
       const status = await within(statusAt(place.dataset.status));
       if (asked !== turn || pressing) return;
+      const live = kept.at === presses;
+      kept.at = -1;
       if (!status) return neutral();
       if (!known(status)) return neutral();
       if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
       else redraw("off");
+      if (live) say(shows === "off" ? kept.text : words[shows === "mine" ? "on" : "other"]);
       try {
         if (typeof status.block === "string") {
           const drawn = document.createElement("template");
@@ -139,7 +142,11 @@ SET_FROM_THE_ANSWER = """\
 """
 """The three functions of the script that set the part, as exact text: what each state says
 and shows, and that a status request with no answer draws the neutral state, whatever the
-part showed before."""
+part showed before. Only the last asking's answer, with no press on its way, uses up the
+sentence a superseded stop kept, and only while no press of hers came since: an answer that
+leaves nothing known draws the neutral state and says it no more; one that says none is
+enrolled says the press's sentence after drawing; one that says a device is enrolled says
+that state's sentence, also when the state was already shown."""
 ASKED_WITHIN_THE_WAIT = """\
   const within = (asked) =>
     Promise.race([
@@ -210,12 +217,32 @@ SHOW_BADGE = (
 """Every line that names the function that sets or clears the badge, in order: where it is
 made, the two the status answers reach it through, and the stop she confirmed."""
 THE_LIST_BADGE = """\
+  let listTurn = 0;
+  const listBadge = async () => {
+    const list = document.querySelector('.check-in[data-kind="list"]');
+    if (!list || !list.dataset.status) return;
+    listTurn += 1;
+    const asked = listTurn;
     try {
       const status = await statusAt(list.dataset.status);
+      if (asked !== listTurn) return;
       badgeFrom(status);
     } catch (error) {
+      // An answer that fails leaves the badge as it was.
+    }
+  };
 """
-"""Her list's status answer handed to the badge whatever it is, as exact text."""
+"""Her list's status asking, as exact text: the count of its askings is raised once at each
+asking, before the request, and an answer is handed to the badge, whatever it is, only when
+no newer asking came after its own."""
+LIST_TURN = (
+    "let listTurn = 0;",
+    "listTurn += 1;",
+    "const asked = listTurn;",
+    "if (asked !== listTurn) return;",
+)
+"""Every line that names the count of her list's askings, in order: made, raised once at an
+asking, read then, and compared when the answer comes."""
 BARE_REMIND = re.compile(r'(?<![\w.$"-])remind(?![\w"-])')
 """The enrolling function's name standing alone: not a property, a word of a longer name
 or text between quotes."""
@@ -237,8 +264,8 @@ BREAKS = {
         "  week();\n  remind();\n",
     ),
     "a badge of 0 never handed on": (
-        "      const status = await statusAt(list.dataset.status);\n      badgeFrom(status);\n",
-        "      const status = await statusAt(list.dataset.status);\n"
+        "      if (asked !== listTurn) return;\n      badgeFrom(status);\n",
+        "      if (asked !== listTurn) return;\n"
         "      if (status && status.badge) badgeFrom(status);\n",
     ),
     "a badge of 0 never cleared": (
@@ -263,9 +290,22 @@ BREAKS = {
         "    if (!status.enrolled || !status.this_device) return showBadge(0);\n",
     ),
     "the list handing its badge on directly": (
-        "      const status = await statusAt(list.dataset.status);\n      badgeFrom(status);\n",
+        "      if (asked !== listTurn) return;\n      badgeFrom(status);\n",
+        "      if (asked !== listTurn) return;\n      if (status) showBadge(status.badge);\n",
+    ),
+    "an older list answer drawn after a newer asking": (
+        "      if (asked !== listTurn) return;\n",
+        "",
+    ),
+    "the list's asking counted after its answer": (
+        "    listTurn += 1;\n"
+        "    const asked = listTurn;\n"
+        "    try {\n"
+        "      const status = await statusAt(list.dataset.status);\n",
+        "    try {\n"
         "      const status = await statusAt(list.dataset.status);\n"
-        "      if (status) showBadge(status.badge);\n",
+        "      listTurn += 1;\n"
+        "      const asked = listTurn;\n",
     ),
     "her week handing its badge on directly": (
         "        // A card that cannot be drawn stays as it was.\n"
@@ -273,9 +313,26 @@ BREAKS = {
         "        // A card that cannot be drawn stays as it was.\n"
         "      }\n      showBadge(status.badge);\n",
     ),
+    "a stale answer using the press's sentence up": (
+        "      if (asked !== turn || pressing) return;\n"
+        "      const live = kept.at === presses;\n"
+        "      kept.at = -1;\n",
+        "      const live = kept.at === presses;\n"
+        "      kept.at = -1;\n"
+        "      if (asked !== turn || pressing) return;\n",
+    ),
+    "an answer with nothing known leaving the press's sentence for a later one": (
+        "      kept.at = -1;\n"
+        "      if (!status) return neutral();\n"
+        "      if (!known(status)) return neutral();\n",
+        "      if (!status) return neutral();\n"
+        "      if (!known(status)) return neutral();\n"
+        "      kept.at = -1;\n",
+    ),
 }
-"""Changes to the script's text that each undo one of the four behaviors, as the text
-before and the text after. Each is refused by the pins below."""
+"""Changes to the script's text that each undo one of the four behaviors, or the way a
+status answer is drawn, as the text before and the text after. Each is refused by the pins
+below."""
 
 
 def padless(data: bytes) -> str:
@@ -355,8 +412,9 @@ def press_problems(script: str) -> list[str]:
     """What is wrong with a script's text against the pinned lines of the four behaviors:
     the device named on each press, enrolling only from the press, the badge allowed by a
     status answer, and both pages setting it through that alone. Empty when every pinned
-    line and block stands exactly once, nothing else names the enrolling function, and the
-    badge is reached only through the pinned lines."""
+    line and block stands exactly once, the block that draws a status answer among them,
+    nothing else names the enrolling function, and the badge is reached only through the
+    pinned lines."""
     lines = lines_of(script)
     problems = [
         f"{line!r} stands {lines.count(line)} times"
@@ -365,7 +423,7 @@ def press_problems(script: str) -> list[str]:
     ]
     problems.extend(
         f"{text!r} stands {script.count(text)} times"
-        for text in (THE_BADGE_ALLOWED, THE_LIST_BADGE)
+        for text in (THE_BADGE_ALLOWED, THE_LIST_BADGE, SET_FROM_THE_ANSWER)
         if script.count(text) != 1
     )
     naming = [line for line in lines if BARE_REMIND.search(line)]
@@ -377,6 +435,9 @@ def press_problems(script: str) -> list[str]:
     shown = [line for line in lines if re.search(r"\bshowBadge\b", line)]
     if shown != list(SHOW_BADGE):
         problems.append(f"the badge is set or cleared in {shown!r}")
+    counting = [line for line in lines if re.search(r"\blistTurn\b", line)]
+    if counting != list(LIST_TURN):
+        problems.append(f"her list's askings are counted in {counting!r}")
     if script.count("fetch(") != 3:
         problems.append("a request is made outside the status, a press and a page's send")
     if "status && status.badge" in script:
@@ -465,6 +526,7 @@ def test_the_script_sets_the_part_from_each_status_answer() -> None:
         "if (!remindButton || !testButton || !stopForm || state === shows) return;",
         "shows = state;",
         'shows = "unknown";',
+        'if (live) say(shows === "off" ? kept.text : words[shows === "mine" ? "on" : "other"]);',
         'const replace = shows === "other";',
         'shows = "refused";',
     ]
@@ -473,6 +535,7 @@ def test_the_script_sets_the_part_from_each_status_answer() -> None:
         "turn += 1;",
         "const asked = turn;",
         "if (asked !== turn || pressing) return;",
+        "turn += 1;",
         "turn += 1;",
         "turn += 1;",
         "turn += 1;",
@@ -509,6 +572,7 @@ def test_the_script_shows_neither_control_when_the_status_gives_no_answer() -> N
         "if (late && late.code === 200 && late.said === words.on && counted === presses)"
         " refresh();",
         "refresh();",
+        "refresh();",
         *SHOWN_AGAIN,
     ]
 
@@ -519,7 +583,7 @@ def test_the_script_names_its_device_enrolls_only_from_the_press_and_sets_the_ba
     is made and where the button's click takes it, and both the list and her week hand
     every status answer to the one function that sets the badge only on the number 1 for
     this device enrolled, clears it only on the number 0 with flags that agree, and keeps
-    it otherwise."""
+    it otherwise; the drawing of a status answer stands exactly once."""
     assert press_problems(routes.SCRIPT_FILE.read_text(encoding="utf-8")) == []
 
 
