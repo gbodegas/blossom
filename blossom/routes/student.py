@@ -275,6 +275,7 @@ from blossom.school_instructions import InstructionsStanding
 from blossom.settings import CALENDAR_MARGIN
 from blossom.stores.captures import NamedCaptures
 from blossom.stores.catch_up import ChoiceMade, ChoiceNotSaved, ChoiceOutcome, NotOnRecord
+from blossom.stores.check_in import StoredValueUnreadable
 from blossom.stores.drafts import (
     INTERRUPTED,
     OVERTAKEN,
@@ -2825,8 +2826,9 @@ def student_page(
     check_in: "CheckInDrawn | None" = None,
 ) -> HTMLResponse:
     """Render her page. ``problem`` is what an action could not do, said once at the top.
-    ``check_in``, handed in only where the check-in is served, works out what the page shows of
-    today's check-in, from a reading of its own made as the page is drawn.
+    ``check_in`` works out what the page shows of today's check-in, from a reading of its own
+    made as the page is drawn; a caller that hands in none has it worked out here, and only
+    the week that holds today shows it (see ``check_in_part``).
 
        ``refreshed`` says when the page was last asked for; ``card`` is what one
        card shows beyond its record. Both change how the page is presented and
@@ -3167,7 +3169,9 @@ def student_page(
             "update_note_max_length": UPDATE_NOTE_MAX_LENGTH,
             "card": card,
             "marks": state.settings.page_marks,
-            "check_in": None if check_in is None else check_in(today),
+            "check_in": check_in_part(request, state, check_in, today)
+            if view.week.current
+            else None,
             "earlier_note": earlier_note,
             "earlier_listed": {item.assignment_id for item in view.earlier},
             "earlier_by_id": {item.assignment_id: item for item in view.earlier},
@@ -4390,6 +4394,33 @@ def check_in_drawn(request: Request, state: ApplicationState) -> CheckInDrawn | 
     if draws is None or viewer_of(request) == "parent":
         return None
     return partial(draws, request, state)
+
+
+def check_in_part(
+    request: Request, state: ApplicationState, given: CheckInDrawn | None, today: date
+) -> Mapping[str, object] | None:
+    """The check-in's part of her week for the household day ``today``, or ``None``.
+
+    A part the caller handed in is drawn as it is, and a failure to read it is the caller's
+    to answer: her week's address with no week named answers it as a week that cannot be
+    read. Every other
+    page works out its own, for anyone but a parent and only where the check-in is served,
+    and draws it apart from what its caller built: when the check-in cannot be read, the
+    part is left out and the page keeps its status, its problem and every word she typed.
+    Reading the check-in touches only SQLite files and raises no other store error, so
+    two failures are caught: ``sqlite3.Error``, and ``StoredValueUnreadable`` for a time
+    or the signing key the check-in keeps that cannot be read back. Either is logged once
+    by its kind alone."""
+    if given is not None:
+        return given(today)
+    draws = check_in_drawn(request, state)
+    if draws is None:
+        return None
+    try:
+        return draws(today)
+    except (sqlite3.Error, StoredValueUnreadable) as error:
+        logger.warning("today's check-in could not be read: %s", type(error).__name__)
+        return None
 
 
 def origin_of(request: Request, fields: Mapping[str, str]) -> Origin:

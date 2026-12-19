@@ -375,7 +375,8 @@ def test_her_list_carries_the_status_hook_and_the_script_sets_the_badge_from_it(
     hers: TestClient,
 ) -> None:
     """Closed world: the list names the status address, and the script reads it there and
-    hands the answer's badge to the one function that sets or clears the app's badge."""
+    hands the answer to the one function that decides what it allows of the app's badge,
+    the same one her week hands its answer to."""
     listed = hers.get(HOME, headers=PAGE).text
     assert f'data-kind="list" data-status="{STATUS}"' in listed
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
@@ -383,8 +384,8 @@ def test_her_list_carries_the_status_hook_and_the_script_sets_the_badge_from_it(
     assert '.check-in[data-kind="list"]' in reader
     assert "dataset.status" in reader
     assert "statusAt(list.dataset.status)" in reader
-    assert "showBadge(status.badge)" in reader
-    assert script.count("showBadge(status.badge)") == 2
+    assert "badgeFrom(status)" in reader
+    assert script.count("badgeFrom(status)") == 2
     assert script.count('window.addEventListener("pageshow", listBadge)') == 1
     assert "navigator.setAppBadge(1)" in script
     assert "navigator.clearAppBadge()" in script

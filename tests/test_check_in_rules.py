@@ -4,6 +4,7 @@
 shows, what a card says, how a page is compared with the record, and when a reminder goes."""
 
 import itertools
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from blossom import check_in, noticing
 from blossom.assignment_status import AssignmentStatus
 from blossom.check_in import CardInputs, Intent, Refused, Untouched
+from blossom.check_in_trial import trial_week
 from blossom.hand_in import HandInEvent, HandInProjection, HandInState, project
 from blossom.noticing import Everything
 from blossom.reconciliation import SourceChannel, SourceConfidence, SourceRecord
@@ -461,6 +463,158 @@ def test_earlier_work_is_listed_by_the_plan_only_when_chosen_for_today() -> None
     assert listed(record((OLD, None, None), chosen={TODAY: frozenset({"old"})})) == [
         ("old", check_in.IN_THE_PLAN)
     ]
+
+
+MOVED_TO = TODAY + timedelta(weeks=5)
+"""The Monday five weeks ahead that work chosen for today moved to."""
+MOVED = work("moved", due=MOVED_TO)
+"""Work she chose for today as earlier work whose due date then moved five weeks ahead."""
+CHOSEN = {TODAY: frozenset({"old", "moved"})}
+"""Her catch-up choices for today in these records."""
+
+
+def reminder(everything: Everything, day: date = TODAY) -> str:
+    """The day's reminder decision for a device that is enrolled, not yet reminded and not
+    yet checked in."""
+    return check_in.reminder_decision(
+        check_in.todays_check_in(everything, day), enrolled=True, reminded=False, checked_in=False
+    )
+
+
+def test_work_chosen_for_today_that_moved_later_is_out_of_the_plan_until_its_new_week() -> None:
+    everything = record((MOVED, None, None), chosen=CHOSEN)
+    row = check_in.row_of(everything, "moved", TODAY)
+
+    assert listed(everything) == []
+    assert row is not None
+    assert row.rule is None
+    assert reminder(everything) == check_in.UP_TO_DATE
+    assert listed(everything, MOVED_TO) == [("moved", check_in.IN_THE_PLAN)]
+
+
+def test_earlier_work_chosen_for_today_and_done_is_listed_by_rule_three_only() -> None:
+    everything = record((OLD, said("old", "r", "done", TODAY), None), chosen=CHOSEN)
+    days = (TODAY, TODAY + timedelta(days=1), TODAY + timedelta(days=2))
+
+    assert [listed(everything, day) for day in days] == [
+        [("old", check_in.FINISHED)],
+        [("old", check_in.FINISHED)],
+        [],
+    ]
+    assert [reminder(everything, day) for day in days] == [check_in.UP_TO_DATE] * 3
+
+
+@pytest.mark.parametrize(
+    ("item", "head"),
+    [(OLD, said("old", "r", "done", FRIDAY)), (MOVED, None)],
+    ids=["earlier work done", "moved later and not done"],
+)
+def test_work_chosen_for_today_at_still_to_turn_in_is_listed_by_rule_two(
+    item: Assignment, head: StudentReport | None
+) -> None:
+    everything = record((item, head, "needs_hand_in"), chosen=CHOSEN)
+
+    assert listed(everything) == [(item.assignment_id, check_in.STILL_TO_TURN_IN)]
+    assert reminder(everything) == check_in.SEND
+
+
+def test_earlier_work_chosen_for_today_whose_date_claims_cannot_be_read_is_not_in_the_plan() -> (
+    None
+):
+    everything = replace(
+        record((OLD, None, None), chosen=CHOSEN), claims_unavailable=frozenset({"old"})
+    )
+
+    assert noticing.planning_week(everything, TODAY).assignments == []
+    assert listed(everything) == []
+    assert reminder(everything) == check_in.UP_TO_DATE
+
+
+TRIAL_WORK: dict[str, StudentStatus] = {"not_yet": "not_yet", "done": "done"}
+"""Each update the trial's six carry, as her report's status."""
+
+
+def trial_six() -> Everything:
+    """The record the check-in trial sets up on ``TODAY``: its six assignments, one school
+    claim agreeing with each due date, and her updates and turn-in answer of the day before."""
+    items: list[Item] = []
+    claims: dict[str, list[SourceRecord]] = {}
+    for one in trial_week(TODAY):
+        name = one.assignment_id
+        assignment = Assignment(
+            assignment_id=name,
+            course=one.course,
+            title=one.title,
+            due_date=one.due,
+            dependencies=[],
+            reported_submission_status="not_started",
+            assigned_on=one.assigned,
+        )
+        head = (
+            None if one.work is None else said(name, f"{name}-update", TRIAL_WORK[one.work], FRIDAY)
+        )
+        items.append((assignment, head, one.turn_in))
+        if one.due is not None:
+            claims[name] = [claim(SourceChannel.LMS, one.due)]
+    return record(*items, claims=claims)
+
+
+PLAN_TODAY: list[tuple[str, Everything, date]] = [
+    ("moved later, today", record((MOVED, None, None), chosen=CHOSEN), TODAY),
+    ("moved later, on its new week", record((MOVED, None, None), chosen=CHOSEN), MOVED_TO),
+    ("earlier work kept", record((OLD, None, None), chosen=CHOSEN), TODAY),
+    (
+        "earlier work done",
+        record((OLD, said("old", "r", "done", TODAY), None), chosen=CHOSEN),
+        TODAY,
+    ),
+    (
+        "still to turn in, earlier work done",
+        record((OLD, said("old", "r", "done", FRIDAY), "needs_hand_in"), chosen=CHOSEN),
+        TODAY,
+    ),
+    (
+        "still to turn in, moved later",
+        record((MOVED, None, "needs_hand_in"), chosen=CHOSEN),
+        TODAY,
+    ),
+    (
+        "date claims unreadable",
+        replace(record((OLD, None, None), chosen=CHOSEN), claims_unavailable=frozenset({"old"})),
+        TODAY,
+    ),
+    (
+        "chosen, moved, window and done work together",
+        record(
+            (OLD, None, None),
+            (MOVED, None, None),
+            (work("a"), None, None),
+            (work("b"), said("b", "r", "done", TODAY), None),
+            (work("unchosen", due=LONG_AGO), None, None),
+            chosen=CHOSEN,
+        ),
+        TODAY,
+    ),
+    ("the trial's six", trial_six(), TODAY),
+]
+
+
+@pytest.mark.parametrize(
+    ("everything", "day"),
+    [case[1:] for case in PLAN_TODAY],
+    ids=[case[0] for case in PLAN_TODAY],
+)
+def test_the_work_listed_in_the_plan_is_exactly_plan_todays_work_not_done(
+    everything: Everything, day: date
+) -> None:
+    plan = noticing.planning_week(everything, day).assignments
+    rows = check_in.todays_check_in(everything, day).rows
+
+    assert {row.assignment_id for row in rows if row.rule == check_in.IN_THE_PLAN} == {
+        item.assignment_id
+        for item in plan
+        if noticing.needs_homework(everything, item.assignment_id)
+    }
 
 
 @pytest.mark.parametrize("day", [SATURDAY, SATURDAY + timedelta(days=1)])

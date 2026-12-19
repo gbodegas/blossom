@@ -45,8 +45,15 @@
   reminders are on here goes to her week; one that another device is enrolled
   draws the offer; one that the device could not be enrolled is said. Any
   other outcome, no answer within the wait among them, draws the neutral
-  state and asks the status one time. No status answer is drawn while a press
-  is on its way, or after a newer answer.
+  state and asks the status one time. A request that outlasts the wait and
+  later answers that reminders are on here asks the status one more time,
+  unless she pressed Remind, Send a test or Stop since. No status answer is
+  drawn while her press of Remind is on its way, or once the status was asked
+  again, or Remind, Send a test or Stop pressed or answered, after it was
+  asked. A test's answer that comes after a newer press of Remind, Send a
+  test or Stop changes nothing. Neither does a stop's answer that comes
+  after one and is not a success, a refusal among them; a successful one is
+  always carried through.
 
   On a homework's card it keeps the inputs the way one answer leaves them: the
   square and its opposite clear each other, so do the two turn-in rows, a
@@ -118,13 +125,26 @@
     const answer = await fetch(address, { headers, credentials: "same-origin" });
     return answer.status === 200 ? answer.json() : null;
   };
+  // Whether a status answer says what this device's reminders are: both flags
+  // true or false, and this device's own never while none is enrolled.
+  const known = (status) =>
+    typeof status.enrolled === "boolean" &&
+    typeof status.this_device === "boolean" &&
+    (status.enrolled || !status.this_device);
+  // The badge a status reply allows: set only by a numeric 1 for this device,
+  // cleared only by a numeric 0 with flags that agree, and otherwise kept.
+  const badgeFrom = (status) => {
+    if (!status || !known(status)) return;
+    if (status.badge === 1 && status.enrolled && status.this_device) return showBadge(1);
+    if (status.badge === 0) return showBadge(0);
+  };
   // Her check-in list: the app's badge, set or cleared from the status answer.
   const listBadge = async () => {
     const list = document.querySelector('.check-in[data-kind="list"]');
     if (!list || !list.dataset.status) return;
     try {
       const status = await statusAt(list.dataset.status);
-      if (status) showBadge(status.badge);
+      badgeFrom(status);
     } catch (error) {
       // An answer that fails leaves the badge as it was.
     }
@@ -153,11 +173,17 @@
     // when the button is drawn shown, and nothing known of this device, as the
     // page drew it, while one is, until a status answer says more.
     let shows = remindButton && !remindButton.hidden ? "off" : "";
-    // How many times the status was asked, or her press of Remind made or
-    // answered: only the answer to the last of them is used.
+    // How many times the status was asked, Remind, Send a test or Stop was
+    // pressed, or a press of any of them was answered: a status answer is
+    // drawn only when none of these came after its asking. A test's answer
+    // that comes after a newer press is not counted. Neither is a stop's
+    // answer that is not a success and comes after one.
     let turn = 0;
     // Whether her press of Remind is on its way: a tap meanwhile does nothing.
     let pressing = false;
+    // How many times she pressed Remind, Send a test or Stop: a late answer to
+    // her press of Remind is followed only while no press came after it.
+    let presses = 0;
 
     const say = (text) => {
       if (said) said.textContent = text;
@@ -165,12 +191,6 @@
     const standalone = () =>
       navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
     const canSubscribe = () => standalone() && Boolean(window.pushManager);
-    // Whether a status answer says what this device's reminders are: both flags
-    // true or false, and this device's own never while none is enrolled.
-    const known = (status) =>
-      typeof status.enrolled === "boolean" &&
-      typeof status.this_device === "boolean" &&
-      (status.enrolled || !status.this_device);
 
     // The part set to one of the three states an answer gives: this device's
     // own reminders, with the test and the stop that are its alone; another
@@ -207,11 +227,15 @@
     const refresh = async () => {
       turn += 1;
       const asked = turn;
-      // Only the last asking's answer is drawn, and none while her press of
-      // Remind is on its way. No answer in time, a request that fails, any
-      // answer but the status itself, and a status whose flags are not both
-      // true or false or that says this device while none is enrolled leave
-      // nothing known of this device.
+      // Only the last asking's answer is drawn: none once the status is asked
+      // again, or Remind, Send a test or Stop is pressed or answered, after
+      // this asking, and none while her press of Remind is on its way. A
+      // test's answer that comes after a newer press does not count here.
+      // Neither does a stop's answer that is not a success and comes after
+      // one. No answer in time, a request that fails, any answer but the
+      // status itself, and a status whose flags are not both true or false or
+      // that says this device while none is enrolled leave nothing known of
+      // this device.
       const status = await within(statusAt(place.dataset.status));
       if (asked !== turn || pressing) return;
       if (!status) return neutral();
@@ -227,7 +251,7 @@
       } catch (error) {
         // A card that cannot be drawn stays as it was.
       }
-      showBadge(status.badge);
+      badgeFrom(status);
     };
 
     const post = async (address, body, wanted = () => true) => {
@@ -269,12 +293,19 @@
     // is drawn. Any outcome but the server's three answers, a 422 among them
     // unless it says the page's own refusal, leaves nothing known: the neutral
     // state, and the status asked one time, whose answer is drawn only if
-    // nothing newer came first. Nothing sends the press again.
+    // nothing newer came first. A request that outlasts the wait is still
+    // heard: if it later answers that reminders are on here, and no press of
+    // Remind, Send a test or Stop has come since this one, the status is asked
+    // one more time and its answer drawn by the same rules. Any other late
+    // answer, and a request never sent, asks nothing. Nothing sends the press
+    // again.
     const remind = async () => {
       const replace = shows === "other";
       if (pressing) return;
       pressing = true;
       turn += 1;
+      presses += 1;
+      const counted = presses;
       try {
         if (!canSubscribe() || typeof Notification === "undefined") return say(words.homeScreen);
         if ((await Notification.requestPermission()) !== "granted") return say(words.denied);
@@ -286,14 +317,13 @@
         if (!subscribed) return say(words.failed);
         const given = subscribed.toJSON();
         let waiting = true;
-        const answer = await within(
-          post(words.remind, {
-            endpoint: given.endpoint,
-            p256dh: given.keys.p256dh,
-            auth: given.keys.auth,
-            ...(replace ? { replace: true } : {}),
-          }, () => waiting),
-        );
+        const sent = post(words.remind, {
+          endpoint: given.endpoint,
+          p256dh: given.keys.p256dh,
+          auth: given.keys.auth,
+          ...(replace ? { replace: true } : {}),
+        }, () => waiting);
+        const answer = await within(sent);
         waiting = false;
         turn += 1;
         if (answer && answer.code === 200 && answer.said === words.on) {
@@ -306,6 +336,10 @@
         }
         neutral();
         refresh();
+        if (answer) return;
+        sent.then((late) => {
+          if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();
+        });
       } catch (error) {
         // Only what comes before the request can fail here: nothing was sent.
         say(words.failed);
@@ -327,15 +361,30 @@
       stopForm.hidden = true;
       refresh();
     };
+    // A test's answer that comes after a newer press of Remind, Send a test
+    // or Stop changes nothing.
     const test = async () => {
+      presses += 1;
+      const counted = presses;
+      turn += 1;
       const answer = await post(words.test);
+      if (counted !== presses) return;
+      turn += 1;
       say(answer.said);
       if (answer.refused) afterRefusal();
     };
 
+    // A stop's answer that is not a success, a refusal among them, and comes
+    // after a newer press of Remind, Send a test or Stop changes nothing; a
+    // successful one is always carried through.
     const stop = async (event) => {
       event.preventDefault();
+      presses += 1;
+      const counted = presses;
+      turn += 1;
       const answer = await post(words.stop);
+      if (counted !== presses && !answer.ok) return;
+      turn += 1;
       say(answer.said);
       if (answer.refused) afterRefusal();
       if (!answer.ok) return;
@@ -482,6 +531,7 @@
         choose(quick, asSaved());
         choose(more, moreSaved);
         all("p.problem").forEach((line) => line.remove());
+        all(".changed-box").forEach((box) => box.remove());
         render();
         event.preventDefault();
       });
@@ -491,6 +541,7 @@
         unmark(["t"]);
         choose(quick, "");
         choose(more, "");
+        all(".changed-box").forEach((box) => box.remove());
         render();
         event.preventDefault();
       });

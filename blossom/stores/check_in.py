@@ -12,7 +12,9 @@ day's list, the last sends and their answers, and the time before which her sign
 ended, which only a trial copy sets or reads. Every table's name starts ``check_in_``, and
 nothing here reads or writes any other table.
 
-The store makes each table that is not there when it opens, and alters none that is.
+The store makes each table that is not there when it opens. The one table it alters is a
+days table made without the column that names the send a day's reminder mark belongs to:
+the column is added, empty, so every mark already kept names no send and is kept.
 The four a check-in is kept in, the days, the records, the
 saves and the saved rows, are written through the record store's connection by
 ``blossom.stores.check_in_saves``, so a save's row lands in the transaction that writes
@@ -82,7 +84,8 @@ TABLES: Final = (
     CREATE TABLE IF NOT EXISTS check_in_days (
         day TEXT PRIMARY KEY,
         reminded_at TEXT,
-        version INTEGER NOT NULL DEFAULT 0
+        version INTEGER NOT NULL DEFAULT 0,
+        reminded_by INTEGER
     )
     """,
     """
@@ -132,6 +135,9 @@ TABLES: Final = (
     """,
 )
 """The store's tables, each made at open when it is not there."""
+OWNER_COLUMN: Final = "ALTER TABLE check_in_days ADD COLUMN reminded_by INTEGER"
+"""What a days table made without the mark's owner gains at open: the column, last, empty in
+every row, so each mark it holds names no send and no refusal clears it."""
 SIGNING_KEY: Final = "push"
 """The name the one signing key is kept under."""
 
@@ -205,6 +211,13 @@ class Send:
     """When an undelivered message stops being kept by the push service."""
 
 
+class StoredValueUnreadable(ValueError):
+    """A time or the signing key the check-in keeps that cannot be read back. It is a
+    ``ValueError``, so every caller that meets one answers as it answers any value it
+    cannot read; only the check-in's part that a page works out for itself, rather than
+    one its caller hands in, tells it apart, to leave that part out."""
+
+
 def device_id_of(endpoint: str) -> str:
     """The id of the device a push endpoint belongs to: the endpoint's SHA-256, in hex."""
     return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()
@@ -216,8 +229,19 @@ def kept_time(moment: datetime) -> str:
 
 
 def read_time(text: object) -> datetime | None:
-    """A time read back from a table, or ``None`` where none is kept."""
-    return None if text is None else datetime.fromisoformat(str(text))
+    """A time read back from a table, or ``None`` where none is kept. Text that is no time
+    raises ``StoredValueUnreadable``."""
+    return None if text is None else stored_time(text)
+
+
+def stored_time(text: object) -> datetime:
+    """A kept time read back from a table. Text that is no time raises
+    ``StoredValueUnreadable``, raised from the error that said so."""
+    try:
+        return datetime.fromisoformat(str(text))
+    except ValueError as error:
+        msg = "a kept time cannot be read back"
+        raise StoredValueUnreadable(msg) from error
 
 
 class CheckInStore:
@@ -244,6 +268,12 @@ class CheckInStore:
         try:
             for table in TABLES:
                 self._connection.execute(table)
+            columns = {
+                str(row["name"])
+                for row in self._connection.execute("PRAGMA table_info(check_in_days)")
+            }
+            if "reminded_by" not in columns:
+                self._connection.execute(OWNER_COLUMN)
             self._connection.commit()
         except BaseException:
             self._connection.rollback()
@@ -313,7 +343,7 @@ class CheckInStore:
             endpoint=str(row["endpoint"]),
             p256dh=str(row["p256dh"]),
             auth=str(row["auth"]),
-            enrolled_at=datetime.fromisoformat(str(row["enrolled_at"])),
+            enrolled_at=stored_time(row["enrolled_at"]),
             last_test_at=read_time(row["last_test_at"]),
         )
 
@@ -438,10 +468,11 @@ class CheckInStore:
         return self._write(work)
 
     def clear_reminded(self, day: date) -> None:
-        """Take back the reminder mark of ``day``, for a reminder the push service refused."""
+        """Take back the reminder mark of ``day`` and its owner together, whoever owns it."""
         self._write(
             lambda: self._connection.execute(
-                "UPDATE check_in_days SET reminded_at=NULL WHERE day=?", (day.isoformat(),)
+                "UPDATE check_in_days SET reminded_at=NULL, reminded_by=NULL WHERE day=?",
+                (day.isoformat(),),
             )
         )
 
@@ -470,8 +501,9 @@ class CheckInStore:
     ) -> int:
         """Keep one send before it is handed over, with what holds off a second, in one
         transaction, and return the send's id. A reminder names its ``day``, which is
-        marked reminded at ``now`` unless it already is; a test names none, and ``now`` is
-        kept as when the enrolled device was last sent a test. A failure keeps none of it."""
+        marked reminded at ``now``, with this send as the mark's owner, unless it already
+        is marked; a test names none, and ``now`` is kept as when the enrolled device was
+        last sent a test. A failure keeps none of it."""
 
         def work() -> int:
             send_id = self._record_send(kind, via, now, expires_at)
@@ -484,8 +516,9 @@ class CheckInStore:
                     "INSERT OR IGNORE INTO check_in_days (day) VALUES (?)", (day.isoformat(),)
                 )
                 self._connection.execute(
-                    "UPDATE check_in_days SET reminded_at=? WHERE day=? AND reminded_at IS NULL",
-                    (kept_time(now), day.isoformat()),
+                    "UPDATE check_in_days SET reminded_at=?, reminded_by=? "
+                    "WHERE day=? AND reminded_at IS NULL",
+                    (kept_time(now), send_id, day.isoformat()),
                 )
             return send_id
 
@@ -511,9 +544,11 @@ class CheckInStore:
     ) -> None:
         """Keep what came back for one send and what follows from it, in one transaction:
         the outcome and the push service's reason; the reminder mark of ``unmark`` taken
-        back, for a reminder that was refused; and the enrolled device removed if it is
-        still the one ``gone`` names, for a subscription the push service says is gone. A
-        failure keeps none of it, so the send stays as it was kept before the hand-over."""
+        back, for a reminder that was refused, only when the day's own row names this send
+        as the mark's owner, so a mark another send set, or one that names no send, is kept;
+        and the enrolled device removed if it is still the one ``gone`` names, for a
+        subscription the push service says is gone. A failure keeps none of it, so the send
+        stays as it was kept before the hand-over."""
 
         def work() -> None:
             self._connection.execute(
@@ -522,8 +557,9 @@ class CheckInStore:
             )
             if unmark is not None:
                 self._connection.execute(
-                    "UPDATE check_in_days SET reminded_at=NULL WHERE day=?",
-                    (unmark.isoformat(),),
+                    "UPDATE check_in_days SET reminded_at=NULL, reminded_by=NULL "
+                    "WHERE day=? AND reminded_by=?",
+                    (unmark.isoformat(), send_id),
                 )
             if gone is not None:
                 self._connection.execute("DELETE FROM check_in_device WHERE device_id=?", (gone,))
@@ -582,14 +618,14 @@ class CheckInStore:
         return armed
 
     def sweep(self, today: date) -> None:
-        """Remove every day, check-in record and save, with its rows, more than ``KEPT_DAYS``
-        days before ``today``."""
+        """Remove every day, check-in record and save, with its rows, whose day is before
+        ``kept_from(today)``."""
         self._write(lambda: self._sweep(today))
 
     def _sweep(self, today: date) -> None:
         """The sweep's statements, inside the caller's transaction: a save's rows go with
         the save."""
-        oldest = ((today - timedelta(days=KEPT_DAYS)).isoformat(),)
+        oldest = (kept_from(today).isoformat(),)
         self._connection.execute(
             "DELETE FROM check_in_saved_rows WHERE save_key IN "
             "(SELECT save_key FROM check_in_saves WHERE day < ?)",
@@ -598,6 +634,13 @@ class CheckInStore:
         self._connection.execute("DELETE FROM check_in_saves WHERE day < ?", oldest)
         self._connection.execute("DELETE FROM check_in_records WHERE day < ?", oldest)
         self._connection.execute("DELETE FROM check_in_days WHERE day < ?", oldest)
+
+
+def kept_from(today: date) -> date:
+    """The oldest day that is kept on ``today``: a day's marks, its check-in record and a
+    save with its row are kept while their day is on or after it, ``KEPT_DAYS`` days
+    before ``today`` on the household's calendar, whether or not the sweep has run."""
+    return today - timedelta(days=KEPT_DAYS)
 
 
 def send_from(row: sqlite3.Row) -> Send:

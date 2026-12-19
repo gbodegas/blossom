@@ -54,9 +54,17 @@ SHOWN_AGAIN: Final = """\
 """Her week asking the status again when it is shown again and when it comes back into
 view, as exact text."""
 THE_STOP: Final = """\
+    // A stop's answer that is not a success, a refusal among them, and comes
+    // after a newer press of Remind, Send a test or Stop changes nothing; a
+    // successful one is always carried through.
     const stop = async (event) => {
       event.preventDefault();
+      presses += 1;
+      const counted = presses;
+      turn += 1;
       const answer = await post(words.stop);
+      if (counted !== presses && !answer.ok) return;
+      turn += 1;
       say(answer.said);
       if (answer.refused) afterRefusal();
       if (!answer.ok) return;
@@ -72,8 +80,12 @@ THE_STOP: Final = """\
       go(words.stopped);
     };
 """
-"""The Stop press, as exact text: a stop the server confirms hides both controls before
-this device's subscription is ended, then clears the badge and goes to the stopped page."""
+"""The Stop press, as exact text with the comment over it: counted among her presses first
+and moving the turn at the tap and again at its answer, before anything is said or the
+subscription is ended, so a status asked before it or while it is on its way is never drawn
+after its answer; an answer that is not a success and comes after a newer press is left
+alone; and a stop the server confirms, whatever came since, hides both controls before this
+device's subscription is ended, then clears the badge and goes to the stopped page."""
 BREAKS: Final = {
     "Stop shown by taking its attribute away": (
         'if (stopForm) stopForm.addEventListener("submit", stop);\n',

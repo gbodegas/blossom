@@ -22,16 +22,19 @@ project state need not be.
 import asyncio
 import logging
 import secrets
+import sqlite3
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Final, cast
 
 from fastapi import FastAPI, Request
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from blossom.agent.retention import sweep_saved_state
+from blossom.agent.runs import worker_to_the_end
 from blossom.agent.trace import LocalRunTracer
 from blossom.anthropic_client import quiet_the_model_client
 from blossom.check_in import already_has_key
@@ -335,19 +338,32 @@ def build_application_state(
 
 
 async def sweep_aged(state: ApplicationState) -> None:
-    """Apply every retention rule once: expired drafts, old traces, old signals, old
+    """Apply every retention rule once: expired drafts, the check-in's days, records and
+    saves older than seven days while the check-in is served, old traces, old signals, old
     requests, and screenshot import drafts that expired or finished.
 
     The saved-state sweep records decisions, so it runs under the decision
-    lock like any other decision. The traces, signals and requests sweeps
-    delete rows nothing reads any more, since each store already leaves aged
-    rows out of every read. The import drafts sweep deletes expired drafts and
-    closes finished ones, and goes last, so a busy draft store leaves the
-    others swept. Each store waits for its file on a worker thread, so a held
-    file never holds the server.
+    lock like any other decision. The check-in's sweep runs under the same lock, on the
+    household's day, so it never runs inside a Save, a Stop that save or an Undo, and its
+    worker is waited for to its end, a cancel included, so the lock is let go and the
+    store closed only after it; with the check-in off no check-in table is touched. A
+    store error from the check-in's sweep, such as the one a busy or unreadable file
+    raises, is logged once by its kind alone and the sweeps after it still run; any other
+    error from it ends the cleanup there. The traces, signals and requests sweeps delete
+    rows nothing reads any more, since each store already leaves aged rows out of every
+    read. The import drafts sweep deletes expired drafts and closes finished ones, and goes
+    last, so a busy draft store leaves the others swept. Each store waits for its file on a
+    worker thread, so a held file never holds the server.
     """
     async with state.decision_lock:
         await sweep_saved_state(state.checkpointer, state.drafts, state.clock)
+    check_in = state.check_in
+    if check_in is not None:
+        async with state.decision_lock:
+            try:
+                await worker_to_the_end(partial(check_in.sweep, state.clock.today()))
+            except sqlite3.Error as error:
+                logger.warning("the check-in's cleanup failed: %s", type(error).__name__)
     await asyncio.to_thread(state.traces.sweep)
     await asyncio.to_thread(state.workload_signals.sweep)
     await asyncio.to_thread(state.help_requests.sweep)
