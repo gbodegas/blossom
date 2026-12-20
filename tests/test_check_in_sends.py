@@ -50,6 +50,7 @@ from blossom.web_push import (
 from tests.support import (
     FIXTURE_TIMEZONE,
     HERS,
+    SCRIPT_SHA256,
     THEIRS,
     fixture_clock,
     fixture_settings,
@@ -75,9 +76,6 @@ AUTH = bytes(range(16))
 REMIND = "/student/check-in/remind"
 TEST = "/student/check-in/test"
 SCRIPT = "/student/check-in/script.js"
-SCRIPT_SHA256 = "c6d4edf06389a41826a91e802682a8c127809e8d9f3e7ad04186bb27faa7a10b"
-"""The script as served. When it changes, run the browser journeys of the check-in again,
-then pin the new value."""
 MURAL = Assignment(
     assignment_id="assignment-made-up-mural",
     course="Art",

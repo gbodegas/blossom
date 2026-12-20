@@ -5596,3 +5596,10 @@ def one_word(words: str) -> str:
         lambda found: f'<span class="one-word">{found.group(0)}</span>',
         str(escape(words)),
     )
+
+
+# ------------------------------------------------------------------ the check-in's script
+
+SCRIPT_SHA256: Final = "c6d4edf06389a41826a91e802682a8c127809e8d9f3e7ad04186bb27faa7a10b"
+"""The SHA-256 of the check-in's script as served. Run its browser journeys again before
+pinning a new value."""
