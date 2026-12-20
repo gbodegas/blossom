@@ -5684,6 +5684,57 @@ control's words never do, an instruction's correction box sits under its label, 
 tall to start, a question's words sit inside its box, each screenshot is one compact row
 with a fixed thumbnail, a screenshot chosen and not yet sent takes the same row with its
 preview, and each box of a card's corrections stands apart from the one above."""
+IMPORT_REVIEW_SELECTORS: Final[tuple[tuple[str, str | None], ...]] = (
+    (
+        ".update-result:focus, .evidence:focus, #instructions:focus, "
+        "#waiting-instructions:focus, #update-or-turn-in:focus, #turning-it-in:focus, "
+        '.list-heading:focus, h1#homework:focus, .assignment h2[tabindex="-1"]:focus, '
+        '.card-title[tabindex="-1"]:focus, .assignment-title:focus, .assigned .row-title:focus, '
+        ".card-gone:focus, .update .choice:focus, #earlier-work:focus, "
+        '.import-review .choice[tabindex="-1"]:focus, '
+        '.import-review article[tabindex="-1"]:focus, #told:focus, #done:focus, '
+        "#outcome-heading:focus, #too-much-state:focus, "
+        '#school-instructions-to-review li[tabindex="-1"]:focus',
+        None,
+    ),
+    (
+        '.list-heading, #too-much-state, #earlier-work, .import-review .choice[tabindex="-1"], '
+        '.import-review article[tabindex="-1"], .import-review summary[id], #turning-it-in, '
+        "#help, #ask-for-help, #help-she-asked-for",
+        None,
+    ),
+    (".import-review .choice", None),
+    (".import-review .choice label > span", None),
+    (".import-review .panel", None),
+    (".import-review .panel article", None),
+    ('.import-review input[type="file"]', None),
+    (".import-review .file-pick", None),
+    (".import-review .file-choose", None),
+    (".import-review .file-choose:hover", None),
+    ('.import-review input[type="file"]::file-selector-button', None),
+    (
+        ".import-review legend, .import-review h3, .import-review .note, .import-review .source, "
+        ".import-review .effect, .import-review .problem, .import-review .choice > p, "
+        ".import-review .jump a, .import-review li",
+        None,
+    ),
+    (".import-review button, .import-review input", None),
+    (".import-review .choice .lines", None),
+    (".import-review textarea", None),
+    (".import-review fieldset.choice > legend", None),
+    (".import-review fieldset.choice > legend + *", None),
+    (".import-review .screenshot-list li, .import-review .chosen-files li", None),
+    (".import-review .screenshot-list li > a, .import-review .chosen-files li > span", None),
+    (".import-review .screenshot-list li > div, .import-review .chosen-files li > div", None),
+    (".import-review .screenshot-list img, .import-review .chosen-files img", None),
+    (".import-review .screenshot-list p, .import-review .chosen-files p", None),
+    (".import-review .steps > label", None),
+    (".import-review .panel, .import-review .panel article", "(max-width: 30rem)"),
+    ('.import-review input[type="date"]', "(max-width: 30rem)"),
+)
+"""Every style rule of the stylesheet whose selector list holds the screenshot review's class
+name, in the sheet's order: the selector list with its spaces folded, and the condition the
+rule sits under, ``None`` for a rule that holds everywhere."""
 STYLESHEET = pathlib.Path(imports.__file__).parents[1] / "static" / "blossom.css"
 
 
@@ -5695,9 +5746,15 @@ def test_the_screenshot_review_s_own_rules_are_pinned_and_only_its_pages_carry_i
         if "import-review" in page.read_text(encoding="utf-8")
     )
 
-    # Strict on purpose, beside the exact rules: any text that names the class changes this
-    # count, a harmless comment included, and that upkeep is accepted.
-    assert css.count("import-review") == 43
+    # The list pins each rule whose selectors hold the class name, as the stylesheet's reader
+    # yields it: a rule added, repeated, reworded, moved among the others or put under another
+    # condition changes the list, and a comment changes nothing.
+    named = tuple(
+        (" ".join(rule.selectors.split()), rule.media)
+        for rule in style_rules(css)
+        if "import-review" in rule.selectors
+    )
+    assert named == IMPORT_REVIEW_SELECTORS
     assert css.count(IMPORT_REVIEW_RULES) == 1
     assert declared_for('.import-review article[tabindex="-1"]:focus') == [ARRIVAL_CUE]
     for landing in ("#told:focus", "#done:focus", "#outcome-heading:focus"):

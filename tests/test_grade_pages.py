@@ -1169,6 +1169,21 @@ SHARED_CHOICE_RULE = (
 )
 """The fieldset rule every review shares, pinned as it stands, so the grade review's width
 fix stays in its own rule."""
+GRADE_REVIEW_SELECTORS: Final[tuple[tuple[str, str | None], ...]] = (
+    (".grade-review .choice", None),
+    (".grade-review .choice.identity label", None),
+    (".grade-review .choice.identity label > span", None),
+    (".grade-review select", None),
+    (".grade-review .panel, .grade-review article, .grade-outcome, .grade-card", None),
+    (
+        ".grade-review .panel, .grade-review article, .grade-outcome, .grade-card",
+        "(max-width: 30rem)",
+    ),
+    (".grade-review + .return", None),
+)
+"""Every style rule of the stylesheet whose selector list holds the grade review's class name,
+in the sheet's order: the selector list with its spaces folded, and the condition the rule
+sits under, ``None`` for a rule that holds everywhere."""
 
 
 def test_the_grade_review_s_own_rule_is_pinned_and_only_its_form_carries_its_class() -> None:
@@ -1179,7 +1194,15 @@ def test_the_grade_review_s_own_rule_is_pinned_and_only_its_form_carries_its_cla
         if "grade-review" in page.read_text(encoding="utf-8")
     )
 
-    assert css.count("grade-review") == 9
+    # The list pins each rule whose selectors hold the class name, as the stylesheet's reader
+    # yields it: a rule added, repeated, reworded, moved among the others or put under another
+    # condition changes the list, and a comment changes nothing.
+    named = tuple(
+        (" ".join(rule.selectors.split()), rule.media)
+        for rule in style_rules(css)
+        if "grade-review" in rule.selectors
+    )
+    assert named == GRADE_REVIEW_SELECTORS
     assert css.count(GRADE_REVIEW_RULE) == 1
     assert css.count(IDENTITY_RULES) == 1
     assert css.count(CARD_RULES) == 1

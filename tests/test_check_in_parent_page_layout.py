@@ -205,8 +205,6 @@ def test_the_check_in_style_ends_with_the_cards_two_rules() -> None:
     assert style.count(RULES) == 1
     assert style.count("reminders-panel") == 3
     assert style.count("container") == 2
-    assert style.count("/* The same page's heading under any way of enlarging text.") == 1
-    assert style.count("/* The parent's page of the reminders") == 1
     template = (TEMPLATE_PATH / parents.TEMPLATE).read_text(encoding="utf-8")
     assert template.count("reminders-panel") == 1
     assert template.count('<link rel="stylesheet" href="{{ style }}">') == 1
