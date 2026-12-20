@@ -327,7 +327,7 @@ def line_problems(script: str) -> list[str]:
         problems.append("the script presses something itself")
     guarded = [line for line in lines if re.search(r"\bending\b", line)]
     if guarded != list(ENDING):
-        problems.append(f"the guard of the unsubscribes is named in {guarded!r}")
+        problems.append(f"the guard her press of Remind waits for is named in {guarded!r}")
     for name, expected in (
         ("guarded", GUARDED),
         ("enrollment", ENROLLMENT),
