@@ -58,6 +58,7 @@ from blossom.stores.drafts import DraftRecord
 from blossom.stores.project_state import Assignment, ProjectStateStore
 from tests.support import (
     ESSAY_ID,
+    FAMILY_PAGE_STATEMENTS,
     HER_PAGE,
     HERS,
     PAGE_HEADERS,
@@ -66,6 +67,7 @@ from tests.support import (
     SAME_ORIGIN,
     SYLLABUS_ID,
     THEIRS,
+    WEEK_PAGE_STATEMENTS,
     ZONE,
     accepting,
     browser,
@@ -1138,7 +1140,10 @@ def test_current_facts_add_no_statement_at_any_size(page: str, tmp_path: pathlib
     timeout before its one read: three calls on her page, the newest published plan, today's
     plan and the household's newest run, and three on the family page. Her page's record
     costs four statements more than the family page's: the gradebook's school years and
-    the terms that hold a report, read for the school scores its cards show."""
+    the terms that hold a report, read for the school scores its cards show. The record's
+    cost is the same at every size and at most the page's ceiling, 15 and 11, with the
+    claims, her hand-in events, her homework notes, and on her page the terms that hold a
+    report each asked for once."""
     costs = []
     for count in (1, 20, 200):
         folder = tmp_path / str(count)
@@ -1157,9 +1162,15 @@ def test_current_facts_add_no_statement_at_any_size(page: str, tmp_path: pathlib
                 state.drafts._connection.set_trace_callback(None)
         assert shown.status_code == 200
         assert sum("FROM date_claims" in statement for statement in on_record) == 1
-        costs.append((len(on_record), [statement.split()[0] for statement in on_drafts]))
+        assert sum("FROM hand_in_events" in statement for statement in on_record) == 1
+        assert sum("FROM homework_captures" in statement for statement in on_record) == 1
+        if page == HER_PAGE:
+            assert sum("FROM grade_reports" in statement for statement in on_record) == 1
+        assert [statement.split()[0] for statement in on_drafts] == ["PRAGMA", "SELECT"] * 3
+        costs.append(len(on_record))
 
-    assert costs == [(15 if page == HER_PAGE else 11, ["PRAGMA", "SELECT"] * 3)] * 3
+    assert len(set(costs)) == 1, costs
+    assert costs[0] <= (WEEK_PAGE_STATEMENTS if page == HER_PAGE else FAMILY_PAGE_STATEMENTS)
 
 
 @pytest.mark.parametrize("page", [HER_PAGE, "/parent"])

@@ -2613,6 +2613,18 @@ def unreadable_claim(
         )
 
 
+WEEK_PAGE_STATEMENTS: Final = 15
+"""The most statements her week page runs on the record's connection: the begin and the
+commit of its one hold, the eight reads of a reading, her homework notes in one, and the
+gradebook's four with no report on record."""
+FAMILY_PAGE_STATEMENTS: Final = 11
+"""The most statements the family page runs on the record's connection: the begin and the
+commit of its one hold, the eight reads of a reading, and her homework notes in one."""
+TO_TURN_IN_PAGE_STATEMENTS: Final = 10
+"""The most statements the To turn in page runs on the record's connection: the begin, the
+eight reads of a reading, and the commit."""
+
+
 def connections_of(state: ApplicationState) -> list[sqlite3.Connection]:
     """The four connections a page reads the household's file through: the record, the
     drafts, her signals, and her requests for help."""

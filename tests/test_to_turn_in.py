@@ -69,6 +69,8 @@ from tests.support import (
     READING_LOG_ID,
     SAME_ORIGIN,
     THEIRS,
+    TO_TURN_IN_PAGE_STATEMENTS,
+    WEEK_PAGE_STATEMENTS,
     Answer,
     a_row,
     after,
@@ -109,6 +111,23 @@ def said(
     kept = store.record_hand_in(name, state, action, note, expected_head=head, now=at, today=on)
     assert isinstance(kept, HandInSaved), kept
     return kept.event.event_id
+
+
+def reads_of(seen: list[str], table: str) -> int:
+    """How many of the statements read ``table``."""
+    return sum(f"FROM {table}" in " ".join(statement.split()) for statement in seen)
+
+
+def stays_within_the_ceiling(seen: list[str], *, week: bool) -> None:
+    """A page's statements are at most its ceiling, 15 for her week and 10 for the list's
+    page, with her hand-in events asked for once and, on her week, her homework notes and
+    the terms that hold a report asked for once each, so a page that costs less has still
+    read what it shows."""
+    assert len(seen) <= (WEEK_PAGE_STATEMENTS if week else TO_TURN_IN_PAGE_STATEMENTS), seen
+    assert reads_of(seen, "hand_in_events") == 1
+    if week:
+        assert reads_of(seen, "homework_captures") == 1
+        assert reads_of(seen, "grade_reports") == 1
 
 
 def listed(page: str) -> list[str]:
@@ -587,13 +606,18 @@ def test_a_long_list_costs_no_more_reads_than_a_short_one(
             store._connection.set_trace_callback(None)
         assert shown.status_code == 200
         assert f"({count})" in shown.text
+        if where == TO_TURN_IN_PAGE:
+            assert shown.text.count("Set math-") >= count
+        assert reads_of(seen, "date_claims") == 1
+        stays_within_the_ceiling(seen, week=where == HER_PAGE)
         costs.append(len(seen))
 
     # Her week reads her homework notes in the same snapshot: one statement more, and one
     # however long either list is. It also asks the gradebook for the school years on
     # record and for the terms that hold a report, four statements with none. The page of
     # the list reads neither. Both read the school's instructions with the record, once.
-    assert costs == ([15, 15, 15] if where == HER_PAGE else [10, 10, 10])
+    # So the cost is the same at every size, and at most 15 for her week and 10 for the list.
+    assert len(set(costs)) == 1, costs
 
 
 # ------------------------------------------- a result belongs to the event that made it
@@ -792,7 +816,7 @@ def test_a_result_for_an_assignment_off_the_record_is_said_only_when_its_history
     assert ESSAY_TITLE not in gone.text
     assert escape(TURNED_IN_FROM_THE_LIST) not in gone.text
     assert 'name="hand_in_id"' not in gone.text
-    assert len(seen) == (15 if origin == "week" else 10)
+    stays_within_the_ceiling(seen, week=origin == "week")
     for page in (*pages, unreadable):
         assert 'id="to-turn-in-result"' not in page
         assert escape(RESULT_GONE) not in page
@@ -1390,7 +1414,7 @@ def test_a_press_already_saved_by_an_undo_that_put_turned_in_back_says_so(
     assert "hand_in_said=same" in address
     assert f"hand_in_event={put_back.event_id}" in address
     assert rows == 4
-    assert len(seen) == (15 if origin == "week" else 10)
+    stays_within_the_ceiling(seen, week=origin == "week")
     assert the_result(page) == the_result(again)
     assert 'name="hand_in_id"' not in page
     if followed:

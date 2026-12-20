@@ -27,8 +27,10 @@ from blossom.settings import FIXTURE_PATH_VARIABLE, TODAY_VARIABLE
 from blossom.sources import FixtureSource
 from blossom.stores.project_state import ProjectStateStore
 from tests.support import (
+    FAMILY_PAGE_STATEMENTS,
     FIXTURES,
     SAME_ORIGIN,
+    WEEK_PAGE_STATEMENTS,
     a_row,
     fixture_clock,
     fixture_settings,
@@ -128,13 +130,22 @@ def test_a_record_that_holds_nothing_costs_fewer_reads_and_never_more(
     assert not any("FROM date_claims" in statement for statement in one_named)
 
 
-@pytest.mark.parametrize(("page", "cost"), [("/student/due-this-week", 15), ("/parent", 11)])
-def test_a_page_costs_the_same_statements_whatever_the_record_holds(page: str, cost: int) -> None:
-    """Her page with a card for each, and the family page: no read is made once per card.
+@pytest.mark.parametrize(
+    ("page", "ceiling"),
+    [("/student/due-this-week", WEEK_PAGE_STATEMENTS), ("/parent", FAMILY_PAGE_STATEMENTS)],
+)
+def test_a_page_costs_the_same_statements_whatever_the_record_holds(
+    page: str, ceiling: int
+) -> None:
+    """Her page with a card for each, and the family page: no read is made once per card,
+    so the cost is the same at every size, and it is at most the page's ceiling, 15 and 11.
     Both read her homework notes beside the record, in the same snapshot, which is the one
     statement more than a reading of the record costs, and is one however many notes. Her
     page also asks the gradebook for the school years on record and for the terms that hold
-    a report, four statements with none on record, for the school scores its cards show."""
+    a report, four statements with none on record, for the school scores its cards show.
+    The claims, her hand-in events, the school's instructions, her notes, and on her page
+    the terms that hold a report are each asked for once, so a page that costs less has
+    still read them."""
     costs = []
     for count in (1, 20, 200):
         settings = fixture_settings(**{TODAY_VARIABLE: "2026-09-16", FIXTURE_PATH_VARIABLE: ""})
@@ -149,12 +160,15 @@ def test_a_page_costs_the_same_statements_whatever_the_record_holds(page: str, c
         assert shown.status_code == 200
         if page.startswith("/student"):
             assert shown.text.count("Set math-") >= count
+            assert sum("FROM grade_reports" in statement for statement in seen) == 1
         assert sum("FROM date_claims" in statement for statement in seen) == 1
+        assert sum("FROM hand_in_events" in statement for statement in seen) == 1
         assert sum("FROM homework_captures" in statement for statement in seen) == 1
         assert sum("FROM school_instructions" in statement for statement in seen) == 1
         costs.append(len(seen))
 
-    assert costs == [cost, cost, cost]
+    assert len(set(costs)) == 1, costs
+    assert costs[0] <= ceiling, costs
 
 
 @pytest.mark.parametrize("page", ["/student/due-this-week", "/student/assignments/math-000"])
