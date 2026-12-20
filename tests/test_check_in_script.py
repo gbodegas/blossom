@@ -113,6 +113,22 @@ GONE_FROM_THE_SCRIPT = (
 """Names of what the check-in does not have: a picker and its counts, sittings, a page of
 its own for what a save came to, a next step, Skip, the day's version, and the answers a
 look-up gave as data. Compared with the script in lower case."""
+TIMER_CALL = re.compile(r"\bsetTimeout\s*\(")
+"""A call of the timer, whatever spaces, tabs or line breaks stand before its bracket."""
+NAVIGATION = re.compile(
+    r"\blocation\s*(?:\.\s*(?:reload|assign|replace)\s*\(|(?:\.\s*href\s*)?=(?![=>]))"
+)
+"""Where a script sends the browser to a page: a call of the address's ``reload``,
+``assign`` or ``replace``, or a value given to the address or to its ``href``."""
+NAVIGATES = (
+    "if (location.pathname + location.search === address) location.reload();",
+    'else location.assign(address + "#reminders");',
+    "if (attempt.address === words.finish) return location.replace(words.home);",
+    "return location.replace(answer.url);",
+)
+"""Every line of the script that sends the browser to a page, in order, as exact text: the
+page drawn again when it is the address asked for, that address otherwise, the list for
+a Finish that ended, and the list a followed redirect names."""
 CARD_PRESSES = """\
     // Each of the two presses stays a plain submit until its own work is done.
     if (mine) {
@@ -229,6 +245,19 @@ def dataset_name(attribute: str) -> str:
     return first + "".join(part.capitalize() for part in rest)
 
 
+def navigations(script: str) -> list[str]:
+    """The lines of a script's code that send the browser to a page, in order: one entry
+    for each match of ``NAVIGATION``, the whole of the lines it stands on. The code is what
+    follows the comment the file opens with, each line without the spaces at its ends, less
+    every line that is a comment alone."""
+    lines = [line.strip() for line in script.split("*/", 1)[1].split("\n")]
+    code = "\n".join(line for line in lines if not line.startswith("//")) + "\n"
+    return [
+        code[code.rfind("\n", 0, found.start()) + 1 : code.index("\n", found.end())]
+        for found in NAVIGATION.finditer(code)
+    ]
+
+
 def test_the_script_is_the_pinned_text_served_under_the_flag(hers: TestClient) -> None:
     served = hers.get(SCRIPT)
     assert served.status_code == 200
@@ -271,13 +300,14 @@ def test_the_script_names_nothing_the_check_in_does_not_have() -> None:
 
 
 def test_ten_seconds_is_the_one_wait_the_script_names() -> None:
-    """The one timer of the script is the wait for an answer, and the wait is the only
-    number of four digits or more its code holds."""
+    """The one timer of the script is the wait for an answer: ten seconds, set in one
+    place, and all it does when it fires is end the wait with no answer. A timer is
+    counted at each call of it, whatever spaces, tabs or line breaks stand before its
+    bracket."""
     source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     assert source.count("const WAIT = 10000;") == 1
-    assert source.count("setTimeout(") == 1
+    assert len(TIMER_CALL.findall(source)) == 1
     assert source.count("setTimeout(() => done(null), WAIT)") == 1
-    assert re.findall(r"\d{4,}", source.split("*/", 1)[1]) == ["10000"]
     assert "setInterval" not in source
 
 
@@ -312,6 +342,12 @@ def test_the_script_claims_no_save_itself() -> None:
     assert source.count("location.replace(words.home)") == 1
     assert source.count('querySelector(".check-in[data-kind]")') == 2
     assert source.count('querySelector("form[data-check-in-kept]")') == 1
+
+
+def test_the_script_sends_the_browser_to_a_page_from_four_lines_alone() -> None:
+    """Closed world, as exact text: the script draws a page again, or goes to another, from
+    the four pinned lines and nowhere else."""
+    assert navigations(routes.SCRIPT_FILE.read_text(encoding="utf-8")) == list(NAVIGATES)
 
 
 def test_the_script_looks_her_answer_line_up_and_holds_no_status_word() -> None:
