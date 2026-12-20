@@ -32,8 +32,11 @@ from tests.support import (
     THEIRS,
     SetClock,
     fixture_settings,
+    line_start,
     one_word,
+    pinned,
     signed_in,
+    spaces_folded,
     store_of,
     with_real_clock,
 )
@@ -482,14 +485,20 @@ def test_the_status_answer_draws_the_card_as_her_week_does(hers: TestClient) -> 
 def card_press_problems(script: str) -> list[str]:
     """What is wrong with a script's text against the pinned text of a card's two presses
     that only change the card. Empty when the two handlers stand exactly once, the box is
-    taken away in their two lines alone, and a card's handlers look only in its section."""
+    taken away in their two lines alone, and a card's handlers look only in its section.
+    The pinned text and the script are compared with the spaces of their code folded
+    outside strings: the comment the file opens with stays as written. A script already
+    folded gives the same answer. The two handlers are counted only where they start a
+    line; the other two texts are pieces of a line."""
+    head, body = script.split("\n(() => {\n", 1)
+    whole = f"{head}\n(() => {{\n{spaces_folded(body)}"
     problems = [
-        f"{text!r} stands {script.count(text)} times"
+        f"{text!r} stands {whole.count(pinned(text))} times"
         for text in (CARD_PRESSES, CARD_ONLY)
-        if script.count(text) != 1
+        if whole.count(pinned(text)) != 1
     ]
-    code = script.split("*/", 1)[1]
-    if code.count(NO_BOX) != 2 or code.count(".changed-box") != 2:
+    code = whole.split("*/", 1)[1]
+    if code.count(spaces_folded(NO_BOX)) != 2 or code.count(".changed-box") != 2:
         problems.append("the box is taken away outside the two presses, or not by both")
     return problems
 
@@ -508,7 +517,13 @@ def test_undo_my_changes_and_clear_turn_in_answer_take_the_changed_box_away() ->
 
 @pytest.mark.parametrize("name", sorted(CARD_PRESS_BREAKS))
 def test_the_card_presses_refuse_each_way_to_leave_the_box(name: str) -> None:
-    before, after = CARD_PRESS_BREAKS[name]
-    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    """The script, the text before and the text after are each compared with the spaces of
+    their code folded outside strings; the script as it is gives no problem. A text before
+    that starts with a line's indentation is looked for at the start of a line."""
+    start = line_start(CARD_PRESS_BREAKS[name][0])
+    before, after = (start + spaces_folded(text) for text in CARD_PRESS_BREAKS[name])
+    head, body = routes.SCRIPT_FILE.read_text(encoding="utf-8").split("\n(() => {\n", 1)
+    script = f"{head}\n(() => {{\n{spaces_folded(body)}"
+    assert card_press_problems(script) == [], name
     assert script.count(before) == 1, name
     assert card_press_problems(script.replace(before, after)) != [], name

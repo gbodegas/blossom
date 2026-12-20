@@ -12,6 +12,7 @@ import re
 import pytest
 
 from blossom.routes import check_in as routes
+from tests.support import line_start, pinned, spaces_folded
 
 READ_FROM_THE_ANSWER = """\
         const read = await answer.json();
@@ -147,22 +148,34 @@ BREAKS = {
 before and the text after. Each is refused by the pins below."""
 
 
+def folded(script: str) -> str:
+    """A script with the spaces of its code folded outside its strings: the comment the
+    file opens with as written, then what follows it through ``spaces_folded``. A script
+    already folded comes back as it is."""
+    head, code = script.split("\n(() => {\n", 1)
+    return f"{head}\n(() => {{\n{spaces_folded(code)}"
+
+
 def lines_of(script: str) -> list[str]:
-    """A script's lines of code without the space around each: what follows the comment
-    the file opens with, less every line that is a comment alone."""
-    code = script.split("\n(() => {\n", 1)[1]
-    return [line.strip() for line in code.splitlines() if not line.strip().startswith("//")]
+    """A script's lines of code with their spaces folded outside strings: what follows
+    the comment the file opens with, less every line that is a comment alone."""
+    code = folded(script).split("\n(() => {\n", 1)[1]
+    return [line for line in code.splitlines() if not line.startswith("//")]
 
 
 def refusal_problems(script: str) -> list[str]:
     """What is wrong with a script's text against the pinned text of a refused press.
     Empty when each pinned block stands exactly once, the asking and the following
     functions are named in the pinned lines alone, and the script holds one timer, the
-    wait's, and no loop."""
+    wait's, and no loop. A block and the script are compared with the spaces of their code
+    folded outside strings, and a block is counted only where it starts a line. A timer is
+    counted at each call of it, whatever spaces, tabs or line breaks stand before its
+    bracket."""
+    whole = folded(script)
     problems = [
-        f"{text!r} stands {script.count(text)} times"
+        f"{text!r} stands {whole.count(pinned(text))} times"
         for text in (READ_FROM_THE_ANSWER, AFTER_A_REFUSAL, THE_STOP_PRESS)
-        if script.count(text) != 1
+        if whole.count(pinned(text)) != 1
     ]
     lines = lines_of(script)
     if lines.count(NO_ANSWER) != 1:
@@ -177,7 +190,7 @@ def refusal_problems(script: str) -> list[str]:
     if len(refusals) != 4:
         problems.append(f"a refusal is named in {refusals!r}")
     code = "\n".join(lines)
-    if code.count("setTimeout(") != 1 or "setInterval" in code:
+    if len(re.findall(r"\bsetTimeout\s*\(", code)) != 1 or "setInterval" in code:
         problems.append("a timer stands beside the wait's own")
     if re.search(r"\b(while|for|do)\b\s*[({]", code):
         problems.append("the script holds a loop")
@@ -213,7 +226,12 @@ def test_a_refused_press_says_only_what_the_server_or_the_page_gave() -> None:
 
 @pytest.mark.parametrize("name", sorted(BREAKS))
 def test_the_pinned_text_refuses_each_way_to_undo_it(name: str) -> None:
-    before, after = BREAKS[name]
-    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    """The script, the text before and the text after are each compared with the spaces of
+    their code folded outside strings; the script as it is gives no problem. A text before
+    that starts with a line's indentation is looked for at the start of a line."""
+    start = line_start(BREAKS[name][0])
+    before, after = (start + spaces_folded(text) for text in BREAKS[name])
+    script = folded(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
+    assert refusal_problems(script) == [], name
     assert script.count(before) == 1, name
     assert refusal_problems(script.replace(before, after)) != [], name

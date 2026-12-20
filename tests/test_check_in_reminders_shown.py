@@ -27,7 +27,17 @@ from blossom.settings import (
     STUDENT_PASSPHRASE_VARIABLE,
 )
 from blossom.stores.check_in import CheckInStore, device_id_of
-from tests.support import HERS, THEIRS, fixture_clock, fixture_settings, signed_in, state_of
+from tests.support import (
+    HERS,
+    THEIRS,
+    fixture_clock,
+    fixture_settings,
+    line_start,
+    pinned,
+    signed_in,
+    spaces_folded,
+    state_of,
+)
 
 ORIGIN = "https://testserver"
 TODAY = date(2026, 8, 19)
@@ -466,11 +476,19 @@ def words_of(part: str) -> dict[str, str]:
     return {name: unescape(value) for name, value in found}
 
 
+def folded(script: str) -> str:
+    """A script with the spaces of its code folded outside its strings: the comment the
+    file opens with as written, then what follows it through ``spaces_folded``. A script
+    already folded comes back as it is."""
+    head, code = script.split("\n(() => {\n", 1)
+    return f"{head}\n(() => {{\n{spaces_folded(code)}"
+
+
 def lines_of(script: str) -> list[str]:
-    """A script's lines of code without the space around each: what follows the comment
-    the file opens with, less every line that is a comment alone."""
-    code = script.split("\n(() => {\n", 1)[1]
-    return [line.strip() for line in code.splitlines() if not line.strip().startswith("//")]
+    """A script's lines of code with their spaces folded outside strings: what follows
+    the comment the file opens with, less every line that is a comment alone."""
+    code = folded(script).split("\n(() => {\n", 1)[1]
+    return [line for line in code.splitlines() if not line.startswith("//")]
 
 
 def press_problems(script: str) -> list[str]:
@@ -479,7 +497,9 @@ def press_problems(script: str) -> list[str]:
     status answer, and both pages setting it through that alone. Empty when every pinned
     line and block stands exactly once, the block that draws a status answer among them,
     nothing else names the enrolling function, and the badge is reached only through the
-    pinned lines."""
+    pinned lines. A block and the script are compared with the spaces of their code folded
+    outside strings, and a block is counted only where it starts a line."""
+    whole = folded(script)
     lines = lines_of(script)
     problems = [
         f"{line!r} stands {lines.count(line)} times"
@@ -487,9 +507,9 @@ def press_problems(script: str) -> list[str]:
         if lines.count(line) != 1
     ]
     problems.extend(
-        f"{text!r} stands {script.count(text)} times"
-        for text in (THE_BADGE_ALLOWED, THE_LIST_BADGE, SET_FROM_THE_ANSWER)
-        if script.count(text) != 1
+        f"{text!r} stands {whole.count(pinned(text))} times"
+        for text in (THE_BADGE_ALLOWED, THE_LIST_BADGE, SET_FROM_THE_ANSWER, LIST_SHOWN_AGAIN)
+        if whole.count(pinned(text)) != 1
     )
     naming = [line for line in lines if BARE_REMIND.search(line)]
     if naming != list(ENROLLS):
@@ -503,8 +523,6 @@ def press_problems(script: str) -> list[str]:
     counting = [line for line in lines if re.search(r"\blistTurn\b", line)]
     if counting != list(LIST_TURN):
         problems.append(f"her list's askings are counted in {counting!r}")
-    if script.count(LIST_SHOWN_AGAIN) != 1:
-        problems.append(f"{LIST_SHOWN_AGAIN!r} stands {script.count(LIST_SHOWN_AGAIN)} times")
     if lines.count(LIST_IN_VIEW_AGAIN) != 1:
         problems.append(f"{LIST_IN_VIEW_AGAIN!r} stands {lines.count(LIST_IN_VIEW_AGAIN)} times")
     listing = [line for line in lines if re.search(r"\blistBadge\b", line)]
@@ -574,7 +592,7 @@ def test_the_script_sets_the_part_from_each_status_answer() -> None:
     and that nothing else in the script shows or hides a control, sets the part or keeps
     what it shows."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
-    assert script.count(SET_FROM_THE_ANSWER) == 1
+    assert folded(script).count(pinned(SET_FROM_THE_ANSWER)) == 1
     lines = lines_of(script)
     assert [line for line in lines if ".hidden = " in line] == [
         'testButton.hidden = state !== "mine";',
@@ -629,7 +647,7 @@ def test_the_script_shows_neither_control_when_the_status_gives_no_answer() -> N
     each time it is shown."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     for text in (ASKED_WITHIN_THE_WAIT, ONLY_THE_STATUS):
-        assert script.count(text) == 1, text
+        assert folded(script).count(pinned(text)) == 1, text
     lines = lines_of(script)
     assert lines.count("const WAIT = 10000;") == 1
     assert lines.count("const status = await within(statusAt(place.dataset.status));") == 1
@@ -661,7 +679,12 @@ def test_the_script_names_its_device_enrolls_only_from_the_press_and_sets_the_ba
 
 @pytest.mark.parametrize("name", sorted(BREAKS))
 def test_the_pinned_lines_refuse_each_way_to_undo_them(name: str) -> None:
-    before, after = BREAKS[name]
-    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    """The script, the text before and the text after are each compared with the spaces of
+    their code folded outside strings; the script as it is gives no problem. A text before
+    that starts with a line's indentation is looked for at the start of a line."""
+    start = line_start(BREAKS[name][0])
+    before, after = (start + spaces_folded(text) for text in BREAKS[name])
+    script = folded(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
+    assert press_problems(script) == [], name
     assert script.count(before) == 1, name
     assert press_problems(script.replace(before, after)) != [], name

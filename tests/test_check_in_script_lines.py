@@ -13,6 +13,7 @@ from typing import Final
 import pytest
 
 from blossom.routes import check_in as routes
+from tests.support import line_start, pinned, spaces_folded
 
 CONTROLS: Final = (
     'const remindButton = document.getElementById("remind-me");',
@@ -305,11 +306,19 @@ BREAKS: Final = {
 before and the text after. Each is refused by the pins below."""
 
 
+def folded(script: str) -> str:
+    """A script with the spaces of its code folded outside its strings: the comment the
+    file opens with as written, then what follows it through ``spaces_folded``. A script
+    already folded comes back as it is."""
+    head, code = script.split("\n(() => {\n", 1)
+    return f"{head}\n(() => {{\n{spaces_folded(code)}"
+
+
 def lines_of(script: str) -> list[str]:
-    """A script's lines of code without the space around each: what follows the comment
-    the file opens with, less every line that is a comment alone."""
-    code = script.split("\n(() => {\n", 1)[1]
-    return [line.strip() for line in code.splitlines() if not line.strip().startswith("//")]
+    """A script's lines of code with their spaces folded outside strings: what follows
+    the comment the file opens with, less every line that is a comment alone."""
+    code = folded(script).split("\n(() => {\n", 1)[1]
+    return [line for line in code.splitlines() if not line.startswith("//")]
 
 
 def line_problems(script: str) -> list[str]:
@@ -317,7 +326,10 @@ def line_problems(script: str) -> list[str]:
     are named in the pinned lines alone, nothing is clicked by the script, the guard of the
     Stop requests and unsubscribes, the function that adds to it, the enrollment a status
     answer gave and the one a press was made against are each named in their pinned lines
-    alone, and each pinned block stands exactly once."""
+    alone, and each pinned block stands exactly once. A block and the script are compared
+    with the spaces of their code folded outside strings, and a block is counted only where
+    it starts a line."""
+    whole = folded(script)
     lines = lines_of(script)
     problems = []
     naming = [line for line in lines if re.search(r"\b(remindButton|testButton|stopForm)\b", line)]
@@ -337,9 +349,9 @@ def line_problems(script: str) -> list[str]:
         if found != list(expected):
             problems.append(f"{name} is named in {found!r}")
     problems.extend(
-        f"{text!r} stands {script.count(text)} times"
+        f"{text!r} stands {whole.count(pinned(text))} times"
         for text in (SAY, SHOWN_AGAIN, THE_STOP)
-        if script.count(text) != 1
+        if whole.count(pinned(text)) != 1
     )
     return problems
 
@@ -357,7 +369,12 @@ def test_the_script_holds_the_pinned_lines_of_her_weeks_reminders() -> None:
 
 @pytest.mark.parametrize("name", sorted(BREAKS))
 def test_the_pinned_lines_refuse_each_way_to_undo_them(name: str) -> None:
-    before, after = BREAKS[name]
-    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    """The script, the text before and the text after are each compared with the spaces of
+    their code folded outside strings; the script as it is gives no problem. A text before
+    that starts with a line's indentation is looked for at the start of a line."""
+    start = line_start(BREAKS[name][0])
+    before, after = (start + spaces_folded(text) for text in BREAKS[name])
+    script = folded(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
+    assert line_problems(script) == [], name
     assert script.count(before) == 1, name
     assert line_problems(script.replace(before, after)) != [], name

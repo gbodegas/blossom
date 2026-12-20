@@ -5615,3 +5615,65 @@ def one_word(words: str) -> str:
 SCRIPT_SHA256: Final = "c6d4edf06389a41826a91e802682a8c127809e8d9f3e7ad04186bb27faa7a10b"
 """The SHA-256 of the check-in's script as served. Run its browser journeys again before
 pinning a new value."""
+REGEX_LITERALS: Final = ("/-/g", "/_/g")
+"""Every regular-expression literal ``spaces_folded`` accepts, as exact text. Any other
+slash outside a string and outside a line that is a comment alone is refused."""
+
+
+def spaces_folded(code: str) -> str:
+    """JavaScript code with each line's ends stripped of spaces and tabs and each run of
+    them inside a line folded to one space. Text between a pair of ``'``, ``"`` or
+    backticks is kept byte for byte, with a backslash escape honored, and so are a line
+    that is a comment alone and each of ``REGEX_LITERALS``. Line breaks and line order
+    stay. Raises ``ValueError`` for a quote with no pair on its line and for any other
+    slash: nothing is guessed. Code already folded comes back as it is."""
+    return "\n".join(_line_folded(line) for line in code.split("\n"))
+
+
+def _line_folded(line: str) -> str:
+    """One line of ``spaces_folded``."""
+    bare = line.strip(" \t")
+    if bare.startswith("//"):
+        return bare
+    kept: list[str] = []
+    at = 0
+    while at < len(bare):
+        letter = bare[at]
+        end = at + 1
+        if letter in " \t":
+            while bare[end] in " \t":
+                end += 1
+            kept.append(" ")
+        elif letter in "\"'`":
+            while end < len(bare) and bare[end] != letter:
+                end += 2 if bare[end] == "\\" else 1
+            if end >= len(bare):
+                msg = f"a quote has no pair on its line: {line!r}"
+                raise ValueError(msg)
+            end += 1
+            kept.append(bare[at:end])
+        elif letter == "/":
+            literal = next((text for text in REGEX_LITERALS if bare.startswith(text, at)), None)
+            if literal is None or bare[at + len(literal) : at + len(literal) + 1].isalnum():
+                msg = f"a slash stands outside a string and the known literals: {line!r}"
+                raise ValueError(msg)
+            end = at + len(literal)
+            kept.append(literal)
+        else:
+            kept.append(letter)
+        at = end
+    return "".join(kept)
+
+
+def line_start(text: str) -> str:
+    """A line break when a pinned text starts with a line's indentation, two spaces or
+    more, and nothing when it is a piece of a line. Put before the text through
+    ``spaces_folded``, it holds the text to the start of a line of a folded script."""
+    return "\n" if text.startswith("  ") else ""
+
+
+def pinned(text: str) -> str:
+    """A pinned text as it is counted in a script through ``spaces_folded``: folded the
+    same way, behind ``line_start``. A block that starts a line stands only where a line
+    starts, so code put before its first line on the same line is not the block."""
+    return line_start(text) + spaces_folded(text)

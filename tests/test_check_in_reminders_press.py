@@ -29,7 +29,15 @@ from blossom.settings import (
     SAMPLE_VARIABLE,
     STUDENT_PASSPHRASE_VARIABLE,
 )
-from tests.support import HERS, THEIRS, fixture_settings, signed_in
+from tests.support import (
+    HERS,
+    THEIRS,
+    fixture_settings,
+    line_start,
+    pinned,
+    signed_in,
+    spaces_folded,
+)
 
 COULD_NOT_TELL: Final = "We couldn't tell if reminders are on."
 """The neutral state's sentence, with the straight apostrophe of the module's others."""
@@ -627,11 +635,19 @@ BREAKS: Final = {
 and the text after. Each is refused by the pins below."""
 
 
+def folded(script: str) -> str:
+    """A script with the spaces of its code folded outside its strings: the comment the
+    file opens with as written, then what follows it through ``spaces_folded``. A script
+    already folded comes back as it is."""
+    head, code = script.split("\n(() => {\n", 1)
+    return f"{head}\n(() => {{\n{spaces_folded(code)}"
+
+
 def lines_of(script: str) -> list[str]:
-    """A script's lines of code without the space around each: what follows the comment
-    the file opens with, less every line that is a comment alone."""
-    code = script.split("\n(() => {\n", 1)[1]
-    return [line.strip() for line in code.splitlines() if not line.strip().startswith("//")]
+    """A script's lines of code with their spaces folded outside strings: what follows
+    the comment the file opens with, less every line that is a comment alone."""
+    code = folded(script).split("\n(() => {\n", 1)[1]
+    return [line for line in code.splitlines() if not line.startswith("//")]
 
 
 def naming(lines: list[str], name: str) -> list[str]:
@@ -642,16 +658,18 @@ def naming(lines: list[str], name: str) -> list[str]:
 def press_problems(script: str) -> list[str]:
     """What is wrong with a script's text against the pinned text of her press and the
     neutral state. Empty when each pinned block stands exactly once and each name is used
-    in the pinned lines alone."""
+    in the pinned lines alone. A block and the script are compared with the spaces of
+    their code folded outside strings, and a block is counted only where it starts a line."""
+    whole = folded(script)
     problems = [
-        f"{name} stands {script.count(text)} times"
+        f"{name} stands {whole.count(pinned(text))} times"
         for name, text in (
             ("the press", THE_PRESS),
             ("the neutral state", THE_NEUTRAL_STATE),
             ("the status check", THE_STATUS_KNOWN),
             ("the request", THE_REQUEST),
         )
-        if script.count(text) != 1
+        if whole.count(pinned(text)) != 1
     ]
     lines = lines_of(script)
     for line in (*ASKED, STARTS, CODE, *LATE):
@@ -779,7 +797,12 @@ def test_the_script_holds_the_pinned_press_and_neutral_state() -> None:
 
 @pytest.mark.parametrize("name", sorted(BREAKS))
 def test_the_pinned_text_refuses_each_way_to_undo_it(name: str) -> None:
-    before, after = BREAKS[name]
-    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    """The script, the text before and the text after are each compared with the spaces of
+    their code folded outside strings; the script as it is gives no problem. A text before
+    that starts with a line's indentation is looked for at the start of a line."""
+    start = line_start(BREAKS[name][0])
+    before, after = (start + spaces_folded(text) for text in BREAKS[name])
+    script = folded(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
+    assert press_problems(script) == [], name
     assert script.count(before) == 1, name
     assert press_problems(script.replace(before, after)) != [], name
