@@ -5,7 +5,8 @@
 This store is opened only where the check-in is served: with ``BLOSSOM_CHECK_IN`` on, on
 the household's database file, or with ``BLOSSOM_CHECK_IN_TRIAL`` on, on the database file
 of the trial's sample week. It keeps the key reminders are signed with, the
-one device she enrolled, each day's reminder mark and check-in version, the day's check-in
+one device she enrolled, the enrollment version, a number that every enrollment raises and
+no stop lowers, each day's reminder mark and check-in version, the day's check-in
 record, each save's key with a digest of the answers its card held, the one row a save
 wrote with the two statuses that stood after it and whether it keeps its homework on that
 day's list, the last sends and their answers, and the time before which her sign-ins have
@@ -131,6 +132,12 @@ TABLES: Final = (
     CREATE TABLE IF NOT EXISTS check_in_switches (
         name TEXT PRIMARY KEY,
         value TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS check_in_enrollment (
+        slot INTEGER PRIMARY KEY CHECK (slot = 1),
+        version INTEGER NOT NULL
     )
     """,
 )
@@ -353,16 +360,19 @@ class CheckInStore:
         """Enroll this device, decided by the row read in the same transaction that writes.
 
         With none enrolled it is kept, ``ENROLLED``. When it is the one enrolled already,
-        ``KEPT``: nothing is written when its keys are the same, and otherwise only its
-        keys are, so its enrolled time and the time of its last test stay. When another
-        device is enrolled and ``replace`` is false, ``OTHER``, and nothing is written.
-        When another is enrolled and ``replace`` is true, that one is removed and this one
-        kept with no test yet, ``REPLACED``."""
+        ``KEPT``: nothing of the device is written when its keys are the same, and otherwise
+        only its keys are, so its enrolled time and the time of its last test stay. When
+        another device is enrolled and ``replace`` is false, ``OTHER``, and nothing is
+        written. When another is enrolled and ``replace`` is true, that one is removed and
+        this one kept with no test yet, ``REPLACED``. Every outcome but ``OTHER`` adds one
+        to the enrollment version in the same transaction, ``KEPT`` with the same keys
+        too."""
         device = Device(device_id_of(endpoint), endpoint, p256dh, auth, now, None)
 
         def work() -> Enrollment:
             standing = self._device()
             if standing is not None and standing.device_id == device.device_id:
+                self._advance()
                 if (standing.p256dh, standing.auth) == (p256dh, auth):
                     return Enrollment(Enrolled.KEPT, standing)
                 self._connection.execute(
@@ -379,6 +389,7 @@ class CheckInStore:
                 return Enrollment(Enrolled.KEPT, rekeyed)
             if standing is not None and not replace:
                 return Enrollment(Enrolled.OTHER, standing)
+            self._advance()
             self._connection.execute("DELETE FROM check_in_device")
             self._connection.execute(
                 "INSERT INTO check_in_device VALUES (1, ?, ?, ?, ?, ?, NULL)",
@@ -404,6 +415,40 @@ class CheckInStore:
                 ).rowcount
                 > 0
             )
+        )
+
+    def enrollment(self) -> int:
+        """The enrollment version: 0 before any enrollment that kept a device, and one more
+        after each. A stop leaves it as it is, so no version is ever used twice."""
+        with self._lock:
+            return self._version()
+
+    def stop_at(self, device_id: str, version: int) -> bool:
+        """Remove the enrolled device only if it is the one named and ``version`` is the
+        current enrollment version, both read in the transaction that removes it. False,
+        with nothing removed, otherwise."""
+
+        def work() -> bool:
+            if self._version() != version:
+                return False
+            removed = self._connection.execute(
+                "DELETE FROM check_in_device WHERE device_id=?", (device_id,)
+            )
+            return removed.rowcount > 0
+
+        return self._write(work)
+
+    def _version(self) -> int:
+        """The enrollment version as its one row holds it, 0 when the row is not there."""
+        row = self._connection.execute("SELECT version FROM check_in_enrollment").fetchone()
+        return 0 if row is None else int(row["version"])
+
+    def _advance(self) -> None:
+        """Add one to the enrollment version inside the caller's transaction. The row is
+        made at 1 the first time and never removed."""
+        self._connection.execute(
+            "INSERT INTO check_in_enrollment (slot, version) VALUES (1, 1) "
+            "ON CONFLICT (slot) DO UPDATE SET version = version + 1"
         )
 
     def test_allowed(self, now: datetime) -> bool:

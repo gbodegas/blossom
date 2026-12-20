@@ -118,13 +118,18 @@ SET_FROM_THE_ANSWER = """\
       // one. No answer in time, a request that fails, any answer but the
       // status itself, and a status whose flags are not both true or false or
       // that says this device while none is enrolled leave nothing known of
-      // this device. Each answer drawn here uses kept up, if any.
+      // this device. Each answer drawn here uses kept up, if any. Each answer
+      // that says what this device's reminders are keeps the enrollment it
+      // gives for this device, or none, before anything is drawn, also when
+      // the part already shows that state.
       const status = await within(statusAt(place.dataset.status));
       if (asked !== turn || pressing) return;
       const live = kept.at === presses;
       kept.at = -1;
       if (!status) return neutral();
       if (!known(status)) return neutral();
+      enrollment =
+        status.this_device && Number.isInteger(status.enrollment) ? status.enrollment : null;
       if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
       else redraw("off");
       if (live) say(shows === "off" ? kept.text : words[shows === "mine" ? "on" : "other"]);
@@ -146,7 +151,10 @@ part showed before. Only the last asking's answer, with no press on its way, use
 sentence a superseded stop kept, and only while no press of hers came since: an answer that
 leaves nothing known draws the neutral state and says it no more; one that says none is
 enrolled says the press's sentence after drawing; one that says a device is enrolled says
-that state's sentence, also when the state was already shown."""
+that state's sentence, also when the state was already shown. Every answer that is the last
+asking's, with no press on its way, and says what this device's reminders are keeps the
+enrollment it gives for this device, or none, before anything is drawn, also when the state
+was already shown; any other answer keeps the one held."""
 ASKED_WITHIN_THE_WAIT = """\
   const within = (asked) =>
     Promise.race([
@@ -174,7 +182,7 @@ DEVICE_ON_EACH_PRESS = (
     'headers: { ...device, "Content-Type": "application/json", Accept: "application/json" },',
     'if (testButton) testButton.addEventListener("click", test);',
     "const answer = await post(words.test);",
-    "const answer = await post(words.stop);",
+    "const answer = await guarded(post(words.stop, null, () => true, against));",
 )
 """The lines that put this device's header on a test press and on a Stop press."""
 ENROLLS = (
@@ -243,6 +251,24 @@ LIST_TURN = (
 )
 """Every line that names the count of her list's askings, in order: made, raised once at an
 asking, read then, and compared when the answer comes."""
+LIST_SHOWN_AGAIN = """\
+  window.addEventListener("pageshow", listBadge);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") listBadge();
+  });
+"""
+"""Her list asking the status again when it is shown again and when it comes back into view,
+as exact text."""
+LIST_IN_VIEW_AGAIN = 'if (document.visibilityState === "visible") listBadge();'
+"""The line that asks her list's status when the list comes back into view."""
+LIST_ASKING = (
+    "const listBadge = async () => {",
+    "listBadge();",
+    'window.addEventListener("pageshow", listBadge);',
+    LIST_IN_VIEW_AGAIN,
+)
+"""Every line that names her list's status asking, in order: where it is made, a page of the
+check-in put in place, the list shown again, and the list back in view."""
 BARE_REMIND = re.compile(r'(?<![\w.$"-])remind(?![\w"-])')
 """The enrolling function's name standing alone: not a property, a word of a longer name
 or text between quotes."""
@@ -328,6 +354,45 @@ BREAKS = {
         "      if (!status) return neutral();\n"
         "      if (!known(status)) return neutral();\n"
         "      kept.at = -1;\n",
+    ),
+    "the enrollment kept from an answer before it is known to be the last asking's": (
+        "      const status = await within(statusAt(place.dataset.status));\n"
+        "      if (asked !== turn || pressing) return;\n"
+        "      const live = kept.at === presses;\n"
+        "      kept.at = -1;\n"
+        "      if (!status) return neutral();\n"
+        "      if (!known(status)) return neutral();\n"
+        "      enrollment =\n"
+        "        status.this_device && Number.isInteger(status.enrollment)"
+        " ? status.enrollment : null;\n",
+        "      const status = await within(statusAt(place.dataset.status));\n"
+        "      enrollment =\n"
+        "        status && status.this_device && Number.isInteger(status.enrollment)"
+        " ? status.enrollment : null;\n"
+        "      if (asked !== turn || pressing) return;\n"
+        "      const live = kept.at === presses;\n"
+        "      kept.at = -1;\n"
+        "      if (!status) return neutral();\n"
+        "      if (!known(status)) return neutral();\n",
+    ),
+    "the enrollment kept only when the part's state changes": (
+        "      enrollment =\n"
+        "        status.this_device && Number.isInteger(status.enrollment)"
+        " ? status.enrollment : null;\n"
+        '      if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");\n'
+        '      else redraw("off");\n',
+        "      const was = shows;\n"
+        '      if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");\n'
+        '      else redraw("off");\n'
+        "      if (shows !== was) {\n"
+        "        enrollment =\n"
+        "          status.this_device && Number.isInteger(status.enrollment)"
+        " ? status.enrollment : null;\n"
+        "      }\n",
+    ),
+    "her list not asked when it comes back into view": (
+        '    if (document.visibilityState === "visible") listBadge();\n',
+        "",
     ),
 }
 """Changes to the script's text that each undo one of the four behaviors, or the way a
@@ -438,6 +503,13 @@ def press_problems(script: str) -> list[str]:
     counting = [line for line in lines if re.search(r"\blistTurn\b", line)]
     if counting != list(LIST_TURN):
         problems.append(f"her list's askings are counted in {counting!r}")
+    if script.count(LIST_SHOWN_AGAIN) != 1:
+        problems.append(f"{LIST_SHOWN_AGAIN!r} stands {script.count(LIST_SHOWN_AGAIN)} times")
+    if lines.count(LIST_IN_VIEW_AGAIN) != 1:
+        problems.append(f"{LIST_IN_VIEW_AGAIN!r} stands {lines.count(LIST_IN_VIEW_AGAIN)} times")
+    listing = [line for line in lines if re.search(r"\blistBadge\b", line)]
+    if listing != list(LIST_ASKING):
+        problems.append(f"her list's status is asked in {listing!r}")
     if script.count("fetch(") != 3:
         problems.append("a request is made outside the status, a press and a page's send")
     if "status && status.badge" in script:

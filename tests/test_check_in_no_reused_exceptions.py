@@ -54,6 +54,7 @@ CHECK_IN_MODULES: Final = (
     "test_check_in_script_lines",
     "test_check_in_sends",
     "test_check_in_sign_in",
+    "test_check_in_stop_order",
     "test_check_in_stopped_week_and_style",
     "test_check_in_store",
     "test_check_in_trial_launcher",

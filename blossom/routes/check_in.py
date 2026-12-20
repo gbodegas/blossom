@@ -293,6 +293,12 @@ REMINDERS_ANCHOR: Final = "reminders"
 DEVICE_HEADER: Final = "X-Check-In-Device"
 """The header a page's script names its own device in: the SHA-256 of its push endpoint."""
 DEVICE_ID: Final = re.compile(r"[0-9a-f]{64}")
+ENROLLMENT_HEADER: Final = "X-Check-In-Enrollment"
+"""The header a Stop press of the page's script names, beside its device, the enrollment
+version the press was made against: the one the last status answer for this device gave."""
+ENROLLMENT_VERSION: Final = re.compile(r"[0-9]{1,18}")
+"""The shape of an enrollment version a Stop may name: a decimal number of at most 18
+digits. Any other header names none."""
 SUBSCRIPTION_LIMIT: Final = 4096
 """The most bytes a subscription's JSON may be."""
 SUBSCRIPTION_FIELDS: Final = frozenset({"endpoint", "p256dh", "auth"})
@@ -365,6 +371,9 @@ NOT_THE_DEVICE: Final = "not_the_device"
 """Why a test or a Stop did nothing: its press did not name the enrolled device."""
 NONE_ENROLLED: Final = "none_enrolled"
 """What a Stop came to when no device was enrolled."""
+OLDER_ENROLLMENT: Final = "older_enrollment"
+"""Why a Stop from the enrolled device did nothing: it named no enrollment version, or one
+that is not the current one."""
 STOPPED_MARK: Final = "stopped"
 """What a Stop that removed the device came to, and the word her week's address carries
 to say reminders are off."""
@@ -1672,6 +1681,7 @@ def status_now(state: ApplicationState, asking: str | None) -> dict[str, object]
         "version": found.day.version,
         "enrolled": found.device is not None,
         "this_device": this_device,
+        "enrollment": kept(state).enrollment() if this_device else None,
         "pending": pending(found.check_in, checked_in=found.checked_in),
         "checked_in": found.checked_in,
         "block": block,
@@ -1688,10 +1698,11 @@ def status_now(state: ApplicationState, asking: str | None) -> dict[str, object]
 async def check_in_status(request: Request, state: State) -> JSONResponse:
     """What her page's script asks for on load and when the page comes back into view: the
     day and its check-in version, whether a device is enrolled and whether it is this one,
-    whether a check-in is pending, whether she is checked in, the check-in's place on her
-    week as that page draws it, and the badge. The badge is 1 only by the rule and
-    only for the enrolled device: a refresh never raises it, and any other device, or one
-    that names no subscription, is answered 0."""
+    the enrollment version when it is this one and null otherwise, whether a check-in is
+    pending, whether she is checked in, the check-in's place on her week as that page draws
+    it, and the badge. The badge is 1 only by the rule and only for the enrolled device: a
+    refresh never raises it, and any other device, or one that names no subscription, is
+    answered 0."""
     asking = asking_of(request)
     async with state.decision_lock:
         answer = await worker_to_the_end(lambda: status_now(state, asking))
@@ -2202,12 +2213,21 @@ def is_enrolled(device: Device, asking: str | None) -> bool:
     return asking is not None and compare_digest(asking, device.device_id)
 
 
-def reminders_stopped(state: ApplicationState, asking: str | None) -> str:
+def version_of(request: Request) -> int | None:
+    """The enrollment version a request names in its header, or ``None`` when it names none
+    or the header is not a decimal number of at most 18 digits."""
+    header = request.headers.get(ENROLLMENT_HEADER, "")
+    return int(header) if ENROLLMENT_VERSION.fullmatch(header) else None
+
+
+def reminders_stopped(state: ApplicationState, asking: str | None, version: int | None) -> str:
     """A Stop press under the decision lock, in one reading: ``NONE_ENROLLED`` when no
     device is enrolled, ``NOT_THE_DEVICE`` when the press did not name the enrolled one,
-    and nothing is changed by either; otherwise the device is removed, only if it is
-    still the one named, and the answer is ``STOPPED_MARK``. A refusal is logged by its
-    kind alone."""
+    ``OLDER_ENROLLMENT`` when it named the enrolled one but no enrollment version or one
+    that is not the current one, and nothing is changed by any of them; otherwise the
+    device is removed, only if it is still the one named and the version is still the
+    current one, and the answer is ``STOPPED_MARK``. A refusal is logged by its kind
+    alone, never by the version named."""
     store = kept(state)
     device = store.device()
     if device is None:
@@ -2215,22 +2235,28 @@ def reminders_stopped(state: ApplicationState, asking: str | None) -> str:
     if asking is None or not is_enrolled(device, asking):
         logger.info("a check-in stop was refused: not from the enrolled device")
         return NOT_THE_DEVICE
-    store.stop_if(asking)
+    if version is None or not store.stop_at(asking, version):
+        logger.info("a check-in stop was refused: not for the current enrollment")
+        return OLDER_ENROLLMENT
     return STOPPED_MARK
 
 
 @hers.post("/stop", include_in_schema=False)
 async def stop(request: Request, state: State) -> Response:
     """Her "Stop reminders" press, which only the enrolled device carries out. The page's
-    script names its device in a header and is answered in JSON: reminders are off when
-    that device was the enrolled one, or when none was; any other press, 403, changes
-    nothing. A form's press names no device, so it never stops: it is sent back to her
-    week, which says reminders were not stopped and how to stop them, or that they are
-    off when no device is enrolled."""
+    script names its device in a header, and in a second one the enrollment version the
+    press was made against, and is answered in JSON: reminders are off when that device
+    was the enrolled one at that version, or when none was enrolled; a press from the
+    enrolled device that names no version, or one that is not the current one, is
+    answered that reminders are on for this device, 409, and changes nothing; any other
+    press, 403, changes nothing. A form's press names no device, so it never stops: it is
+    sent back to her week, which says reminders were not stopped and how to stop them, or
+    that they are off when no device is enrolled."""
     page = wants_a_page(request)
     asking = None if page else asking_of(request)
+    version = None if page else version_of(request)
     async with state.decision_lock:
-        came_to = await worker_to_the_end(lambda: reminders_stopped(state, asking))
+        came_to = await worker_to_the_end(lambda: reminders_stopped(state, asking, version))
     if page:
         mark = STOPPED_MARK if came_to == NONE_ENROLLED else NOT_STOPPED_MARK
         return RedirectResponse(
@@ -2239,6 +2265,8 @@ async def stop(request: Request, state: State) -> Response:
         )
     if came_to == NOT_THE_DEVICE:
         return JSONResponse({"said": STOP_REFUSED}, status_code=status.HTTP_403_FORBIDDEN)
+    if came_to == OLDER_ENROLLMENT:
+        return JSONResponse({"said": ON}, status_code=status.HTTP_409_CONFLICT)
     return JSONResponse({"said": OFF})
 
 

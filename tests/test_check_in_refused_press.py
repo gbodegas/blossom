@@ -20,7 +20,8 @@ READ_FROM_THE_ANSWER = """\
           code: answer.status,
           refused:
             Boolean(read.said) &&
-            (answer.status === 403 || (answer.status === 409 && read.said === words.off)),
+            (answer.status === 403 ||
+              (answer.status === 409 && (read.said === words.off || read.said === words.on))),
           said: read.said || words.failed,
         };
       } catch (error) {
@@ -28,9 +29,10 @@ READ_FROM_THE_ANSWER = """\
       }
 """
 """What a press comes to, as exact text: refused only when the server gave a sentence with
-a 403, or with a 409 that says reminders are off here, and never when the press itself
-failed: a 409 for a message that could not be made keeps its sentence. The answer's code
-rides along for her press of Remind, and a test or a stop never reads it."""
+a 403, or with a 409 that says reminders are off here, or, for a Stop that named no
+enrollment or one that is not the current one, on here, and never when the press itself failed: a
+409 for a message that could not be made keeps its sentence. The answer's code rides along
+for her press of Remind, and a test or a stop never reads it."""
 AFTER_A_REFUSAL = """\
     const afterRefusal = () => {
       shows = "refused";
@@ -59,7 +61,7 @@ asked before it or while it is on its way is never drawn after its answer. An an
 comes after a newer press of Remind, Send a test or Stop is left alone before the turn
 moves: nothing is said, followed or hidden."""
 THE_STOP_PRESS = """\
-      const answer = await post(words.stop);
+      const answer = await guarded(post(words.stop, null, () => true, against));
       if (counted !== presses && !answer.ok) return;
       if (reminds !== remindsAtStop) return superseded();
       turn += 1;
@@ -117,12 +119,20 @@ BREAKS = {
         "      say(answer.said);\n      afterRefusal();\n    };\n",
     ),
     "a successful answer taken as a refusal": (
-        "(answer.status === 403 || (answer.status === 409 && read.said === words.off)),",
+        "(answer.status === 403 ||\n"
+        "              (answer.status === 409 && (read.said === words.off"
+        " || read.said === words.on))),",
         "(true),",
     ),
     "a message that could not be made taken as a refusal": (
-        "(answer.status === 403 || (answer.status === 409 && read.said === words.off)),",
+        "(answer.status === 403 ||\n"
+        "              (answer.status === 409 && (read.said === words.off"
+        " || read.said === words.on))),",
         "(answer.status === 403 || answer.status === 409),",
+    ),
+    "a stop naming an older enrollment not taken as a refusal": (
+        "(answer.status === 409 && (read.said === words.off || read.said === words.on))),",
+        "(answer.status === 409 && read.said === words.off)),",
     ),
     "the refusal sentence kept on a failed asking after a refusal": (
         "if (!status) return neutral();",
@@ -176,7 +186,8 @@ def refusal_problems(script: str) -> list[str]:
 
 def test_a_refused_press_hides_both_controls_then_asks_the_status_once() -> None:
     """Closed world, as exact text: a 403 that carries a sentence, or a 409 whose sentence
-    says reminders are off here, is a refusal; its sentence is said, both controls are
+    says reminders are off here, or on here for a Stop that named no enrollment or one that
+    is not the current one, is a refusal; its sentence is said, both controls are
     hidden before the status is asked, the status is asked once through the function a
     page shown again asks with, and an asking with no answer draws the neutral state."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")

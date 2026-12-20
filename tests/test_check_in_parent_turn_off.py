@@ -171,7 +171,9 @@ def test_the_household_configuration_refuses_another_phone_and_a_parent_turns_of
         # A itself tests and stops, then enrolls again.
         assert client.post(f"{HOME}/test", headers=named(PHONE_A)).status_code == 200
         assert [request.endpoint for request in transport.sent] == [PHONE_A]
-        assert client.post(f"{HOME}/stop", headers=named(PHONE_A)).json() == {"said": routes.OFF}
+        current = {routes.ENROLLMENT_HEADER: str(kept(client).enrollment())}
+        stop = client.post(f"{HOME}/stop", headers={**named(PHONE_A), **current})
+        assert stop.json() == {"said": routes.OFF}
         assert enrolled(client) is None
         remind(client, PHONE_A)
 
