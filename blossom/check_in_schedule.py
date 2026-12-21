@@ -320,6 +320,12 @@ def outcome_line(day: date, outcome: str) -> str:
     return f"check-in reminder {day.isoformat()}: {outcome}"
 
 
+def _failed(error: Exception) -> str:
+    """The outcome of a tick that raised ``error``, by its kind alone: an error's words can
+    hold an address or a title."""
+    return f"failed: {type(error).__name__}"
+
+
 class Reminders:
     """The evening reminder's schedule for one process.
 
@@ -336,6 +342,12 @@ class Reminders:
     every tick that could act on them, so a restart forgets neither. With the check-in
     off, or on any start but the household's own, a tick reads nothing, evaluates
     nothing and says nothing.
+
+    Nothing is evaluated without a read of the kept sends that succeeded. A read that
+    fails is said once a household day and tried again at each tick while the window is
+    open; from the close on, a process whose reads failed reads no more that day. The
+    window is asked once more on the time read after the kept sends are, so a tick that
+    began before the close does not evaluate after it.
     """
 
     def __init__(
@@ -366,6 +378,8 @@ class Reminders:
         self._settled = False
         self._retried = False
         self._said = False
+        self._unread = False
+        self._no_clock = False
 
     def _facts(self, made: int, refused: datetime | None) -> DayFacts:
         """The facts of this tick, with the hand-overs as given."""
@@ -381,16 +395,50 @@ class Reminders:
 
     async def tick(self) -> None:
         """Do what the rule says at this instant. An ordinary error raised on the way is
-        logged as ``failed`` with the name of its class alone, and is not raised."""
-        now = self._clock().astimezone(self._zone)
+        logged as ``failed`` with the name of its class alone, and is not raised.
+
+        A clock that cannot be read ends the tick with one such line, under the last day
+        this process read, or under none before it read any; while the clock stays
+        unread the line is not written again."""
+        try:
+            now = self._clock().astimezone(self._zone)
+        except Exception as error:
+            if not self._no_clock:
+                self._no_clock = True
+                known = "" if self._day is None else f" {self._day.isoformat()}"
+                line = f"check-in reminder{known}: {_failed(error)}"
+                logger.warning(line)
+            return
+        self._no_clock = False
         day = now.date()
         if day != self._day:
             self._day, self._settled, self._retried, self._said = day, False, False, False
+            self._unread = False
         try:
             await self._act(now, day)
         except Exception as error:
-            # By its kind alone: an error's words can hold an address or a title.
-            logger.warning(outcome_line(day, f"failed: {type(error).__name__}"))
+            logger.warning(outcome_line(day, _failed(error)))
+
+    async def _read(self, day: date, *, closed: bool) -> Sequence[HandOver] | None:
+        """The reminders kept as handed over, or ``None`` when they are not to be had.
+
+        A read that fails is said once a household day, as ``failed``, and settles
+        nothing while the window is open, so the next tick reads again. At the close
+        and after it, a process whose reads have failed today reads no more: the day
+        is settled, with the one line already written, or with that line when the
+        first read it tries is after the close. Nothing is evaluated on a failed read.
+        """
+        if closed and self._unread:
+            self._settled = True
+            return None
+        try:
+            return await self._hand_overs()
+        except Exception as error:
+            self._settled = self._settled or closed
+            if not self._unread:
+                self._unread = True
+                logger.warning(outcome_line(day, _failed(error)))
+            return None
 
     async def _act(self, now: datetime, day: date) -> None:
         """One tick's work, for a day whose flags are current."""
@@ -407,7 +455,13 @@ class Reminders:
             return
         if first is Step.DONE and now.time() >= CLOSES:
             return
-        made, refused = hand_overs_on(day, self._zone, await self._hand_overs())
+        kept = await self._read(day, closed=now.time() >= CLOSES)
+        if kept is None:
+            return
+        made, refused = hand_overs_on(day, self._zone, kept)
+        # Asked on the time as it is after the read, which may have waited: a tick that
+        # began before the close and reads across it evaluates nothing.
+        now = self._clock().astimezone(self._zone)
         found = step(now, self._facts(made, refused))
         if found is Step.EVALUATE or found is Step.RETRY:
             # Settled before the evaluation, so one that fails is not asked for again.

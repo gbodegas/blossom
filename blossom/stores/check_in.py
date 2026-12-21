@@ -718,11 +718,14 @@ class CheckInStore:
 
     def record_send(self, kind: str, via: str, now: datetime, expires_at: datetime) -> int:
         """Keep one send and what carries it, its answer ``unknown`` until one is recorded,
-        and return its id. Only the newest ``SENDS_KEPT`` stay."""
+        and return its id. Only the newest ``SENDS_KEPT`` of its kind stay."""
         return self._write(lambda: self._record_send(kind, via, now, expires_at))
 
     def _record_send(self, kind: str, via: str, now: datetime, expires_at: datetime) -> int:
-        """The statements that keep one send, inside the caller's transaction; its id."""
+        """The statements that keep one send, inside the caller's transaction; its id. The
+        oldest sends of the same kind leave, and no send of another kind does: a test
+        message never takes a reminder's place among the sends kept, nor a reminder a
+        test's."""
         self._connection.execute(
             "INSERT INTO check_in_sends (sent_at, kind, via, answer, reason, expires_at) "
             "VALUES (?, ?, ?, ?, NULL, ?)",
@@ -730,9 +733,9 @@ class CheckInStore:
         )
         made = self._connection.execute("SELECT MAX(send_id) FROM check_in_sends").fetchone()
         self._connection.execute(
-            "DELETE FROM check_in_sends WHERE send_id NOT IN "
-            "(SELECT send_id FROM check_in_sends ORDER BY send_id DESC LIMIT ?)",
-            (SENDS_KEPT,),
+            "DELETE FROM check_in_sends WHERE kind=? AND send_id NOT IN "
+            "(SELECT send_id FROM check_in_sends WHERE kind=? ORDER BY send_id DESC LIMIT ?)",
+            (kind, kind, SENDS_KEPT),
         )
         return int(made[0])
 
@@ -808,10 +811,20 @@ class CheckInStore:
         self._write(work)
 
     def sends(self) -> list[Send]:
-        """The sends kept, newest first."""
+        """The newest ``SENDS_KEPT`` sends of any kind, newest first."""
         with self._lock:
             rows = self._connection.execute(
                 "SELECT * FROM check_in_sends ORDER BY send_id DESC LIMIT ?", (SENDS_KEPT,)
+            ).fetchall()
+        return [send_from(row) for row in rows]
+
+    def sends_of(self, kind: str) -> list[Send]:
+        """The sends of one ``kind`` that are kept, newest first: ``SENDS_KEPT`` at most,
+        however many of another kind were kept after them."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM check_in_sends WHERE kind=? ORDER BY send_id DESC LIMIT ?",
+                (kind, SENDS_KEPT),
             ).fetchall()
         return [send_from(row) for row in rows]
 

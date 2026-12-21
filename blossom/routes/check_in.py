@@ -2449,15 +2449,17 @@ def reminders_of(state: ApplicationState) -> Reminders:
 
     Its time is the real clock's, read in the household's zone. The reminders handed over
     are read from the sends the store keeps, at each tick that could act on them, so what
-    a stopped process handed over or was refused is known to the one after it. An
+    a stopped process handed over or was refused is known to the one after it. They are
+    read by their kind, which the store keeps apart from the test messages, so no number
+    of test messages hides a reminder of the day and none counts as one. An
     evaluation is ``send_reminder`` for the day's reminder, with its rule, its lock and
     its kept send as they are for any other caller.
     """
     store = kept(state)
 
     async def hand_overs() -> list[HandOver]:
-        sends = await asyncio.to_thread(store.sends)
-        return [HandOver(send.sent_at, send.answer) for send in sends if send.kind == REMINDER]
+        sends = await asyncio.to_thread(store.sends_of, REMINDER)
+        return [HandOver(send.sent_at, send.answer) for send in sends]
 
     async def evaluate() -> Evaluated:
         transport = state.push_transport

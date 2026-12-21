@@ -219,6 +219,66 @@ def test_sends_keep_the_newest_twenty_and_their_answers(tmp_path: pathlib.Path) 
     store.close()
 
 
+def kept_rows(tmp_path: pathlib.Path) -> list[tuple[int, str]]:
+    """The id and the kind of every send row in the file, oldest first."""
+    with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as raw:
+        return raw.execute("SELECT send_id, kind FROM check_in_sends ORDER BY send_id").fetchall()
+
+
+@pytest.mark.parametrize("tests_after", [19, 40])
+def test_test_sends_never_push_a_reminder_out_of_the_kept_reminders(
+    tmp_path: pathlib.Path, tests_after: int
+) -> None:
+    """Two reminders, then more tests than are kept: the reading by kind still gives both
+    reminders with their answers, and the reading the pages use is the newest of any kind."""
+    store = opened(tmp_path)
+    first = store.record_send("reminder", "apple", NOW, NOW + timedelta(hours=1))
+    store.record_answer(first, "refused", "403 BadJwtToken")
+    again = NOW + timedelta(minutes=5)
+    second = store.record_send("reminder", "apple", again, again + timedelta(hours=1))
+    store.record_answer(second, "accepted", None)
+    tests = [
+        store.record_send("test", "simulated", NOW + timedelta(minutes=6 + count), NOW)
+        for count in range(tests_after)
+    ]
+    reminders = store.sends_of("reminder")
+    assert [(send.send_id, send.kind, send.answer) for send in reminders] == [
+        (second, "reminder", "accepted"),
+        (first, "reminder", "refused"),
+    ]
+    assert (reminders[0].sent_at, reminders[1].reason) == (again, "403 BadJwtToken")
+    newest = list(reversed([first, second, *tests]))[:SENDS_KEPT]
+    assert [send.send_id for send in store.sends()] == newest
+    assert [send.send_id for send in store.sends_of("test")] == list(reversed(tests))[:SENDS_KEPT]
+    assert store.sends_of("neither") == []
+    store.close()
+    # Kept in the file too: a store opened afresh reads the same two reminders.
+    store = opened(tmp_path)
+    assert [send.send_id for send in store.sends_of("reminder")] == [second, first]
+    store.close()
+
+
+def test_each_kind_keeps_its_newest_twenty_and_no_more(tmp_path: pathlib.Path) -> None:
+    """The file never holds more than ``SENDS_KEPT`` rows of a kind: the oldest reminder
+    leaves when a newer one is kept, and the oldest test when a newer test is."""
+    store = opened(tmp_path)
+    reminders = [
+        store.record_send("reminder", "apple", NOW + timedelta(minutes=count), NOW)
+        for count in range(SENDS_KEPT + 2)
+    ]
+    tests = [
+        store.record_send("test", "simulated", NOW + timedelta(hours=1, minutes=count), NOW)
+        for count in range(SENDS_KEPT + 5)
+    ]
+    assert [send.send_id for send in store.sends_of("reminder")] == list(reversed(reminders[2:]))
+    assert [send.send_id for send in store.sends_of("test")] == list(reversed(tests[5:]))
+    store.close()
+    assert kept_rows(tmp_path) == [
+        *((send_id, "reminder") for send_id in reminders[2:]),
+        *((send_id, "test") for send_id in tests[5:]),
+    ]
+
+
 def test_the_sweep_keeps_seven_days_and_removes_the_eighth(tmp_path: pathlib.Path) -> None:
     store = opened(tmp_path)
     path = tmp_path / "state.sqlite3"
@@ -435,8 +495,9 @@ def test_whose_mark_it_is_is_read_from_the_day_row_after_the_sends_are_pruned(
     b = begun(store, DAY)
     c = begun(store, after)
     for _ in range(SENDS_KEPT + 1):
-        store.record_send("test", "simulated", NOW, NOW + timedelta(minutes=1))
+        store.record_send("reminder", "simulated", NOW, NOW + timedelta(minutes=1))
     assert {a, b, c}.isdisjoint(send.send_id for send in store.sends())
+    assert {a, b, c}.isdisjoint(send.send_id for send in store.sends_of("reminder"))
 
     refused(store, a, DAY)
     assert mark_of(path, DAY) == (KEPT_NOW, b)

@@ -153,19 +153,42 @@ class Faked:
             launch=launch,
             days_off=DaysOff() if days_off is None else days_off,
             zone=ZONE,
-            clock=lambda: self.at,
+            clock=self._clock,
             hand_overs=self._hand_overs,
             evaluate=self._evaluate,
             sleep=self._sleep,
         )
 
     unreadable: Exception | None = None
+    stopped_clock: Exception | None = None
+    read_takes = timedelta(0)
+    """How far the clock moves while the hand-overs are read."""
+
+    def _clock(self) -> datetime:
+        if self.stopped_clock is not None:
+            raise self.stopped_clock
+        return self.at
 
     async def _hand_overs(self) -> Sequence[HandOver]:
         self.reads += 1
+        self.at += self.read_takes
         if self.unreadable is not None:
             raise self.unreadable
         return list(self.kept)
+
+    def evening(self, first: str, last: str) -> int:
+        """Tick every ``TICK_SECONDS`` from ``first`` through ``last``; how many ticks."""
+
+        async def ticked() -> int:
+            ticks = 0
+            self.at = local(first)
+            while self.at <= local(last):
+                await self.reminders.tick()
+                ticks += 1
+                self.at += timedelta(seconds=schedule.TICK_SECONDS)
+            return ticks
+
+        return asyncio.run(ticked())
 
     async def _evaluate(self) -> Evaluated:
         self.evaluations += 1
@@ -421,6 +444,140 @@ def test_a_retry_that_hands_nothing_over_is_not_asked_for_again(
     assert lines(caplog) == ["2026-12-14: not sent: checked in"]
 
 
+def test_a_retry_whose_evaluation_fails_is_not_asked_for_again(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    faked = Faked("17:36:00", answers=[RuntimeError(ENDPOINT)])
+    faked.kept = [HandOver(local("17:30:00"), "refused")]
+    for clock in ("17:36:00", "17:36:30", "17:41:00", "18:00:00", "18:29:59", "18:30:00"):
+        faked.tick(clock)
+    assert faked.evaluations == 1
+    assert lines(caplog) == ["2026-12-14: failed: RuntimeError"]
+
+
+def test_hand_overs_unreadable_all_evening_say_so_once_and_are_read_only_inside_the_window(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A whole evening to midnight on a store that never answers: one line, a read at each
+    tick from the opening up to the close, none after it, and nothing evaluated."""
+    faked = Faked("17:00:00")
+    faked.unreadable = sqlite3.OperationalError(ENDPOINT)
+    assert faked.evening("17:00:00", "23:59:30") == 840
+    # The window's ticks are 17:30:00 through 18:29:30, two a minute for an hour.
+    assert (faked.evaluations, faked.reads) == (0, 120)
+    assert lines(caplog) == ["2026-12-14: failed: OperationalError"]
+    assert ENDPOINT not in caplog.text
+    # The store answering after the close changes nothing: the day is settled.
+    faked.unreadable = None
+    faked.tick("23:59:59")
+    assert (faked.evaluations, faked.reads, len(lines(caplog))) == (0, 120, 1)
+
+
+def test_a_start_after_the_close_that_cannot_read_says_so_once_and_reads_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    faked = Faked("18:30:00")
+    faked.unreadable = sqlite3.OperationalError(ENDPOINT)
+    assert faked.evening("18:30:00", "23:59:30") == 660
+    faked.unreadable = None
+    faked.tick("23:59:59")
+    assert (faked.evaluations, faked.reads) == (0, 1)
+    assert lines(caplog) == ["2026-12-14: failed: OperationalError"]
+
+
+def test_a_later_failed_read_the_same_day_is_not_said_again_and_a_new_day_says_its_own(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    refused = Evaluated(rules.SEND, "refused", APPLE, "403 BadJwtToken")
+    faked = Faked("17:30:00", answers=[refused, Evaluated(rules.SEND, "accepted", APPLE)])
+    faked.unreadable = sqlite3.OperationalError(ENDPOINT)
+    faked.tick()
+    faked.tick("17:30:30")
+    assert (faked.evaluations, faked.reads) == (0, 2)
+    # Read at last, the day is evaluated; a read that fails while the retry waits says
+    # nothing more, and the retry is made when the store answers again.
+    faked.unreadable = None
+    faked.tick("17:31:00")
+    faked.kept = [HandOver(local("17:31:00"), "refused")]
+    faked.unreadable = KeyError("gone")
+    faked.tick("17:36:00")
+    assert faked.evaluations == 1
+    faked.unreadable = None
+    faked.tick("17:36:30")
+    assert faked.evaluations == 2
+    tomorrow = TODAY + timedelta(days=1)
+    faked.unreadable = KeyError("gone")
+    faked.tick("17:30:00", tomorrow)
+    faked.tick("17:30:30", tomorrow)
+    assert lines(caplog) == [
+        "2026-12-14: failed: OperationalError",
+        "2026-12-14: refused (apple, 403)",
+        "2026-12-14: sent (apple)",
+        "2026-12-15: failed: KeyError",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kept", "words"),
+    [
+        ([], ["2026-12-14: window missed"]),
+        ([HandOver(local("18:20:00"), "refused")], []),
+    ],
+    ids=["nothing handed over", "a retry due"],
+)
+def test_a_tick_that_reaches_the_close_while_it_reads_hands_nothing_over(
+    caplog: pytest.LogCaptureFixture, kept: list[HandOver], words: list[str]
+) -> None:
+    """The window is asked again on the time read after the hand-overs are, so a tick that
+    began before the close and read across it evaluates nothing."""
+    faked = Faked("18:29:59.900000")
+    faked.kept = kept
+    faked.read_takes = timedelta(milliseconds=100)
+    faked.tick()
+    assert faked.at == local("18:30:00")
+    assert (faked.evaluations, faked.reads, lines(caplog)) == (0, 1, words)
+    faked.tick("18:30:30")
+    assert (faked.evaluations, lines(caplog)) == (0, words)
+
+
+def test_a_tick_that_ends_its_read_an_instant_before_the_close_still_evaluates(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    faked = Faked("18:29:59.800000")
+    faked.read_takes = timedelta(microseconds=199999)
+    faked.tick()
+    assert faked.at == local("18:29:59.999999")
+    assert (faked.evaluations, lines(caplog)) == (1, ["2026-12-14: not sent: no device"])
+
+
+def test_a_clock_that_cannot_be_read_says_so_once_and_the_task_lives(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Before any day is known the line names none; after one is, it names the last day
+    read. Either way it is said once until the clock answers again."""
+    faked = Faked("17:29:00")
+    faked.stopped_clock = OSError(ENDPOINT)
+    faked.tick()
+    faked.tick()
+    assert [record.getMessage() for record in caplog.records] == [
+        "check-in reminder: failed: OSError"
+    ]
+    assert caplog.records[0].levelno == logging.WARNING
+    assert ENDPOINT not in caplog.text
+    caplog.clear()
+    # A tick at 17:29:00, then two with no clock, then one at 17:30:30, which evaluates:
+    # no tick raised, so the task that makes them goes on.
+    faked.stopped_clock = None
+    faked.tick()
+    faked.stopped_clock = OSError(ENDPOINT)
+    faked.tick()
+    faked.tick()
+    faked.stopped_clock = None
+    faked.tick("17:30:30")
+    assert faked.evaluations == 1
+    assert lines(caplog) == ["2026-12-14: failed: OSError", "2026-12-14: not sent: no device"]
+
+
 # The task over a running household server and its real send path.
 
 
@@ -616,6 +773,71 @@ def test_two_refusals_are_the_days_last_word(
             server.tick(server.restarted(), clock)
         assert (len(transport.sent), server.hand_overs()) == (2, 2)
     assert lines(caplog) == ["2026-12-14: refused (apple, 403)", "2026-12-14: refused (apple, 410)"]
+
+
+def keep_tests(server: Server, count: int, first: str) -> None:
+    """Keep ``count`` test messages as accepted, a second apart from ``first`` on."""
+    for place in range(count):
+        at = local(first) + timedelta(seconds=place)
+        send_id = server.store.begin_send(
+            routes.TEST, SIMULATED, at, at + timedelta(minutes=1), day=None
+        )
+        server.store.record_answer(send_id, "accepted", None)
+
+
+@pytest.mark.parametrize("tests_after", [19, 40])
+def test_two_refusals_then_many_test_messages_then_a_restart_hand_nothing_more_over(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture, tests_after: int
+) -> None:
+    """Test messages fill the sends the pages show; the day's two reminders are still
+    read by a process started after them, so there is no third."""
+    transport = Scripted(REFUSED, REFUSED, ACCEPTED)
+    with started(tmp_path) as server:
+        server.enroll()
+        server.carried_by(transport)
+        server.tick(server.restarted(), "17:30:00")
+        server.tick(server.restarted(), "17:35:00")
+        assert len(transport.sent) == 2
+        assert server.store.day(TODAY).reminded_at is None
+        keep_tests(server, tests_after, "17:36:00")
+        assert server.hand_overs() == max(0, 20 - tests_after)
+        for clock in ("17:56:00", "18:20:00", "18:29:59", "18:30:00"):
+            server.tick(server.restarted(), clock)
+        assert len(transport.sent) == 2
+    assert lines(caplog) == ["2026-12-14: refused (apple, 403)"] * 2
+
+
+def test_an_accepted_reminder_then_forty_test_messages_then_a_restart_is_already_reminded(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    transport = Scripted(ACCEPTED, ACCEPTED)
+    with started(tmp_path) as server:
+        server.enroll()
+        server.carried_by(transport)
+        server.tick(server.restarted(), "17:30:00")
+        keep_tests(server, 40, "17:31:00")
+        assert server.hand_overs() == 0
+        for clock in ("18:00:00", "18:29:59", "18:30:00"):
+            server.tick(server.restarted(), clock)
+        assert len(transport.sent) == 1
+    assert (
+        lines(caplog)
+        == ["2026-12-14: sent (apple)"] + ["2026-12-14: not sent: already reminded"] * 2
+    )
+
+
+def test_a_test_message_kept_earlier_that_day_is_not_the_days_reminder(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with started(tmp_path) as server:
+        server.enroll()
+        keep_tests(server, 1, "16:00:00")
+        transport = server.state.push_transport
+        assert type(transport) is StandInTransport
+        server.tick(server.restarted(), "17:30:00")
+        assert [request.endpoint for request in transport.sent] == [ENDPOINT]
+        assert [send.kind for send in server.store.sends()] == [routes.REMINDER, routes.TEST]
+    assert lines(caplog) == ["2026-12-14: sent (simulated)"]
 
 
 def test_a_refusal_at_six_twenty_seven_leaves_no_room_for_a_retry(
