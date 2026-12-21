@@ -19,7 +19,11 @@ would treat as ordinary calls.
 """
 
 import ast
+import functools
 import pathlib
+from collections.abc import Mapping, Set
+from types import MappingProxyType
+from typing import Final
 
 import pytest
 
@@ -234,6 +238,20 @@ TOOL_CONSTRUCTION: dict[str, frozenset[str]] = {
 }
 
 
+SCANNED_FOR_SURE: Final = (
+    "app.py",
+    "anthropic_client.py",
+    "web_push.py",
+    "agent/graph.py",
+    "grades/review.py",
+    "routes/student.py",
+    "stores/checkpoints.py",
+)
+"""Files the import scan has to reach: the application, the two files that may reach off
+this machine, and one in each folder of the package, so a scan that finds nothing, or that
+stops at the top folder, fails."""
+
+
 def imports_by_file() -> dict[str, set[str]]:
     """Map each package file to the set of top-level modules it imports."""
     return {
@@ -259,15 +277,24 @@ def dotted_imports(source: str) -> set[str]:
     return modules
 
 
-def dotted_imports_by_file() -> dict[str, set[str]]:
-    """Map each package file to the full dotted module paths it imports."""
-    return {
-        path.relative_to(PACKAGE_ROOT).as_posix(): dotted_imports(path.read_text(encoding="utf-8"))
-        for path in sorted(PACKAGE_ROOT.rglob("*.py"))
-    }
+@functools.cache
+def dotted_imports_by_file() -> Mapping[str, frozenset[str]]:
+    """Map each package file to the full dotted module paths it imports.
+
+    The package is parsed once in a run of this module, from the files as they stand, and
+    the result is read-only, so every test reads the same scan and none can change it.
+    """
+    return MappingProxyType(
+        {
+            path.relative_to(PACKAGE_ROOT).as_posix(): frozenset(
+                dotted_imports(path.read_text(encoding="utf-8"))
+            )
+            for path in sorted(PACKAGE_ROOT.rglob("*.py"))
+        }
+    )
 
 
-def closed_hits(dotted: set[str], relative: str | None = None) -> set[str]:
+def closed_hits(dotted: Set[str], relative: str | None = None) -> set[str]:
     """The imported names that fall under a closed prefix and are not opened for ``relative``."""
     return {
         name
@@ -417,8 +444,9 @@ def test_the_closed_prefix_scan_leaves_the_permitted_paths_alone() -> None:
 
 
 def test_the_package_has_files_to_scan() -> None:
-    """Guard against the scan silently covering nothing."""
-    assert len(imports_by_file()) > 10
+    """Guard against the scan silently covering nothing, or only part of the package."""
+    scanned = imports_by_file().keys()
+    assert set(SCANNED_FOR_SURE) <= scanned, sorted(set(SCANNED_FOR_SURE) - scanned)
 
 
 def test_every_imported_module_is_on_the_allowlist() -> None:

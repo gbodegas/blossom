@@ -9,6 +9,7 @@ notices use the shared field and wrapping rules."""
 import pathlib
 import re
 from datetime import date, datetime, timedelta
+from typing import Final
 
 import pytest
 from fastapi.testclient import TestClient
@@ -429,6 +430,18 @@ def test_every_control_s_name_starts_with_the_words_it_shows(pages: dict[str, st
 HIDDEN_WORDS = re.compile(r'class="visually-hidden">(?!\s)([^<]{0,30})')
 """Hidden words that start with anything but a space, and what they say."""
 
+TEMPLATES_READ_FOR_SURE: Final = (
+    "base.html",
+    "student_card.html",
+    "student_hand_in.html",
+    "parent_review.html",
+    "import_review.html",
+    "grades.html",
+)
+"""Templates the scan of the folder has to read: the frame every page shares and one page
+of each part of the application (her week, the hand-in, family review, screenshot import
+and grades), so a scan that finds nothing, or only some of the pages, fails."""
+
 
 def test_no_template_starts_its_hidden_words_with_punctuation() -> None:
     """A browser sets hidden words off with a space, so words that start with punctuation
@@ -438,7 +451,9 @@ def test_no_template_starts_its_hidden_words_with_punctuation() -> None:
         for template in sorted(TEMPLATE_PATH.glob("**/*.html"))
     }
 
-    assert len(found) > 20
+    assert set(TEMPLATES_READ_FOR_SURE) <= found.keys(), sorted(
+        set(TEMPLATES_READ_FOR_SURE) - found.keys()
+    )
     assert {name: hidden for name, hidden in found.items() if hidden} == {}
 
 

@@ -16,6 +16,7 @@ import pathlib
 import re
 import tomllib
 from collections.abc import Callable
+from typing import Final
 
 import pytest
 
@@ -47,6 +48,17 @@ line takes the whitespace on both sides of it, so a page renders exactly as it w
 without the header."""
 
 SCANNED = (PACKAGE_ROOT, REPOSITORY_ROOT / "tests")
+SCANNED_FOR_SURE: Final = (
+    "blossom/app.py",
+    "blossom/routes/student.py",
+    "blossom/templates/base.html",
+    "blossom/static/blossom.css",
+    "blossom/static/blossom.js",
+    "blossom/static/mark.svg",
+    "tests/support.py",
+)
+"""Files the scan has to reach: one of each kind above in the package, one in a folder
+under it, and one of the tests, so a scan that misses a kind or a scanned folder fails."""
 THIRD_PARTY = PACKAGE_ROOT / "static" / "fonts"
 STAYS_FIRST = re.compile(r"#!|#.*coding[:=]|<\?xml\b")
 """A line that has to open its file: a shebang, an encoding declaration, or an XML
@@ -92,7 +104,9 @@ def test_the_scan_finds_every_kind_of_source_file() -> None:
     """Guard against the header check passing because it found nothing to check."""
     found = source_files()
     assert {path.suffix for path in found} == set(HEADERS)
-    assert len(found) >= 200
+    scanned = {path.relative_to(REPOSITORY_ROOT).as_posix() for path in found}
+    assert {pathlib.PurePosixPath(name).suffix for name in SCANNED_FOR_SURE} == set(HEADERS)
+    assert set(SCANNED_FOR_SURE) <= scanned, sorted(set(SCANNED_FOR_SURE) - scanned)
     assert not [path for path in found if THIRD_PARTY in path.parents]
 
 

@@ -5880,47 +5880,52 @@ def test_every_file_input_of_screenshot_import_keeps_within_its_panel(
 # ------------------------------------------------------------------ who may, and no-store
 
 
+ROUTE_CONTRACT: Final = (
+    ("POST", "/parent/imports"),
+    ("GET", "/parent/imports/{draft_id}"),
+    ("POST", "/parent/imports/{draft_id}/images"),
+    ("GET", "/parent/imports/{draft_id}/images/{image_id}"),
+    ("POST", "/parent/imports/{draft_id}/images/{image_id}/remove"),
+    ("GET", "/parent/imports/{draft_id}/images/{image_id}/replace"),
+    ("POST", "/parent/imports/{draft_id}/images/{image_id}/replace"),
+    ("POST", "/parent/imports/{draft_id}/read"),
+    ("POST", "/parent/imports/{draft_id}/review"),
+    ("POST", "/parent/imports/{draft_id}/find"),
+    ("POST", "/parent/imports/{draft_id}/set-aside"),
+    ("POST", "/parent/imports/{draft_id}/finish"),
+    ("POST", "/parent/imports/{draft_id}/discard"),
+    ("POST", "/parent/imports/{draft_id}/not-hers"),
+)
+"""Every route of screenshot import, written once: each method with its path as the router
+holds it."""
+
+
 def every_route(draft_id: str, image_id: str) -> list[tuple[str, str]]:
+    """Each route of the contract, with these ids in its path."""
     return [
-        ("POST", "/parent/imports"),
-        ("GET", f"/parent/imports/{draft_id}"),
-        ("POST", f"/parent/imports/{draft_id}/images"),
-        ("GET", f"/parent/imports/{draft_id}/images/{image_id}"),
-        ("POST", f"/parent/imports/{draft_id}/images/{image_id}/remove"),
-        ("GET", f"/parent/imports/{draft_id}/images/{image_id}/replace"),
-        ("POST", f"/parent/imports/{draft_id}/images/{image_id}/replace"),
-        ("POST", f"/parent/imports/{draft_id}/read"),
-        ("POST", f"/parent/imports/{draft_id}/review"),
-        ("POST", f"/parent/imports/{draft_id}/find"),
-        ("POST", f"/parent/imports/{draft_id}/set-aside"),
-        ("POST", f"/parent/imports/{draft_id}/finish"),
-        ("POST", f"/parent/imports/{draft_id}/discard"),
-        ("POST", f"/parent/imports/{draft_id}/not-hers"),
+        (method, path.format(draft_id=draft_id, image_id=image_id))
+        for method, path in ROUTE_CONTRACT
     ]
 
 
+def every_address(draft_id: str, image_id: str) -> list[str]:
+    """Each address the contract's routes answer at, once, with these ids in it."""
+    return list(dict.fromkeys(path for _, path in every_route(draft_id, image_id)))
+
+
+def with_every_method(addresses: list[str]) -> list[tuple[str, str]]:
+    """Each of these addresses with every method a request can name, one request each."""
+    return [(method, path) for path in addresses for method in METHODS]
+
+
 def test_every_import_route_is_one_this_module_names() -> None:
-    found = {
+    found = [
         (method, route.path)  # type: ignore[attr-defined]
         for route in imports.router.routes
         for method in route.methods  # type: ignore[attr-defined]
-    }
-    assert found == {
-        ("POST", "/parent/imports"),
-        ("GET", "/parent/imports/{draft_id}"),
-        ("POST", "/parent/imports/{draft_id}/images"),
-        ("GET", "/parent/imports/{draft_id}/images/{image_id}"),
-        ("POST", "/parent/imports/{draft_id}/images/{image_id}/remove"),
-        ("GET", "/parent/imports/{draft_id}/images/{image_id}/replace"),
-        ("POST", "/parent/imports/{draft_id}/images/{image_id}/replace"),
-        ("POST", "/parent/imports/{draft_id}/read"),
-        ("POST", "/parent/imports/{draft_id}/review"),
-        ("POST", "/parent/imports/{draft_id}/find"),
-        ("POST", "/parent/imports/{draft_id}/set-aside"),
-        ("POST", "/parent/imports/{draft_id}/finish"),
-        ("POST", "/parent/imports/{draft_id}/discard"),
-        ("POST", "/parent/imports/{draft_id}/not-hers"),
-    }
+    ]
+    assert len(ROUTE_CONTRACT) == len(set(ROUTE_CONTRACT))
+    assert sorted(found) == sorted(ROUTE_CONTRACT)
 
 
 def test_with_the_sign_in_off_another_computer_is_refused_before_any_body(
@@ -6153,6 +6158,8 @@ def test_turned_off_every_import_address_answers_as_a_missing_one_before_any_bod
     ``Allow`` naming a method; an upload far over the limits is unread, and no review is made."""
     settings = open_settings(tmp_path, turned_on=False)
     assert settings.screenshot_import is False
+    addresses = every_address("0" * 32, "1" * 32)
+    asked = with_every_method(addresses)
     with here(settings) as browser:
         missing = {
             method: as_answered(browser.request(method, MISSING, content=UNREAD_BODY))
@@ -6160,12 +6167,14 @@ def test_turned_off_every_import_address_answers_as_a_missing_one_before_any_bod
         }
         answers = {
             (method, path): as_answered(browser.request(method, path, content=UNREAD_BODY))
-            for _, path in every_route("0" * 32, "1" * 32)
-            for method in METHODS
+            for method, path in asked
         }
         count = drafts(browser)
 
-    assert len(answers) == 91
+    assert len(asked) == len(set(asked))
+    assert answers.keys() == {
+        (method, path) for method in METHODS for _, path in every_route("0" * 32, "1" * 32)
+    }
     assert {method: answer[0] for method, answer in missing.items()} == dict.fromkeys(METHODS, 404)
     assert answers == {(method, path): missing[method] for method, path in answers}
     assert all("allow" not in dict(answer[2]) for answer in answers.values())
@@ -6174,6 +6183,7 @@ def test_turned_off_every_import_address_answers_as_a_missing_one_before_any_bod
 
 
 def test_turned_off_a_signed_in_parent_finds_no_import_address(tmp_path: pathlib.Path) -> None:
+    asked = with_every_method(every_address("0" * 32, "1" * 32))
     with TestClient(
         create_app(signed_in_household(tmp_path)),
         follow_redirects=False,
@@ -6186,12 +6196,14 @@ def test_turned_off_a_signed_in_parent_finds_no_import_address(tmp_path: pathlib
         }
         answers = {
             (method, path): as_answered(parent.request(method, path, content=b"--unread body"))
-            for _, path in every_route("0" * 32, "1" * 32)
-            for method in METHODS
+            for method, path in asked
         }
         count = drafts(parent)
 
-    assert len(answers) == 91
+    assert len(asked) == len(set(asked))
+    assert answers.keys() == {
+        (method, path) for method in METHODS for _, path in every_route("0" * 32, "1" * 32)
+    }
     assert answers == {(method, path): missing[method] for method, path in answers}
     assert all("allow" not in dict(answer[2]) for answer in answers.values())
     assert count == 0

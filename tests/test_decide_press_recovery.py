@@ -25,7 +25,7 @@ import traceback
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from fastapi.testclient import TestClient
@@ -102,6 +102,30 @@ class Counted:
         if self.calls in self.instead:
             return self.instead[self.calls](*args, **kwargs)
         return self.real(*args, **kwargs)
+
+
+HELD_AT_MOST: Final = 10.0
+"""The seconds a held call waits to be let go, and the seconds a test waits for it to return."""
+
+
+class Held:
+    """A store call still running when the wait for it ends: it holds until the test lets it
+    go, returns nothing, and marks that it has returned."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self.returned = threading.Event()
+
+    def __call__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        try:
+            self.release.wait(HELD_AT_MOST)
+        finally:
+            self.returned.set()
+
+    def let_go(self) -> bool:
+        """Let the call go and wait for it to return: whether it returned in time."""
+        self.release.set()
+        return self.returned.wait(HELD_AT_MOST)
 
 
 class CountedAsync(Counted):
@@ -290,17 +314,24 @@ def test_a_read_that_runs_past_the_wait_before_the_write_keeps_its_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The existing answer for a first read that ran past the store's wait stays: 503, the
-    record couldn't be read in time, nothing written."""
+    record couldn't be read in time, nothing written. The read is held until the answer is
+    in, so the answer is made while the read is still running."""
+    slow = Held()
     with a_waiting_plan() as (client, draft_id):
         state = state_of(client)
         monkeypatch.setattr(parent_routes, "STORE_WAIT_SECONDS", 0.2)
-        gets = Counted(state.drafts.get, {1: lambda *a, **k: time.sleep(1.0)})
+        gets = Counted(state.drafts.get, {1: slow})
         monkeypatch.setattr(state.drafts, "get", gets)
-        answer = press(client, draft_id)
-        monkeypatch.undo()
-        time.sleep(1.0)
+        try:
+            answer = press(client, draft_id)
+            answered_first = not slow.returned.is_set()
+        finally:
+            monkeypatch.undo()
+            returned = slow.let_go()
         after = row_of(client, draft_id)
 
+    assert answered_first
+    assert returned
     assert answer.status_code == 503, answer.text[:600]
     assert TOO_SLOW in words(main_of(answer.text))
     assert after == (None, None)
@@ -486,24 +517,29 @@ def test_a_reread_that_fails_cant_be_told_and_keeps_the_writes_own_failure(
     never the record-too-slow words or an invitation to try again, and the one warning names
     the write's own failure first."""
     caplog.set_level(logging.WARNING)
+    slow = Held()
     with a_waiting_plan() as (client, draft_id):
         state = state_of(client)
-        instead: dict[int, Callable[..., Any]] = {
-            2: {
-                "busy": raising(StoreBusy()),
-                "busy-coded": raising(coded("SQLITE_BUSY")),
-                "unreadable": raising(coded("SQLITE_IOERR")),
-                "past the wait": lambda *a, **k: time.sleep(1.0),
-            }[reread]
+        rereads: dict[str, Callable[..., Any]] = {
+            "busy": raising(StoreBusy()),
+            "busy-coded": raising(coded("SQLITE_BUSY")),
+            "unreadable": raising(coded("SQLITE_IOERR")),
+            "past the wait": slow,
         }
+        instead = {2: rereads[reread]}
         if reread == "past the wait":
             monkeypatch.setattr(parent_routes, "STORE_WAIT_SECONDS", 0.2)
         monkeypatch.setattr(state.drafts, "get", Counted(state.drafts.get, instead))
         monkeypatch.setattr(state.drafts, "record_decision", raising(WriterBusy()))
-        answer = press(client, draft_id)
-        monkeypatch.undo()
-        time.sleep(1.0 if reread == "past the wait" else 0.0)
+        try:
+            answer = press(client, draft_id)
+            answered_first = not slow.returned.is_set()
+        finally:
+            monkeypatch.undo()
+            returned = reread != "past the wait" or slow.let_go()
 
+    assert answered_first
+    assert returned
     the_stand_in(answer, status=500, said=UNKNOWN, note=NOTE)
     assert TOO_SLOW not in answer.text
     warned = warnings_of(caplog)
@@ -544,24 +580,30 @@ def test_a_decision_recorded_whose_record_cant_be_read_back_is_said_to_be_record
 ) -> None:
     """The write returned, so this press's choice and words are recorded, and the read after it
     fails: the answer says so, 503, with no invitation to press again and no read after."""
+    slow = Held()
     with a_waiting_plan() as (client, draft_id):
         state = state_of(client)
         if failure == "past the wait":
             monkeypatch.setattr(parent_routes, "STORE_WAIT_SECONDS", 0.2)
-        late = {
+        late: dict[str, Callable[..., Any]] = {
             "busy": raising(StoreBusy()),
             "unreadable": raising(coded("SQLITE_IOERR")),
-            "past the wait": lambda *a, **k: time.sleep(1.0),
-        }[failure]
-        gets = Counted(state.drafts.get, {2: late})
+            "past the wait": slow,
+        }
+        gets = Counted(state.drafts.get, {2: late[failure]})
         snapshots = Counted(state.drafts.review_snapshot)
         monkeypatch.setattr(state.drafts, "get", gets)
         monkeypatch.setattr(state.drafts, "review_snapshot", snapshots)
-        answer = press(client, draft_id, button)
-        monkeypatch.undo()
-        time.sleep(1.0 if failure == "past the wait" else 0.0)
+        try:
+            answer = press(client, draft_id, button)
+            answered_first = not slow.returned.is_set()
+        finally:
+            monkeypatch.undo()
+            returned = failure != "past the wait" or slow.let_go()
         after = row_of(client, draft_id)
 
+    assert answered_first
+    assert returned
     the_stand_in(answer, status=503, said=BUTTONS[button][1], note=None)
     assert after == (BUTTONS[button][0], NOTE)
     assert gets.calls == 2
@@ -988,6 +1030,7 @@ def test_the_json_route_answers_each_failure_as_it_did(
     route as it always has, the store's failure raised, or the read that ran past the wait
     answered 503 with the record-too-slow words."""
     where, failure = JSON_CASES[case]
+    slow = Held()
     with a_waiting_plan() as (client, draft_id):
         state = state_of(client)
         gets = Counted(state.drafts.get)
@@ -1000,18 +1043,23 @@ def test_the_json_route_answers_each_failure_as_it_did(
             gets.instead[2] = raising(error)
         else:
             monkeypatch.setattr(parent_routes, "STORE_WAIT_SECONDS", 0.2)
-            gets.instead[2] = lambda *a, **k: time.sleep(1.0)
+            gets.instead[2] = slow
         monkeypatch.setattr(state.drafts, "get", gets)
         sent = {"approved": True, "reason": NOTE}
-        if failure is None:
-            answer = client.post(APPROVALS.format(draft_id), json=sent)
-        else:
-            with pytest.raises(type(error)) as caught:
-                client.post(APPROVALS.format(draft_id), json=sent)
-            assert caught.value is error
-        monkeypatch.undo()
-        time.sleep(1.0 if failure is None else 0.0)
+        try:
+            if failure is None:
+                answer = client.post(APPROVALS.format(draft_id), json=sent)
+            else:
+                with pytest.raises(type(error)) as caught:
+                    client.post(APPROVALS.format(draft_id), json=sent)
+                assert caught.value is error
+            answered_first = not slow.returned.is_set()
+        finally:
+            monkeypatch.undo()
+            returned = failure is not None or slow.let_go()
 
+    assert answered_first
+    assert returned
     assert gets.calls == (1 if where == "the write" else 2)
     if failure is None:
         assert answer.status_code == 503

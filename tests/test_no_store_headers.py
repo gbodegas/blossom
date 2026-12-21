@@ -13,6 +13,7 @@ import pathlib
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Final
 
 import pytest
 from fastapi.testclient import TestClient
@@ -42,6 +43,21 @@ from tests.support import (
 MODES = ("the sign-in off", "the sign-in on")
 DETAILS = f"/student/assignments/{ESSAY_ID}"
 IMPORTS = "/parent/imports"
+
+ASKED_FOR_SURE: Final = (
+    ("GET", "/sign-in"),
+    ("GET", "/parent"),
+    ("POST", "/parent/imports"),
+    ("GET", "/parent/grades"),
+    ("GET", "/student/grades"),
+    ("GET", "/student/plans/today"),
+    ("POST", "/student/help-requests"),
+    ("GET", "/student/homework-notes"),
+)
+"""One request from each family of routes the application mounts with the settings the
+table test builds: the sign-in, family review, screenshot import (the test turns it on),
+grades on both sides, and her plans, help requests and homework notes. The homework
+check-in is off in those settings and mounts no route, so none of its routes is named."""
 
 
 @contextmanager
@@ -179,6 +195,6 @@ def test_every_route_in_the_table_answers_with_the_mark_with_the_sign_in_off() -
 
     assert left_out == ["static"]
     assert len(asked) == len(set(asked))
-    assert len(asked) > 100
+    assert set(ASKED_FOR_SURE) <= set(asked), sorted(set(ASKED_FOR_SURE) - set(asked))
     assert any(path.startswith(IMPORTS) for _, path in asked)
     assert unmarked == []

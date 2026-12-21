@@ -9,10 +9,22 @@ content.
 
 import ast
 import pathlib
+from typing import Final
 
 import pytest
 
 PACKAGE_ROOT = pathlib.Path(__file__).resolve().parent.parent / "blossom"
+
+SCANNED_FOR_SURE: Final = (
+    "app.py",
+    "settings.py",
+    "agent/graph.py",
+    "grades/review.py",
+    "routes/student.py",
+    "stores/project_state.py",
+)
+"""Modules the scan has to reach: two at the top of the package and one in each of its
+folders, so a scan that finds nothing, or that stops at the top folder, fails."""
 
 
 def python_files() -> list[pathlib.Path]:
@@ -48,7 +60,8 @@ def documented_symbols(tree: ast.Module) -> list[tuple[str, int, bool]]:
 
 def test_the_scan_covers_the_whole_package() -> None:
     """Guard against the other tests passing because they found nothing to check."""
-    assert len(python_files()) >= 20
+    scanned = {path.relative_to(PACKAGE_ROOT).as_posix() for path in python_files()}
+    assert set(SCANNED_FOR_SURE) <= scanned, sorted(set(SCANNED_FOR_SURE) - scanned)
 
 
 @pytest.mark.parametrize("path", python_files(), ids=lambda p: p.name)
