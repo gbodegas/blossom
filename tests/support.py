@@ -5677,3 +5677,39 @@ def pinned(text: str) -> str:
     same way, behind ``line_start``. A block that starts a line stands only where a line
     starts, so code put before its first line on the same line is not the block."""
     return line_start(text) + spaces_folded(text)
+
+
+def times_standing(whole: str, text: str) -> int:
+    """How many times a text stands in a whole, counted at every place it starts. Two
+    copies of a pinned text on adjacent lines share the line break between them, the end
+    of the first and the start of the second, and are two."""
+    return len(re.findall(f"(?={re.escape(text)})", whole))
+
+
+def one_place(script: str, lines: str) -> tuple[str, str, str]:
+    """The one place a script holds some whole lines of code: the text before them, the
+    lines as the script writes them, and the text after, which joined are the script. The
+    place is looked for in what follows the comment the file opens with. A line of the
+    script is one of the lines when the two are equal through ``spaces_folded``: the
+    spaces and tabs at a line's ends and the runs of them inside it are not compared, and
+    code before or after the text on its line makes another line. Every line of the script
+    is tried as the first, so copies on adjacent lines are each a place. Raises
+    ``AssertionError`` unless the lines, each ended by its line break and none empty,
+    stand in exactly one place."""
+    wanted = spaces_folded(lines).split("\n")
+    if wanted.pop() or not all(wanted):
+        msg = f"not whole lines of code: {lines!r}"
+        raise AssertionError(msg)
+    head, code = script.split("\n(() => {\n", 1)
+    written = code.split("\n")
+    folded = spaces_folded(code).split("\n")
+    starts = [
+        at for at in range(len(folded) - len(wanted)) if folded[at : at + len(wanted)] == wanted
+    ]
+    if len(starts) != 1:
+        msg = f"{lines!r} stands in {len(starts)} places"
+        raise AssertionError(msg)
+    start, end = starts[0], starts[0] + len(wanted)
+    before = "".join(f"{line}\n" for line in written[:start])
+    found = "".join(f"{line}\n" for line in written[start:end])
+    return f"{head}\n(() => {{\n{before}", found, "\n".join(written[end:])

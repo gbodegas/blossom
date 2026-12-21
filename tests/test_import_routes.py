@@ -6200,6 +6200,14 @@ UNREAD_BODY = b"--unread body" * 600_000
 METHODS: Final = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
 """Every method a request can name here, the routes' own and the rest."""
 MISSING: Final = "/parent/no-such-address"
+ASKED_WHEN_OFF: Final = frozenset(
+    (method, path.format(draft_id="0" * 32, image_id="1" * 32))
+    for method in ("DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT")
+    for _, path in ROUTE_CONTRACT
+)
+"""What the two turned-off tests must have asked: each of the seven methods, written here
+apart from the list the requests are built from, with each path of the contract, the
+draft's id and the image's put in here."""
 
 
 def as_answered(answer: Answer) -> tuple[int, str, list[tuple[str, str]]]:
@@ -6229,9 +6237,7 @@ def test_turned_off_every_import_address_answers_as_a_missing_one_before_any_bod
         count = drafts(browser)
 
     assert len(asked) == len(set(asked))
-    assert answers.keys() == {
-        (method, path) for method in METHODS for _, path in every_route("0" * 32, "1" * 32)
-    }
+    assert answers.keys() == ASKED_WHEN_OFF
     assert {method: answer[0] for method, answer in missing.items()} == dict.fromkeys(METHODS, 404)
     assert answers == {(method, path): missing[method] for method, path in answers}
     assert all("allow" not in dict(answer[2]) for answer in answers.values())
@@ -6258,9 +6264,7 @@ def test_turned_off_a_signed_in_parent_finds_no_import_address(tmp_path: pathlib
         count = drafts(parent)
 
     assert len(asked) == len(set(asked))
-    assert answers.keys() == {
-        (method, path) for method in METHODS for _, path in every_route("0" * 32, "1" * 32)
-    }
+    assert answers.keys() == ASKED_WHEN_OFF
     assert answers == {(method, path): missing[method] for method, path in answers}
     assert all("allow" not in dict(answer[2]) for answer in answers.values())
     assert count == 0

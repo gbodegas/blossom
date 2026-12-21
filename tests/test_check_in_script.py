@@ -33,11 +33,13 @@ from tests.support import (
     SetClock,
     fixture_settings,
     line_start,
+    one_place,
     one_word,
     pinned,
     signed_in,
     spaces_folded,
     store_of,
+    times_standing,
     with_real_clock,
 )
 
@@ -114,13 +116,18 @@ GONE_FROM_THE_SCRIPT = (
 """Names of what the check-in does not have: a picker and its counts, sittings, a page of
 its own for what a save came to, a next step, Skip, the day's version, and the answers a
 look-up gave as data. Compared with the script in lower case."""
-TIMER_CALL = re.compile(r"\bsetTimeout\s*\(")
-"""A call of the timer, whatever spaces, tabs or line breaks stand before its bracket."""
+TIMER_CALL = re.compile(r"\bsetTimeout\s*(?:\?\.\s*)?\(")
+"""A call of the timer, plain (``setTimeout(``) or optional (``setTimeout?.(``), whatever
+spaces, tabs or line breaks stand before its bracket or its ``?.``."""
 NAVIGATION = re.compile(
-    r"\blocation\s*(?:\.\s*(?:reload|assign|replace)\s*\(|(?:\.\s*href\s*)?=(?![=>]))"
+    r"\blocation\s*(?:\??\.\s*(?:reload|assign|replace)\s*(?:\?\.\s*)?\("
+    r"|(?:\.\s*href\s*)?=(?![=>]))"
 )
 """Where a script sends the browser to a page: a call of the address's ``reload``,
-``assign`` or ``replace``, or a value given to the address or to its ``href``."""
+``assign`` or ``replace``, or a value given to the address or to its ``href``. The call is
+plain (``location.reload(``) or optional, with ``?.`` before the name
+(``location?.reload(``), before the bracket (``location.reload?.(``) or both, whatever
+spaces, tabs or line breaks stand between its parts."""
 NAVIGATES = (
     "if (location.pathname + location.search === address) location.reload();",
     'else location.assign(address + "#reminders");',
@@ -303,8 +310,8 @@ def test_the_script_names_nothing_the_check_in_does_not_have() -> None:
 def test_ten_seconds_is_the_one_wait_the_script_names() -> None:
     """The one timer of the script is the wait for an answer: ten seconds, set in one
     place, and all it does when it fires is end the wait with no answer. A timer is
-    counted at each call of it, whatever spaces, tabs or line breaks stand before its
-    bracket."""
+    counted at each call of it, plain or optional (``setTimeout?.(``), whatever spaces,
+    tabs or line breaks stand before its bracket or its ``?.``."""
     source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     assert source.count("const WAIT = 10000;") == 1
     assert len(TIMER_CALL.findall(source)) == 1
@@ -349,6 +356,40 @@ def test_the_script_sends_the_browser_to_a_page_from_four_lines_alone() -> None:
     """Closed world, as exact text: the script draws a page again, or goes to another, from
     the four pinned lines and nowhere else."""
     assert navigations(routes.SCRIPT_FILE.read_text(encoding="utf-8")) == list(NAVIGATES)
+
+
+@pytest.mark.parametrize(
+    ("added", "timers", "sent"),
+    [
+        (
+            "  requestAnimationFrame(function tick(ms) { if (ms >= 60000) location.reload?.();"
+            " else requestAnimationFrame(tick); });\n",
+            1,
+            5,
+        ),
+        ("  window.setTimeout?.(() => window.location.reload?.(), 60000);\n", 2, 5),
+        ("  setTimeout ?. (() => location ?. reload ?. (), 60000);\n", 2, 5),
+        ("  if (late) location?.assign(words.home);\n", 1, 5),
+        ("  if (late) location?.replace?.(words.home);\n", 1, 5),
+        ("  window.setTimeout (() => window.location.reload(), 60000);\n", 2, 5),
+        ("  window.setTimeout?.(() => {}, 60000);\n", 2, 4),
+        ("  requestAnimationFrame(() => {});\n", 1, 4),
+        ("  // Since 2026.\n", 1, 4),
+    ],
+)
+def test_an_optional_call_of_the_timer_or_the_address_is_counted(
+    added: str, timers: int, sent: int
+) -> None:
+    """A line put after the wait's length: a timer and a call of the address's ``reload``,
+    ``assign`` or ``replace`` are counted when the call is plain and when it is optional
+    (``setTimeout?.(``, ``location.reload?.(``, ``location?.reload(``), with or without
+    spaces, and an animation frame that does nothing or a year in a comment adds none."""
+    source = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    start, wait, rest = one_place(source, "  const WAIT = 10000;\n")
+    script = start + wait + added + rest
+    assert len(TIMER_CALL.findall(script)) == timers
+    assert len(navigations(script)) == sent
+    assert navigations(source) == list(NAVIGATES)
 
 
 def test_the_script_looks_her_answer_line_up_and_holds_no_status_word() -> None:
@@ -493,9 +534,9 @@ def card_press_problems(script: str) -> list[str]:
     head, body = script.split("\n(() => {\n", 1)
     whole = f"{head}\n(() => {{\n{spaces_folded(body)}"
     problems = [
-        f"{text!r} stands {whole.count(pinned(text))} times"
+        f"{text!r} stands {times_standing(whole, pinned(text))} times"
         for text in (CARD_PRESSES, CARD_ONLY)
-        if whole.count(pinned(text)) != 1
+        if times_standing(whole, pinned(text)) != 1
     ]
     code = whole.split("*/", 1)[1]
     if code.count(spaces_folded(NO_BOX)) != 2 or code.count(".changed-box") != 2:
@@ -525,5 +566,5 @@ def test_the_card_presses_refuse_each_way_to_leave_the_box(name: str) -> None:
     head, body = routes.SCRIPT_FILE.read_text(encoding="utf-8").split("\n(() => {\n", 1)
     script = f"{head}\n(() => {{\n{spaces_folded(body)}"
     assert card_press_problems(script) == [], name
-    assert script.count(before) == 1, name
+    assert times_standing(script, before) == 1, name
     assert card_press_problems(script.replace(before, after)) != [], name

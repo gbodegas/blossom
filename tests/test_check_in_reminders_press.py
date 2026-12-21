@@ -37,6 +37,7 @@ from tests.support import (
     pinned,
     signed_in,
     spaces_folded,
+    times_standing,
 )
 
 COULD_NOT_TELL: Final = "We couldn't tell if reminders are on."
@@ -662,14 +663,14 @@ def press_problems(script: str) -> list[str]:
     their code folded outside strings, and a block is counted only where it starts a line."""
     whole = folded(script)
     problems = [
-        f"{name} stands {whole.count(pinned(text))} times"
+        f"{name} stands {times_standing(whole, pinned(text))} times"
         for name, text in (
             ("the press", THE_PRESS),
             ("the neutral state", THE_NEUTRAL_STATE),
             ("the status check", THE_STATUS_KNOWN),
             ("the request", THE_REQUEST),
         )
-        if whole.count(pinned(text)) != 1
+        if times_standing(whole, pinned(text)) != 1
     ]
     lines = lines_of(script)
     for line in (*ASKED, STARTS, CODE, *LATE):
@@ -804,5 +805,5 @@ def test_the_pinned_text_refuses_each_way_to_undo_it(name: str) -> None:
     before, after = (start + spaces_folded(text) for text in BREAKS[name])
     script = folded(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
     assert press_problems(script) == [], name
-    assert script.count(before) == 1, name
+    assert times_standing(script, before) == 1, name
     assert press_problems(script.replace(before, after)) != [], name

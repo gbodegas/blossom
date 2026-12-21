@@ -12,7 +12,7 @@ import re
 import pytest
 
 from blossom.routes import check_in as routes
-from tests.support import line_start, pinned, spaces_folded
+from tests.support import line_start, one_place, pinned, spaces_folded, times_standing
 
 READ_FROM_THE_ANSWER = """\
         const read = await answer.json();
@@ -168,14 +168,15 @@ def refusal_problems(script: str) -> list[str]:
     Empty when each pinned block stands exactly once, the asking and the following
     functions are named in the pinned lines alone, and the script holds one timer, the
     wait's, and no loop. A block and the script are compared with the spaces of their code
-    folded outside strings, and a block is counted only where it starts a line. A timer is
-    counted at each call of it, whatever spaces, tabs or line breaks stand before its
-    bracket."""
+    folded outside strings, and a block is counted only where it starts a line, at every
+    line it starts. A timer is counted at each call of it, plain (``setTimeout(``) or
+    optional (``setTimeout?.(``), whatever spaces, tabs or line breaks stand before its
+    bracket or its ``?.``."""
     whole = folded(script)
     problems = [
-        f"{text!r} stands {whole.count(pinned(text))} times"
+        f"{text!r} stands {times_standing(whole, pinned(text))} times"
         for text in (READ_FROM_THE_ANSWER, AFTER_A_REFUSAL, THE_STOP_PRESS)
-        if whole.count(pinned(text)) != 1
+        if times_standing(whole, pinned(text)) != 1
     ]
     lines = lines_of(script)
     if lines.count(NO_ANSWER) != 1:
@@ -190,7 +191,7 @@ def refusal_problems(script: str) -> list[str]:
     if len(refusals) != 4:
         problems.append(f"a refusal is named in {refusals!r}")
     code = "\n".join(lines)
-    if len(re.findall(r"\bsetTimeout\s*\(", code)) != 1 or "setInterval" in code:
+    if len(re.findall(r"\bsetTimeout\s*(?:\?\.\s*)?\(", code)) != 1 or "setInterval" in code:
         problems.append("a timer stands beside the wait's own")
     if re.search(r"\b(while|for|do)\b\s*[({]", code):
         problems.append("the script holds a loop")
@@ -224,6 +225,28 @@ def test_a_refused_press_says_only_what_the_server_or_the_page_gave() -> None:
     assert not [line for line in lines if re.search(r"\bsay\(\s*[\"'`]\S", line)]
 
 
+@pytest.mark.parametrize(
+    ("added", "refused"),
+    [
+        ("  window.setTimeout?.(() => {}, 60000);\n", True),
+        ("  setTimeout ?. (() => {}, 60000);\n", True),
+        ("  setTimeout (() => {}, 60000);\n", True),
+        ("  requestAnimationFrame(() => {});\n", False),
+        ("  // Since 2026.\n", False),
+    ],
+)
+def test_a_second_timer_called_optionally_stands_beside_the_waits_own(
+    added: str, refused: bool
+) -> None:
+    """A line put after the wait's length: a second timer is a problem when it is called
+    plainly or optionally (``setTimeout?.(``), with or without spaces, and an animation
+    frame that does nothing or a year in a comment is none."""
+    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    start, wait, rest = one_place(script, "  const WAIT = 10000;\n")
+    problems = refusal_problems(start + wait + added + rest)
+    assert problems == (["a timer stands beside the wait's own"] if refused else [])
+
+
 @pytest.mark.parametrize("name", sorted(BREAKS))
 def test_the_pinned_text_refuses_each_way_to_undo_it(name: str) -> None:
     """The script, the text before and the text after are each compared with the spaces of
@@ -233,5 +256,5 @@ def test_the_pinned_text_refuses_each_way_to_undo_it(name: str) -> None:
     before, after = (start + spaces_folded(text) for text in BREAKS[name])
     script = folded(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
     assert refusal_problems(script) == [], name
-    assert script.count(before) == 1, name
+    assert times_standing(script, before) == 1, name
     assert refusal_problems(script.replace(before, after)) != [], name

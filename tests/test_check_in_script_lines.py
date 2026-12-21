@@ -13,7 +13,7 @@ from typing import Final
 import pytest
 
 from blossom.routes import check_in as routes
-from tests.support import line_start, pinned, spaces_folded
+from tests.support import line_start, one_place, pinned, spaces_folded, times_standing
 
 CONTROLS: Final = (
     'const remindButton = document.getElementById("remind-me");',
@@ -328,7 +328,7 @@ def line_problems(script: str) -> list[str]:
     answer gave and the one a press was made against are each named in their pinned lines
     alone, and each pinned block stands exactly once. A block and the script are compared
     with the spaces of their code folded outside strings, and a block is counted only where
-    it starts a line."""
+    it starts a line, at every line it starts."""
     whole = folded(script)
     lines = lines_of(script)
     problems = []
@@ -349,9 +349,9 @@ def line_problems(script: str) -> list[str]:
         if found != list(expected):
             problems.append(f"{name} is named in {found!r}")
     problems.extend(
-        f"{text!r} stands {whole.count(pinned(text))} times"
+        f"{text!r} stands {times_standing(whole, pinned(text))} times"
         for text in (SAY, SHOWN_AGAIN, THE_STOP)
-        if whole.count(pinned(text)) != 1
+        if times_standing(whole, pinned(text)) != 1
     )
     return problems
 
@@ -367,6 +367,16 @@ def test_the_script_holds_the_pinned_lines_of_her_weeks_reminders() -> None:
     assert stop < THE_STOP.index("await subscription()")
 
 
+def test_a_pinned_block_written_twice_on_adjacent_lines_stands_twice() -> None:
+    """Two copies of a pinned block, the second starting on the line after the first ends,
+    are two: the line break between them counts for both. Two copies with a line between
+    them are two as well."""
+    start, block, rest = one_place(routes.SCRIPT_FILE.read_text(encoding="utf-8"), SHOWN_AGAIN)
+    twice = f"{SHOWN_AGAIN!r} stands 2 times"
+    assert twice in line_problems(start + block * 2 + rest)
+    assert twice in line_problems(start + block + "\n" + block + rest)
+
+
 @pytest.mark.parametrize("name", sorted(BREAKS))
 def test_the_pinned_lines_refuse_each_way_to_undo_them(name: str) -> None:
     """The script, the text before and the text after are each compared with the spaces of
@@ -376,5 +386,5 @@ def test_the_pinned_lines_refuse_each_way_to_undo_them(name: str) -> None:
     before, after = (start + spaces_folded(text) for text in BREAKS[name])
     script = folded(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
     assert line_problems(script) == [], name
-    assert script.count(before) == 1, name
+    assert times_standing(script, before) == 1, name
     assert line_problems(script.replace(before, after)) != [], name

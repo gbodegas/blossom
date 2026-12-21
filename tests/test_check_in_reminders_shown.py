@@ -33,10 +33,12 @@ from tests.support import (
     fixture_clock,
     fixture_settings,
     line_start,
+    one_place,
     pinned,
     signed_in,
     spaces_folded,
     state_of,
+    times_standing,
 )
 
 ORIGIN = "https://testserver"
@@ -507,9 +509,9 @@ def press_problems(script: str) -> list[str]:
         if lines.count(line) != 1
     ]
     problems.extend(
-        f"{text!r} stands {whole.count(pinned(text))} times"
+        f"{text!r} stands {times_standing(whole, pinned(text))} times"
         for text in (THE_BADGE_ALLOWED, THE_LIST_BADGE, SET_FROM_THE_ANSWER, LIST_SHOWN_AGAIN)
-        if whole.count(pinned(text)) != 1
+        if times_standing(whole, pinned(text)) != 1
     )
     naming = [line for line in lines if BARE_REMIND.search(line)]
     if naming != list(ENROLLS):
@@ -592,7 +594,7 @@ def test_the_script_sets_the_part_from_each_status_answer() -> None:
     and that nothing else in the script shows or hides a control, sets the part or keeps
     what it shows."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
-    assert folded(script).count(pinned(SET_FROM_THE_ANSWER)) == 1
+    assert times_standing(folded(script), pinned(SET_FROM_THE_ANSWER)) == 1
     lines = lines_of(script)
     assert [line for line in lines if ".hidden = " in line] == [
         'testButton.hidden = state !== "mine";',
@@ -647,7 +649,7 @@ def test_the_script_shows_neither_control_when_the_status_gives_no_answer() -> N
     each time it is shown."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     for text in (ASKED_WITHIN_THE_WAIT, ONLY_THE_STATUS):
-        assert folded(script).count(pinned(text)) == 1, text
+        assert times_standing(folded(script), pinned(text)) == 1, text
     lines = lines_of(script)
     assert lines.count("const WAIT = 10000;") == 1
     assert lines.count("const status = await within(statusAt(place.dataset.status));") == 1
@@ -677,6 +679,31 @@ def test_the_script_names_its_device_enrolls_only_from_the_press_and_sets_the_ba
     assert press_problems(routes.SCRIPT_FILE.read_text(encoding="utf-8")) == []
 
 
+@pytest.mark.parametrize(
+    ("written", "times"),
+    [
+        ("  week();\n", 1),
+        ("  week();\n  week();\n", 2),
+        ("  week();\n\n  week();\n", 2),
+        ("  week();\n  week();\n  week();\n", 3),
+        ("  remind(); week();\n", 0),
+        ("  remind(); week();\n  week();\n", 1),
+        ("\tweek();  \n", 1),
+        ("      week();\n \t week();\t\n", 2),
+    ],
+)
+def test_a_text_before_is_counted_at_each_line_it_starts(written: str, times: int) -> None:
+    """The line that starts her week, written in the script's place for it once, twice on
+    adjacent lines, twice with a line between, three times, behind other code on its line,
+    and with other spaces at its ends: it is counted once for each line it starts, and two
+    copies that share the line break between them are two."""
+    before = "  week();\n"
+    assert before in {text for text, _ in BREAKS.values()}
+    start, _, rest = one_place(routes.SCRIPT_FILE.read_text(encoding="utf-8"), before)
+    changed = folded(start + written + rest)
+    assert times_standing(changed, pinned(before)) == times
+
+
 @pytest.mark.parametrize("name", sorted(BREAKS))
 def test_the_pinned_lines_refuse_each_way_to_undo_them(name: str) -> None:
     """The script, the text before and the text after are each compared with the spaces of
@@ -686,5 +713,5 @@ def test_the_pinned_lines_refuse_each_way_to_undo_them(name: str) -> None:
     before, after = (start + spaces_folded(text) for text in BREAKS[name])
     script = folded(routes.SCRIPT_FILE.read_text(encoding="utf-8"))
     assert press_problems(script) == [], name
-    assert script.count(before) == 1, name
+    assert times_standing(script, before) == 1, name
     assert press_problems(script.replace(before, after)) != [], name
