@@ -1052,3 +1052,59 @@ def test_no_answer_or_refusal_repeats_the_endpoint_a_key_or_the_token() -> None:
         assert RFC8291_UA_PUBLIC[:60] not in text
         assert unpadded(RFC8291_UA_PUBLIC).hex()[:40] not in text
         assert "PRIVATE" not in text
+
+
+def test_a_forgotten_sender_token_is_made_again_at_the_next_message() -> None:
+    """Forgetting drops the kept token, so the next message is signed afresh even though the
+    key, the audience and the subject are the same and no time has passed."""
+    tokens = web_push.SenderTokens()
+    first = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW)
+    assert tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW) == first
+
+    tokens.forget()
+    second = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW)
+
+    assert second != first
+    assert web_push.verified_token(second) == web_push.verified_token(first)
+    assert tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW) == second
+    web_push.SenderTokens().forget()
+
+
+@pytest.mark.parametrize(
+    ("status", "kept"),
+    [(201, True), (400, True), (401, True), (403, False), (404, True), (410, True), (429, True)],
+)
+def test_apple_refusing_with_403_drops_the_sender_token_and_no_other_answer_does(
+    status: int, kept: bool
+) -> None:
+    """A 403 says the token was not accepted, so the transport that was given the tokens
+    forgets the kept one. The answer itself is read as any other refusal."""
+    tokens = web_push.SenderTokens()
+    first = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW)
+    sent: list[httpx.Request] = []
+    transport = web_push.ApplePushTransport(
+        transport=answering(sent, lambda _: httpx.Response(status, json={"reason": "BadJwtToken"})),
+        tokens=tokens,
+    )
+
+    answer = transport.send(a_request())
+
+    assert answer == web_push.answer_from(status, b'{"reason":"BadJwtToken"}')
+    assert len(sent) == 1
+    again = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW)
+    assert (again == first) is kept
+
+
+def test_a_403_with_no_tokens_given_and_a_message_never_sent_drop_nothing() -> None:
+    """A transport made without the tokens answers a 403 as it answers any refusal, and a
+    message refused for its address, or one whose answer never came, leaves the token kept."""
+    tokens = web_push.SenderTokens()
+    first = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW)
+
+    plain = web_push.ApplePushTransport(transport=answering([], lambda _: httpx.Response(403)))
+    assert plain.send(a_request()) == web_push.PushAnswer("refused", "403", gone=False)
+    elsewhere = web_push.ApplePushTransport(transport=never(), tokens=tokens)
+    assert elsewhere.send(a_request(endpoint=ELSEWHERE)).outcome == "refused"
+    unknown = web_push.ApplePushTransport(transport=answering([], unreachable), tokens=tokens)
+    assert unknown.send(a_request()).outcome == "unknown"
+    assert tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW) == first

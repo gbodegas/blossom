@@ -428,9 +428,9 @@ def test_an_undo_from_a_card_that_fails_at_any_write_still_offers_that_undo(
 def test_an_enrollment_that_fails_at_any_write_leaves_the_enrolled_phone(
     hers: TestClient, tally: Tally, *, replace: bool
 ) -> None:
-    """A replacement writes three times, the enrollment version among them, and a failure at
-    any of them leaves phone A; an ordinary press from phone B writes nothing at all and is
-    refused, with phone A kept."""
+    """A replacement writes four times, the enrollment version and the restore counter among
+    them, and a failure at any of them leaves phone A; an ordinary press from phone B writes
+    nothing at all and is refused, with phone A kept."""
     first = {"endpoint": PHONE_A, "p256dh": P256DH, "auth": AUTH}
     body: dict[str, object] = {**first, "endpoint": PHONE_B}
     if replace:
@@ -452,7 +452,7 @@ def test_an_enrollment_that_fails_at_any_write_leaves_the_enrolled_phone(
     device = kept(hers).device()
     assert device is not None
     if replace:
-        assert failures == 3
+        assert failures == 4
         assert (answer.status_code, answer.json()) == (200, {"said": routes.ON})
         assert device.device_id == device_id_of(PHONE_B)
     else:
@@ -482,7 +482,8 @@ def test_a_stop_that_fails_leaves_reminders_on_and_never_says_off(
         failed,
     )
 
-    assert failures == 1
+    # The removal and the restore counter.
+    assert failures == 2
     assert (answer.status_code, answer.json()) == (200, {"said": routes.OFF})
     assert kept(hers).device() is None
 
@@ -506,7 +507,8 @@ def test_a_parents_turn_off_that_fails_leaves_reminders_on_and_never_says_off(
         hers, tally, lambda: hers.post(parent.TURN_OFF, headers=PAGE), failed
     )
 
-    assert failures == 1
+    # The removal and the restore counter.
+    assert failures == 2
     assert answer.status_code == 303
     assert parent.TURNED_OFF in shown(hers, answer.headers["location"])
     assert kept(hers).device() is None
@@ -660,7 +662,8 @@ def test_a_failure_after_the_hand_over_never_denies_the_send_and_keeps_all_or_no
 def test_a_reminder_that_fails_before_the_hand_over_keeps_no_send_and_no_mark(
     hers: TestClient, tally: Tally
 ) -> None:
-    """The send's row, the trimming of old sends and the day's mark are one transaction."""
+    """The send's row, the trimming of old sends, the day's mark and the raise of the restore
+    counter are one transaction."""
     assert hers.post(REMIND, json={"endpoint": PHONE_A, "p256dh": P256DH, "auth": AUTH}).is_success
     transport = Handing(tally, 0, PushAnswer("accepted", None, gone=False))
     with_transport(hers, transport)
@@ -680,8 +683,9 @@ def test_a_reminder_that_fails_before_the_hand_over_keeps_no_send_and_no_mark(
             continue
         break
 
-    # The send's row, the trimming, and the day's mark in two statements.
-    assert failures == 4
+    # The send's row, the trimming, the day's mark in two statements, and the restore
+    # counter.
+    assert failures == 5
     assert len(transport.sent) == 1
     assert kept(hers).day(TODAY).reminded_at == FOUR_O_CLOCK
     assert [send.answer for send in kept(hers).sends()] == ["accepted"]

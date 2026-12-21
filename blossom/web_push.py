@@ -88,6 +88,8 @@ LONGEST_ANSWER: Final = 65536
 """A refusal's body longer than this is not searched for a reason."""
 LONGEST_REASON: Final = 80
 """The most a refusal's reason holds."""
+TOKEN_REFUSED: Final = 403
+"""The status a push service answers with when it does not accept the sender token."""
 
 HTTPS: Final = "https://"
 """How every address this module accepts starts, in lowercase."""
@@ -338,7 +340,7 @@ def vapid_authorization(
     if read is None or read[1] or read[0] != audience:
         msg = "A token's audience is an https origin with nothing after it."
         raise ValueError(msg)
-    if not _a_contact(subject):
+    if not a_contact(subject):
         msg = "A token's subject is a mailto: or https: address."
         raise ValueError(msg)
     if expires <= 0:
@@ -382,10 +384,17 @@ class SenderTokens:
         self._made_for, self._made_at, self._value = wanted, now, value
         return value
 
+    def forget(self) -> None:
+        """Drop the token kept, if there is one, so the next message is signed afresh. For a
+        push service that answered that it does not accept the token."""
+        self._made_for, self._made_at, self._value = None, 0, ""
 
-def _a_contact(subject: str) -> bool:
-    """Whether ``subject`` is a short ``mailto:`` or ``https:`` address with something after
-    the scheme, written in the characters an address is written in."""
+
+def a_contact(subject: str) -> bool:
+    """Whether ``subject`` is a contact a sender token can carry: a ``mailto:`` or ``https:``
+    address of at most ``LONGEST_SUBJECT`` characters, with something after the scheme,
+    written in the characters an address is written in. The one rule for a contact: the
+    settings refuse at the start what a token would be refused for when it is signed."""
     return (
         len(subject) <= LONGEST_SUBJECT
         and any(
@@ -618,15 +627,25 @@ class ApplePushTransport:
     after it; it reads no proxy from the environment, follows no redirect,
     and gives each step of the exchange ten seconds. A timeout, a broken
     connection, or any other failure to get a response is the unknown answer:
-    the message may have arrived, so it is not sent again.
+    the message may have arrived, so it is not sent again. A response with
+    status 403 says the sender token was not accepted: when the transport was
+    given the tokens its messages are signed from, it has them forget the one
+    kept, so the next message carries a fresh one.
     """
 
     via: str = APPLE
 
-    def __init__(self, *, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        tokens: SenderTokens | None = None,
+    ) -> None:
         """``transport`` replaces the network under the client; the tests hand one in, and
-        the application hands in nothing."""
+        the application hands in nothing. ``tokens`` are the sender tokens to have forget
+        theirs on a 403; with none given, a 403 is answered like any other refusal."""
         self._transport = transport
+        self._tokens = tokens
 
     def send(self, request: PushRequest) -> PushAnswer:
         """Send one request to Apple's push service and read its answer."""
@@ -645,4 +664,6 @@ class ApplePushTransport:
                 )
         except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError):
             return PushAnswer("unknown", None, gone=False)
+        if response.status_code == TOKEN_REFUSED and self._tokens is not None:
+            self._tokens.forget()
         return answer_from(response.status_code, response.content)

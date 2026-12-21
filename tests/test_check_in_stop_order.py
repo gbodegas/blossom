@@ -171,9 +171,9 @@ class Recorded:
 def test_the_version_is_read_and_raised_inside_the_transaction_that_writes(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Stop's read of the version and its removal stand between one BEGIN IMMEDIATE and its
-    COMMIT, and so does the raise of the version in an enrollment that enrolls and in one
-    that keeps the same device with the same keys."""
+    """Stop's read of the version, its removal and the raise of the restore counter stand
+    between one BEGIN IMMEDIATE and its COMMIT, and so does the raise of the version in an
+    enrollment that enrolls and in one that keeps the same device with the same keys."""
     store = opened(tmp_path)
     log: list[str] = []
     monkeypatch.setattr(store, "_connection", Recorded(store._connection, log))
@@ -194,7 +194,14 @@ def test_the_version_is_read_and_raised_inside_the_transaction_that_writes(
     )
     log.clear()
     assert store.stop_at(device_id_of(PHONE_A), 2) is True
-    assert log == ["BEGIN IMMEDIATE", read, "DELETE FROM check_in_device", "COMMIT"]
+    assert log == [
+        "BEGIN IMMEDIATE",
+        read,
+        "DELETE FROM check_in_device",
+        "INSERT INTO check_in_restore",
+        "SELECT counter FROM",
+        "COMMIT",
+    ]
     store.close()
 
 

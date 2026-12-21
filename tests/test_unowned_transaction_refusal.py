@@ -899,6 +899,9 @@ CHECK_IN_WRITES: Final[dict[str, Callable[[CheckInStore], object]]] = {
     "a reminder mark": lambda store: store.mark_reminded(SAID_ON, SAID_AT),
     "a cleared day": lambda store: store.clear_day(SAID_ON),
     "a sweep": lambda store: store.sweep(SAID_ON),
+    "a restore check": lambda store: store.restore_check(
+        pathlib.Path("made-up-folder-that-is-not-there"), SAID_ON, SAID_AT
+    ),
 }
 """One call of each kind of write the check-in store makes. Every one begins by hand through
 the same site, and the store's other site runs once, as a file is opened."""

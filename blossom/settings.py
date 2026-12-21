@@ -30,7 +30,8 @@ from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 
-from blossom.web_push import check_in_address
+from blossom.check_in_schedule import HOUSEHOLD, PRIVATE_CHECK, DaysOff, days_off
+from blossom.web_push import a_contact, check_in_address
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 REPOSITORY_ROOT = PACKAGE_ROOT.parent
@@ -75,8 +76,11 @@ CHECK_IN_STAND_IN = "stand-in"
 CHECK_IN_APPLE = "apple"
 """The push setting that sends a reminder to Apple's push service."""
 CHECK_IN_PUSH_VALUES = (CHECK_IN_STAND_IN, CHECK_IN_APPLE)
-CHECK_IN_CONTACT_STARTS = ("mailto:", "https:")
-"""How a contact for the push service begins: an address to write to, or a page."""
+CHECK_IN_SEND_VARIABLE = "BLOSSOM_CHECK_IN_SEND"
+CHECK_IN_DAYS_OFF_VARIABLE = "BLOSSOM_CHECK_IN_DAYS_OFF"
+CHECK_IN_LAUNCH_VARIABLE = "BLOSSOM_CHECK_IN_LAUNCH"
+CHECK_IN_LAUNCHES = (HOUSEHOLD, PRIVATE_CHECK)
+"""The two launch modes a start can be given. Any other word leaves it not established."""
 HOUSEHOLD_COOKIE = "blossom_household"
 """The name of the cookie a household's sign-in is remembered in."""
 TRIAL_COOKIE = "__Host-blossom_trial"
@@ -238,9 +242,10 @@ class Settings:
     check_in: bool = False
     """From ``BLOSSOM_CHECK_IN``. True serves the homework check-in on the household's own
     server: her check-in pages and their place on her week, with reminders handed to a
-    stand-in that sends nothing. It needs both passphrases and ``check_in_address``, runs
-    with or without ``sample`` or ``test_copy``, and is refused beside ``check_in_trial``.
-    Off, nothing of the check-in is mounted, stored or served."""
+    stand-in that sends nothing unless ``check_in_send`` names Apple's push service. It
+    needs both passphrases and ``check_in_address``, runs with or without ``sample`` or
+    ``test_copy``, and is refused beside ``check_in_trial``. Off, nothing of the check-in
+    is mounted, stored or served."""
     check_in_trial: bool = False
     """From ``BLOSSOM_CHECK_IN_TRIAL``. True turns the homework check-in trial on. It runs
     only as a sample with both passphrases set, and is refused beside ``test_copy``. Off,
@@ -250,12 +255,29 @@ class Settings:
     sends nothing, or ``apple``, which needs ``check_in_contact``. Anything else is refused
     by name."""
     check_in_contact: str | None = None
-    """From ``BLOSSOM_CHECK_IN_CONTACT``, read only while the trial is on: the ``mailto:`` or
-    ``https:`` contact a push service is given with each reminder."""
+    """From ``BLOSSOM_CHECK_IN_CONTACT``, read only while the trial is on or ``check_in_send``
+    names Apple's push service: the ``mailto:`` or ``https:`` contact a push service is given
+    with each reminder. One the sender could not sign a token for is refused by name, and
+    the refusal does not repeat it."""
     check_in_address: str | None = None
     """From ``BLOSSOM_CHECK_IN_ADDRESS``, read only while the check-in or its trial is on,
     and each needs it: the https address the server is reached at, a host and an optional
     port with nothing after. Every reminder opens it, whoever sent it and from wherever."""
+    check_in_send: str = CHECK_IN_STAND_IN
+    """From ``BLOSSOM_CHECK_IN_SEND``, read only while the check-in is on: ``stand-in``, which
+    sends nothing, or ``apple``, which sends the evening reminder to Apple's push service.
+    ``apple`` needs ``check_in_contact`` and is refused beside ``sample``, ``test_copy`` and a
+    pinned ``today``. Anything else is refused by name. The trial does not read it."""
+    check_in_days_off: DaysOff = field(default_factory=DaysOff)
+    """From ``BLOSSOM_CHECK_IN_DAYS_OFF``, read only while the check-in is on: the days no
+    evening reminder is due, written as ISO dates and ``first:last`` ranges joined by commas
+    and read once into a value that answers for a date. Refused by name when malformed."""
+    check_in_launch: str | None = None
+    """From ``BLOSSOM_CHECK_IN_LAUNCH``, read only while the check-in is on: ``household`` for
+    the household's own start, ``private-check`` for a start made to check a deployment.
+    The launcher puts it in the server's environment at every start. ``None`` stands for a
+    launch mode that was not established: unset, blank, or any other word, none of which
+    is refused. Only ``household`` schedules the evening reminder or can reach Apple."""
 
     @property
     def household_sign_in(self) -> bool:
@@ -338,6 +360,12 @@ class Settings:
             self._refuse_a_check_in_out_of_place()
         if self.check_in_trial:
             self._refuse_a_trial_out_of_place()
+        if self.check_in_contact is not None and not a_contact(self.check_in_contact):
+            msg = (
+                f"{CHECK_IN_CONTACT_VARIABLE} must be a mailto: or https: contact with "
+                "something after the scheme, at most 200 characters, with no space"
+            )
+            raise ValueError(msg)
         if self.today is not None and not (
             date.min + CALENDAR_MARGIN <= self.today <= date.max - CALENDAR_MARGIN
         ):
@@ -383,6 +411,32 @@ class Settings:
                 "nothing after the host and port: every reminder opens it"
             )
             raise ValueError(msg) from None
+        if self.check_in_send not in CHECK_IN_PUSH_VALUES:
+            msg = (
+                f"{CHECK_IN_SEND_VARIABLE} must be {CHECK_IN_STAND_IN} or {CHECK_IN_APPLE}, "
+                f"got {self.check_in_send!r}"
+            )
+            raise ValueError(msg)
+        if self.check_in_send != CHECK_IN_APPLE:
+            return
+        for variable, marked in (
+            (SAMPLE_VARIABLE, self.sample),
+            (TEST_COPY_VARIABLE, self.test_copy),
+            (TODAY_VARIABLE, self.today is not None),
+        ):
+            if marked:
+                msg = (
+                    f"{CHECK_IN_SEND_VARIABLE} cannot be {CHECK_IN_APPLE} beside {variable}: "
+                    "a real reminder is sent only by the household's own server on the real "
+                    f"clock, so unset one or set {CHECK_IN_SEND_VARIABLE} to {CHECK_IN_STAND_IN}"
+                )
+                raise ValueError(msg)
+        if self.check_in_contact is None or not a_contact(self.check_in_contact):
+            msg = (
+                f"{CHECK_IN_SEND_VARIABLE} is {CHECK_IN_APPLE}, so {CHECK_IN_CONTACT_VARIABLE} "
+                "must be set to a mailto: or https: contact with something after the scheme"
+            )
+            raise ValueError(msg)
 
     def _refuse_a_trial_out_of_place(self) -> None:
         """Refuse the check-in trial anywhere but a sample with a sign-in, an address no
@@ -424,12 +478,11 @@ class Settings:
             )
             raise ValueError(msg)
         if self.check_in_push == CHECK_IN_APPLE and not (
-            self.check_in_contact is not None
-            and self.check_in_contact.startswith(CHECK_IN_CONTACT_STARTS)
+            self.check_in_contact is not None and a_contact(self.check_in_contact)
         ):
             msg = (
                 f"{CHECK_IN_PUSH_VARIABLE} is {CHECK_IN_APPLE}, so {CHECK_IN_CONTACT_VARIABLE} "
-                "must be set to a contact that starts mailto: or https:"
+                "must be set to a mailto: or https: contact with something after the scheme"
             )
             raise ValueError(msg)
 
@@ -524,14 +577,27 @@ class Settings:
             # by its own name.
             return typed if typed.is_absolute() else REPOSITORY_ROOT / typed
 
-        # The push setting and its contact are the trial's alone: read while it is on, and
-        # left unread, whatever they hold, while it is off, so the check-in on a household's
-        # server hands every reminder to the stand-in. The reminders' address is read while
-        # the check-in or its trial is on.
+        # The push setting is the trial's alone and the send setting, the days off and the
+        # launch mode are the check-in's alone: each is read while its own switch is on and
+        # left unread, whatever it holds, while it is off, so the two never share a switch.
+        # The contact is read for the trial and for a send setting that names Apple. The
+        # reminders' address is read while the check-in or its trial is on.
         check_in = flag(CHECK_IN_VARIABLE)
         check_in_trial = flag(CHECK_IN_TRIAL_VARIABLE)
         push = secret(CHECK_IN_PUSH_VARIABLE) if check_in_trial else None
         address = secret(CHECK_IN_ADDRESS_VARIABLE) if check_in or check_in_trial else None
+        send = secret(CHECK_IN_SEND_VARIABLE) if check_in else None
+        check_in_send = CHECK_IN_STAND_IN if send is None else send.lower()
+        contact_read = check_in_trial or check_in_send == CHECK_IN_APPLE
+        off = secret(CHECK_IN_DAYS_OFF_VARIABLE) if check_in else None
+        try:
+            check_in_days_off = DaysOff() if off is None else days_off(off)
+        except ValueError as error:
+            msg = f"{CHECK_IN_DAYS_OFF_VARIABLE} cannot be read: {error}"
+            raise ValueError(msg) from None
+        # The launch mode is taken from the environment alone, and only as one of its two
+        # words: anything else is a start that did not show whose it is, and is held.
+        launch = secret(CHECK_IN_LAUNCH_VARIABLE) if check_in else None
 
         return cls(
             fixture_path=optional_path(FIXTURE_PATH_VARIABLE),
@@ -551,8 +617,11 @@ class Settings:
             check_in=check_in,
             check_in_trial=check_in_trial,
             check_in_push=CHECK_IN_STAND_IN if push is None else push.lower(),
-            check_in_contact=secret(CHECK_IN_CONTACT_VARIABLE) if check_in_trial else None,
+            check_in_contact=secret(CHECK_IN_CONTACT_VARIABLE) if contact_read else None,
             check_in_address=address,
+            check_in_send=check_in_send,
+            check_in_days_off=check_in_days_off,
+            check_in_launch=launch if launch in CHECK_IN_LAUNCHES else None,
         )
 
 

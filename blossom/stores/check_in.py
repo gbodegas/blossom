@@ -5,13 +5,23 @@
 This store is opened only where the check-in is served: with ``BLOSSOM_CHECK_IN`` on, on
 the household's database file, or with ``BLOSSOM_CHECK_IN_TRIAL`` on, on the database file
 of the trial's sample week. It keeps the key reminders are signed with, the
-one device she enrolled, the enrollment version, a number that every enrollment raises and
-no stop lowers, each day's reminder mark and check-in version, the day's check-in
-record, each save's key with a digest of the answers its card held, the one row a save
-wrote with the two statuses that stood after it and whether it keeps its homework on that
+one device she enrolled, the enrollment version, a number that every enrollment and every
+suspension raises and no stop lowers, each day's reminder mark and check-in version, the
+day's check-in record, each save's key with a digest of the answers its card held, the one
+row a save wrote with the two statuses that stood after it and whether it keeps its homework on that
 day's list, the last sends and their answers, and the time before which her sign-ins have
-ended, which only a trial copy sets or reads. Every table's name starts ``check_in_``, and
-nothing here reads or writes any other table.
+ended, which only a trial copy sets or reads, and the restore counter. Every table's name
+starts ``check_in_``, and nothing here reads or writes any other table.
+
+The restore counter is how a database put back from a backup is found. It rises by one in
+the transaction of every enrollment, every removal of the device and every reminder kept
+before its hand-over, and a suspension sets it. The same number is kept beside the database
+in the file ``check-in.mark``, written after the commit, once a start has run
+``CheckInStore.restore_check``; a store whose check never ran writes no file. A restore
+removes that file before it copies a database into place, and no backup holds it, so the
+next start's check finds a database with no mark, or one behind its mark, and suspends:
+the device is removed, the enrollment version rises, the household's day is marked
+reminded, and the counter is set.
 
 The store makes each table that is not there when it opens. The one table it alters is a
 days table made without the column that names the send a day's reminder mark belongs to:
@@ -30,7 +40,10 @@ the household's, handed in as dates. Which devices asked for the check-in's stat
 switch that drops one response, are held in memory and are empty at every start.
 """
 
+import contextlib
 import hashlib
+import os
+import re
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -140,6 +153,12 @@ TABLES: Final = (
         version INTEGER NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS check_in_restore (
+        slot INTEGER PRIMARY KEY CHECK (slot = 1),
+        counter INTEGER NOT NULL
+    )
+    """,
 )
 """The store's tables, each made at open when it is not there."""
 OWNER_COLUMN: Final = "ALTER TABLE check_in_days ADD COLUMN reminded_by INTEGER"
@@ -147,6 +166,27 @@ OWNER_COLUMN: Final = "ALTER TABLE check_in_days ADD COLUMN reminded_by INTEGER"
 every row, so each mark it holds names no send and no refusal clears it."""
 SIGNING_KEY: Final = "push"
 """The name the one signing key is kept under."""
+MARK_NAME: Final = "check-in.mark"
+"""The file beside the database that holds the restore counter as of the last write."""
+MARK_TEMPORARY: Final = "check-in.mark.tmp"
+"""The file a mark is written to, in the same folder, before it takes the mark's name. One
+left behind by a write that stopped is never read and is written over by the next."""
+MARK_FORM: Final = re.compile(rb"(?:0|[1-9][0-9]{0,17})\n")
+"""The exact form of a mark: the counter in ASCII decimal digits, at most eighteen, with no
+leading zero, then one line end, and nothing else."""
+UNREADABLE: Final = -1
+"""What ``read_mark`` answers for a mark that is there and is not in its form, or cannot be
+read at all. No counter is negative."""
+RAISE_COUNTER: Final = (
+    "INSERT INTO check_in_restore (slot, counter) VALUES (1, 1) "
+    "ON CONFLICT (slot) DO UPDATE SET counter = counter + 1"
+)
+"""Add one to the restore counter. Its row is made at 1 the first time."""
+SET_COUNTER: Final = (
+    "INSERT INTO check_in_restore (slot, counter) VALUES (1, ?) "
+    "ON CONFLICT (slot) DO UPDATE SET counter = excluded.counter"
+)
+"""Set the restore counter to the number handed in."""
 
 
 @dataclass(frozen=True)
@@ -218,6 +258,56 @@ class Send:
     """When an undelivered message stops being kept by the push service."""
 
 
+class RestoreCheck(StrEnum):
+    """What a start's restore check found and did, one member for each row of its rule."""
+
+    FIRST_START = "first start"
+    """No mark, and the database held no check-in table before this open: the mark was
+    written and nothing else changed."""
+    UNCHANGED = "unchanged"
+    """The mark and the database hold the same counter: nothing was changed."""
+    MARK_WRITTEN = "mark written"
+    """The database is ahead of its mark, as after a stop between a commit and the write
+    of the mark: the mark was written and nothing else changed."""
+    NO_MARK = "restored: no mark"
+    """No mark beside a database that already held check-in tables: suspended."""
+    MARK_UNREADABLE = "restored: mark unreadable"
+    """A mark that is not in its form or cannot be read: suspended."""
+    BEHIND = "restored: behind the mark"
+    """The database's counter is behind its mark: suspended."""
+
+
+SUSPENDED: Final = frozenset(
+    {RestoreCheck.NO_MARK, RestoreCheck.MARK_UNREADABLE, RestoreCheck.BEHIND}
+)
+"""The results of a restore check that suspended: the device removed, the day marked."""
+
+
+def read_mark(folder: Path) -> int | None:
+    """The counter the mark file in ``folder`` holds; ``None`` when there is no such file;
+    ``UNREADABLE`` when something is there and is not exactly a mark, a directory and a
+    file that may not be read among them."""
+    try:
+        text = (folder / MARK_NAME).read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return UNREADABLE
+    return int(text) if MARK_FORM.fullmatch(text) else UNREADABLE
+
+
+def write_mark(folder: Path, counter: int) -> None:
+    """Write the mark file in ``folder`` whole or not at all: the counter goes to a
+    temporary file in the same folder, which is flushed to the disk and then renamed over
+    the mark. A failure raises ``OSError`` and leaves the mark that was there."""
+    temporary = folder / MARK_TEMPORARY
+    with temporary.open("wb") as file:
+        file.write(f"{counter}\n".encode("ascii"))
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary, folder / MARK_NAME)
+
+
 class StoredValueUnreadable(ValueError):
     """A time or the signing key the check-in keeps that cannot be read back. It is a
     ``ValueError``, so every caller that meets one answers as it answers any value it
@@ -271,8 +361,17 @@ class CheckInStore:
         self._lock = threading.Lock()
         self._refreshes: list[tuple[str | None, datetime]] = []
         self._drop = False
+        self._mark_folder: Path | None = None
+        self._raised: int | None = None
         self._connection.execute("BEGIN IMMEDIATE")
         try:
+            self._tables_were_there = (
+                self._connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name LIKE 'check!_in!_%' ESCAPE '!' LIMIT 1"
+                ).fetchone()
+                is not None
+            )
             for table in TABLES:
                 self._connection.execute(table)
             columns = {
@@ -307,16 +406,122 @@ class CheckInStore:
 
     def _write[T](self, work: Callable[[], T]) -> T:
         """Run ``work`` as one transaction that reserves the writer first; whatever it raises
-        is rolled back whole."""
+        is rolled back whole. When the transaction changed the restore counter, or asked for
+        its mark to be written, the mark is written after the commit, before the next
+        writer starts, if a restore check has named its folder. A mark that cannot be
+        written is left behind the database, which the next start's check repairs."""
         with self._lock:
+            self._raised = None
             self._connection.execute("BEGIN IMMEDIATE")
             try:
                 result = work()
                 self._connection.commit()
             except BaseException:
+                self._raised = None
                 self._connection.rollback()
                 raise
+            raised = self._take_raised()
+            if raised is not None and self._mark_folder is not None:
+                with contextlib.suppress(OSError):
+                    write_mark(self._mark_folder, raised)
         return result
+
+    def _take_raised(self) -> int | None:
+        """The counter the transaction that just ended asked to have written to the mark,
+        or ``None`` when it asked for none; reading it forgets it."""
+        raised, self._raised = self._raised, None
+        return raised
+
+    def counter(self) -> int:
+        """The restore counter: 0 before anything raised it."""
+        with self._lock:
+            return self._counter()
+
+    def _counter(self) -> int:
+        """The restore counter as its one row holds it, 0 when the row is not there."""
+        row = self._connection.execute("SELECT counter FROM check_in_restore").fetchone()
+        return 0 if row is None else int(row["counter"])
+
+    def _raise_counter(self) -> None:
+        """Add one to the restore counter inside the caller's transaction, and have the
+        mark written after its commit."""
+        self._connection.execute(RAISE_COUNTER)
+        self._raised = self._counter()
+
+    def _remove(self, device_id: str | None) -> bool:
+        """Remove the enrolled device inside the caller's transaction: whichever it is for
+        ``None``, otherwise only the one named. The enrollment version stays as it is.
+        False when no device matched."""
+        if device_id is None:
+            removed = self._connection.execute("DELETE FROM check_in_device")
+        else:
+            removed = self._connection.execute(
+                "DELETE FROM check_in_device WHERE device_id=?", (device_id,)
+            )
+        return removed.rowcount > 0
+
+    def _stop(self, device_id: str | None) -> bool:
+        """Remove the enrolled device as ``_remove`` does and, when it removes one, add
+        one to the restore counter, inside the caller's transaction."""
+        removed = self._remove(device_id)
+        if removed:
+            self._raise_counter()
+        return removed
+
+    def restore_check(self, folder: Path, day: date, now: datetime) -> RestoreCheck:
+        """Compare the restore counter with the mark file in ``folder``, the folder of the
+        database, and act on what is found, in one transaction. A start calls it once, on
+        the store it just opened, before anything is served or sent. ``day`` is the
+        household's day and ``now`` the time, both handed in.
+
+        With no mark, when the database held no check-in table before this store opened
+        it, the start is the first and the mark is written. With no mark beside tables that
+        were there, with a mark that cannot be read, and with a counter behind the mark,
+        the database was restored or copied, and the check suspends: the enrolled device,
+        if any, is removed by the statement the "Turn off reminders" press runs, the
+        enrollment version rises by one, with or without a device, so a request the phone
+        made against the enrollment before it is refused, ``day`` is marked reminded with
+        no send as the mark's owner, so no reminder is handed over that day, to a device
+        enrolled later either, and the counter is set one above the larger of the two,
+        whatever the version's rise added to it. Equal counters change nothing. A counter
+        ahead of the mark has the mark written. Every mark is written after the commit; one
+        that cannot be written is left for the next start, which repairs a mark behind the
+        database and suspends again where it finds none or one it cannot read.
+
+        From this call on, every write of this store that raises the counter writes the
+        mark in ``folder`` after its commit. Nothing is logged here: the result says what
+        was found, and ``SUSPENDED`` holds the three that suspended."""
+        marked_at = kept_time(now)
+
+        def work() -> RestoreCheck:
+            self._mark_folder = folder
+            mark = read_mark(folder)
+            counter = self._counter()
+            if mark is None and not self._tables_were_there:
+                self._raised = counter
+                return RestoreCheck.FIRST_START
+            if mark is not None and mark != UNREADABLE and counter >= mark:
+                if counter == mark:
+                    return RestoreCheck.UNCHANGED
+                self._raised = counter
+                return RestoreCheck.MARK_WRITTEN
+            self._remove(None)
+            self._advance()
+            self._connection.execute(
+                "INSERT OR IGNORE INTO check_in_days (day) VALUES (?)", (day.isoformat(),)
+            )
+            self._connection.execute(
+                "UPDATE check_in_days SET reminded_at=COALESCE(reminded_at, ?), "
+                "reminded_by=NULL WHERE day=?",
+                (marked_at, day.isoformat()),
+            )
+            self._raised = max(counter, 0 if mark is None else mark) + 1
+            self._connection.execute(SET_COUNTER, (self._raised,))
+            if mark is None:
+                return RestoreCheck.NO_MARK
+            return RestoreCheck.MARK_UNREADABLE if mark == UNREADABLE else RestoreCheck.BEHIND
+
+        return self._write(work)
 
     def signing_key(self, make: Callable[[], str]) -> str:
         """The key reminders are signed with, as text: made once by ``make`` and kept, so a
@@ -402,24 +607,16 @@ class CheckInStore:
 
     def stop(self) -> bool:
         """Remove the enrolled device. False when there was none."""
-        return self._write(
-            lambda: self._connection.execute("DELETE FROM check_in_device").rowcount > 0
-        )
+        return self._write(lambda: self._stop(None))
 
     def stop_if(self, device_id: str) -> bool:
         """Remove the enrolled device only if it is still the one named. False otherwise."""
-        return self._write(
-            lambda: (
-                self._connection.execute(
-                    "DELETE FROM check_in_device WHERE device_id=?", (device_id,)
-                ).rowcount
-                > 0
-            )
-        )
+        return self._write(lambda: self._stop(device_id))
 
     def enrollment(self) -> int:
         """The enrollment version: 0 before any enrollment that kept a device, and one more
-        after each. A stop leaves it as it is, so no version is ever used twice."""
+        after each and after each suspension by a restore check. A stop leaves it as it is,
+        so no version is ever used twice."""
         with self._lock:
             return self._version()
 
@@ -431,10 +628,7 @@ class CheckInStore:
         def work() -> bool:
             if self._version() != version:
                 return False
-            removed = self._connection.execute(
-                "DELETE FROM check_in_device WHERE device_id=?", (device_id,)
-            )
-            return removed.rowcount > 0
+            return self._stop(device_id)
 
         return self._write(work)
 
@@ -445,11 +639,12 @@ class CheckInStore:
 
     def _advance(self) -> None:
         """Add one to the enrollment version inside the caller's transaction. The row is
-        made at 1 the first time and never removed."""
+        made at 1 the first time and never removed. The restore counter rises with it."""
         self._connection.execute(
             "INSERT INTO check_in_enrollment (slot, version) VALUES (1, 1) "
             "ON CONFLICT (slot) DO UPDATE SET version = version + 1"
         )
+        self._raise_counter()
 
     def test_allowed(self, now: datetime) -> bool:
         """Whether a test message may be sent at ``now``: a device is enrolled, and the last
@@ -565,6 +760,7 @@ class CheckInStore:
                     "WHERE day=? AND reminded_at IS NULL",
                     (kept_time(now), send_id, day.isoformat()),
                 )
+                self._raise_counter()
             return send_id
 
         return self._write(work)
@@ -607,7 +803,7 @@ class CheckInStore:
                     (unmark.isoformat(), send_id),
                 )
             if gone is not None:
-                self._connection.execute("DELETE FROM check_in_device WHERE device_id=?", (gone,))
+                self._stop(gone)
 
         self._write(work)
 

@@ -90,10 +90,12 @@ TABLES = (
     "check_in_keys",
     "check_in_switches",
     "check_in_enrollment",
+    "check_in_restore",
     "student_reports",
     "hand_in_events",
 )
-"""Every check-in table and her two chains."""
+"""Every check-in table and her two chains. The restore counter's one row is among them:
+no sweep and no retention rule removes or changes it."""
 NEW_KEY = re.compile(r'(<input type="hidden" name="key" value=")[A-Za-z0-9_-]{43}(")')
 """A card's key as its form carries it."""
 FUTURE_DUE = date(2026, 12, 31)

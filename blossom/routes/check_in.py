@@ -79,7 +79,7 @@ import re
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from hmac import compare_digest
 from pathlib import Path
 from typing import Annotated, Final
@@ -137,6 +137,7 @@ from blossom.check_in import (
     todays_check_in,
     unreadable_named,
 )
+from blossom.check_in_schedule import EXPIRES, Evaluated, HandOver, Reminders
 from blossom.clock import spoken_time
 from blossom.dependencies import ApplicationState, get_application_state
 from blossom.hand_in import NEEDS_HAND_IN, NOT_REQUIRED, TURNED_IN, UNKNOWN
@@ -333,8 +334,9 @@ TEST_SECONDS: Final = 60
 """How long the push service may hold a test message."""
 LEAST_SECONDS: Final = 60
 """The least time the push service is asked to hold a reminder."""
-REMINDERS_END: Final = time(21, 0)
-"""When a day's undelivered reminder stops being worth showing, in the household's zone."""
+REMINDERS_END: Final = EXPIRES
+"""When a day's undelivered reminder stops being worth showing, in the household's zone:
+the schedule's own expiry, seven in the evening."""
 STAND_IN_CONTACT: Final = "mailto:stand-in@blossom.invalid"
 """Who a message says it is from when no contact is set, which only the stand-in transport
 allows: a reserved name nothing can be written to, in a message that is never sent."""
@@ -543,6 +545,8 @@ class Sent:
     arrived."""
     said: str
     """One sentence about it, for the page that asked."""
+    reason: str | None = None
+    """The push service's reason for a refusal, when it gave one: its status code first."""
 
 
 @dataclass(frozen=True)
@@ -2291,8 +2295,8 @@ async def send_test(request: Request, state: State) -> JSONResponse:
 
 
 def seconds_left(now: datetime, zone: ZoneInfo) -> int:
-    """How long the push service may hold today's reminder: the seconds from ``now`` to nine
-    at night in the household's zone, and never less than a minute."""
+    """How long the push service may hold today's reminder: the seconds from ``now`` to
+    seven in the evening in the household's zone, and never less than a minute."""
     local = now.astimezone(zone)
     end = datetime.combine(local.date(), REMINDERS_END, tzinfo=zone)
     return max(LEAST_SECONDS, int((end - local).total_seconds()))
@@ -2437,7 +2441,45 @@ async def send_reminder(state: ApplicationState, *, test: bool, asking: str | No
         logger.warning("a check-in answer could not be kept: %s", type(error).__name__)
         answer = PushAnswer("unknown", None, gone=False)
     said = said_of(TEST if test else REMINDER, transport.via, answer.outcome, answer.reason)
-    return Sent(SEND, answer.outcome, said)
+    return Sent(SEND, answer.outcome, said, answer.reason)
+
+
+def reminders_of(state: ApplicationState) -> Reminders:
+    """The evening schedule over one application's state, as a start makes it.
+
+    Its time is the real clock's, read in the household's zone. The reminders handed over
+    are read from the sends the store keeps, at each tick that could act on them, so what
+    a stopped process handed over or was refused is known to the one after it. An
+    evaluation is ``send_reminder`` for the day's reminder, with its rule, its lock and
+    its kept send as they are for any other caller.
+    """
+    store = kept(state)
+
+    async def hand_overs() -> list[HandOver]:
+        sends = await asyncio.to_thread(store.sends)
+        return [HandOver(send.sent_at, send.answer) for send in sends if send.kind == REMINDER]
+
+    async def evaluate() -> Evaluated:
+        transport = state.push_transport
+        sent = await send_reminder(state, test=False)
+        via = "" if transport is None else transport.via
+        return Evaluated(sent.decision, sent.outcome, via, sent.reason)
+
+    settings = state.settings
+    return Reminders(
+        feature_on=settings.check_in and not settings.check_in_trial,
+        launch=settings.check_in_launch,
+        days_off=settings.check_in_days_off,
+        zone=state.clock.zone,
+        clock=state.real_clock.now,
+        hand_overs=hand_overs,
+        evaluate=evaluate,
+    )
+
+
+async def keep_reminding(state: ApplicationState) -> None:
+    """Run the evening schedule over ``state`` until the task is stopped."""
+    await reminders_of(state).run()
 
 
 @router.post(SIGN_IN_ACTION, response_class=HTMLResponse, include_in_schema=False)

@@ -199,7 +199,7 @@ def test_the_household_configuration_refuses_another_phone_and_a_parent_turns_of
             assert secret not in page.text, secret
 
         # A press from another origin is refused; a parent's own turns reminders off,
-        # and nothing else in the database changes.
+        # and nothing else in the database changes but the restore counter, by one.
         other = client.post(
             parents.TURN_OFF, headers={"Accept": "text/html", "Origin": "https://elsewhere.test"}
         )
@@ -209,7 +209,8 @@ def test_the_household_configuration_refuses_another_phone_and_a_parent_turns_of
         turned = client.post(parents.TURN_OFF, headers=PAGE)
         assert (turned.status_code, turned.headers["location"]) == (303, parents.DONE)
         assert enrolled(client) is None
-        assert all_but_the_device(settings) == before
+        assert before["check_in_restore"] == [(1, 3)]
+        assert all_but_the_device(settings) == {**before, "check_in_restore": [(1, 4)]}
         after = client.get(parents.DONE, headers=PAGE)
         assert after.status_code == 200
         assert parents.TURNED_OFF in after.text
