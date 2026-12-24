@@ -640,13 +640,75 @@ school note whole, however long. Before upgrading:
 
 To roll back, stop the new version, set its `blossom.sqlite3` aside under
 another name, copy the dated file back to `blossom.sqlite3`, and start the
-older version. Anything saved after the upgrade is not in that copy.
+older version. Anything saved after the upgrade is not in that copy. A
+household that has ever had the homework check-in on takes the seven
+numbered steps further down this part instead, which add the restore signal.
 
 Running the older version on the upgraded file is not a rollback. It cannot
 see the moved instructions: assignments show no school instruction, and
 nothing tells the planner about them. A school note it saves is found by the
 next start of the newer version and, beside instructions already kept, waits
 for a parent's review.
+
+A household that has ever had the homework check-in on puts a database back
+from a backup in the order below, for a rollback or for any other reason.
+The order matters: the signal of step 4 is what tells the next start with
+the check-in on that the database beside it came from a backup.
+
+1. Stop Blossom, and keep anything that restarts it on its own from doing so
+   until the last step.
+2. Preserve the current `blossom.sqlite3` under another name in the same
+   folder.
+3. Stage the complete backup beside it, under a name of its own, and verify
+   it: every file of the backup is there and whole.
+4. Write the restore signal at the mark path of the database about to be put
+   in place. For `blossom.sqlite3` that path is `check-in.mark` in the
+   database's folder; [The check-in's restore mark](#the-check-ins-restore-mark)
+   gives the name for a database called anything else. From that folder, in
+   Windows PowerShell:
+
+   ```powershell
+   [System.IO.File]::WriteAllText("$PWD\check-in.mark", "restored`n")
+   ```
+
+   On macOS or Linux:
+
+   ```bash
+   printf 'restored\n' > check-in.mark
+   ```
+
+5. Put the staged backup in place as `blossom.sqlite3`.
+6. Verify the replacement: the file in place is the staged one, whole.
+7. Start Blossom.
+
+If the work stops partway and Blossom was started in between, write the
+signal again before the backup is put in place: that start may have used the
+first one.
+
+The first start with the check-in on after that finds the signal and suspends
+reminders once: the enrolled device is removed, one evening has no reminder,
+and the server logs `check-in recovery YYYY-MM-DD: suspended <event>`. The
+evening held is the household day of the first such start that completes the
+suspension, which is the day of the restore only when that start happens on
+it. She turns reminders on again herself, on her check-in page. Whether that
+works on a phone that still holds what it was given before the restore has
+not been shown on a phone: if reminders do not come back on for her, they
+stay off, and her homework pages are not affected.
+
+The first start with the check-in on of a version that keeps the restore
+mark, on a database whose check-in tables an older version made, suspends
+reminders once in the same way: one evening without a reminder, and she
+turns them on again. A database that holds no check-in tables is set up
+without a suspension and loses no evening.
+
+Before a version that does not keep the restore mark is started, on a
+rollback by hand as on any other, take the check-in's settings out of the
+settings file as a group, `BLOSSOM_CHECK_IN` and `BLOSSOM_CHECK_IN_TRIAL`
+with the settings that go with them, and leave them out while that version
+runs. An older version that serves the check-in reads neither the mark nor
+the signal, so nothing it does there is covered by them. The signal stays in
+place, unread, until the first later start with the check-in on of a version
+that reads it.
 
 ### Blossom couldn't start: saved import records
 
@@ -672,10 +734,13 @@ What to do:
    get help making a consistent copy. Do not delete companion files or
    restart Blossom just to clear them.
 3. If this followed an upgrade and you have a backup taken before it, follow
-   [Upgrading and rolling back](#upgrading-and-rolling-back): preserve the
-   refused file, restore that backup, and start the version that ran before
-   the upgrade. Anything saved after the backup is absent from the restored
-   copy. Do not run that version against the refused file.
+   [Upgrading and rolling back](#upgrading-and-rolling-back) in its order:
+   with Blossom stopped, preserve the refused file, stage and verify that
+   backup, write the check-in's restore signal as that part says, put the
+   backup in place, verify it, and start the version that ran before the
+   upgrade, with the check-in's settings taken out as that part says.
+   Anything saved after the backup is absent from the restored copy. Do not
+   run that version against the refused file.
 4. If no suitable backup exists, leave the files untouched and get help
    investigating the startup message. Keep the preserved files until the
    issue is resolved. Blossom has no command that repairs these records.
@@ -692,15 +757,37 @@ household's files:
    SQLite's `.backup` command. Copy the files, never link them: a hard link
    or a symbolic link is the household's own file under a second name. Then
    make an empty file named `TEST-COPY` in that folder. Never serve a test
-   from the household's own folder.
-3. In the new folder, write a launch file such as `test-copy.env` that points
+   from the household's own folder. Never copy a mark file: no
+   `check-in.mark`, and no file whose name ends in `.check-in.mark`, goes
+   into the copy's folder.
+3. If the copy will ever be started with the check-in on, write the restore
+   signal at the copy's mark path, after the copy is made and before its
+   first start. From the copy's folder, in Windows PowerShell:
+
+   ```powershell
+   [System.IO.File]::WriteAllText("$PWD\check-in.mark", "restored`n")
+   ```
+
+   On macOS or Linux:
+
+   ```bash
+   printf 'restored\n' > check-in.mark
+   ```
+
+4. In the new folder, write a launch file such as `test-copy.env` that points
    `BLOSSOM_DATABASE_PATH` and `BLOSSOM_CHECKPOINT_PATH` at the two copies,
    points `BLOSSOM_TRACE_PATH` at a new `traces.sqlite3` beside them, and sets
    `BLOSSOM_TEST_COPY=1`. Never put these lines in `.env`.
-4. In a fresh terminal, load `.env` and then that file, the way "The sample
+5. In a fresh terminal, load `.env` and then that file, the way "The sample
    week" loads its launch file after `.env`. `BLOSSOM_SAMPLE` stays blank:
    the app refuses to start with both flags on.
-5. Start it on a port other than the household's, such as 8001.
+6. Start it on a port other than the household's, such as 8001.
+
+A copy made this way is suspended at its first start with the check-in on:
+no device is enrolled on it and its first evening has no reminder, whatever
+the household's own server holds. The check-in on a test copy hands every
+reminder to the stand-in, which sends nothing; a send setting of `apple` is
+refused beside `BLOSSOM_TEST_COPY`.
 
 Every page then says "Test copy", the sign-in page included. A browser that
 uses both the household's Blossom and a test copy on the same computer has
@@ -733,6 +820,232 @@ checks or runs it. Four things are outside them:
   elsewhere. Both names refer to the same file. With the test-copy flag
   off, the checks do not reject that hard link, and writing through either
   name changes the shared file.
+
+### The homework check-in
+
+The homework check-in is off unless `BLOSSOM_CHECK_IN` is set. On, it serves
+her daily check-in on her week and its own pages, and it needs both
+passphrases and `BLOSSOM_CHECK_IN_ADDRESS`. `BLOSSOM_CHECK_IN_TRIAL` is a
+separate switch for trying the check-in on a sample week, and the two are
+refused together. With both off, nothing of the check-in is mounted, served
+or started, no check-in table is made, no mark file is examined, read or
+written, and check-in data a database already holds stays exactly as it is,
+for any number of starts.
+
+Three settings are read only while `BLOSSOM_CHECK_IN` is on, or in the one
+case named for the contact:
+
+- `BLOSSOM_CHECK_IN_SEND` says where the household's reminders go.
+  `stand-in`, the default, records what would have been sent and sends
+  nothing. `apple` sends to Apple's push service; it needs
+  `BLOSSOM_CHECK_IN_CONTACT` and is refused at the start beside
+  `BLOSSOM_SAMPLE`, `BLOSSOM_TEST_COPY` or `BLOSSOM_TODAY`. Any other word is
+  refused by name.
+- `BLOSSOM_CHECK_IN_CONTACT` is the `mailto:` or `https:` contact a push
+  service is given with each reminder. It is read while the trial is on, and
+  while the check-in is on with the send setting at `apple`. It is checked
+  exactly when it is read, a refusal names the variable without repeating the
+  value, and a value that is not read is not looked at and reaches no request
+  and no log.
+- `BLOSSOM_CHECK_IN_DAYS_OFF` names the days with no evening reminder besides
+  weekends: dates and `first:last` ranges joined by commas. Days off stop the
+  scheduled reminder only; her check-in pages stay as they are.
+
+`BLOSSOM_CHECK_IN_LAUNCH` is never a line of the settings file. Whatever
+starts the server for the household sets it in the server's environment to
+`household`; a start made to check a deployment sets `private-check`. Only a
+`household` start schedules the evening reminder or can reach Apple's push
+service. A start with the launch mode missing, blank or any other word is
+held the same way and logs, once,
+`check-in reminders are held because the launch mode is missing or unrecognized`;
+a `private-check` start says nothing about the launch mode. A held start and
+a private check make no schedule and hand every message to the stand-in,
+whatever the send setting says. They still check the restore mark when they
+start, as a household start does, and that check can hold an evening, remove
+the enrolled device and raise the counter. On a database with nothing to
+recover they leave the check-in's day, send and counter records as they are
+for as long as they run, and a household start afterward still catches up.
+
+The schedule. On a weekday that is not a day off, at 5:30 PM in the
+household's time zone, a household start works out whether the enrolled
+device is due the day's reminder and hands it over if so. A household start
+that begins later catches up until 6:30 PM. Nothing is handed over by the
+schedule from 6:30 PM on, judged by the server's own clock at the moment of
+the hand-over. A scheduled reminder asks the push service to drop it at
+7 PM, as a lifetime in whole seconds counted at the hand-over; when a phone
+shows a message is outside what the server decides. A day has at most two
+hand-overs: a first one and, only after the push service refused it, one
+more at least five minutes later and before the 6:30 PM close of that same
+evening. An answer that is accepted, or that cannot be read, ends the day.
+A device enrolled after such an answer gets no second reminder that day; a
+device that replaces another after a refusal may receive the one remaining
+try.
+
+HTTPS. A phone enrolls and receives reminders only from a page served over
+HTTPS, so with the check-in on the server is started with a certificate and
+its key for the name in `BLOSSOM_CHECK_IN_ADDRESS`, and it ends TLS itself:
+nothing goes in front of it, as with plain HTTP. A certificate warning in a
+browser is a reason to stop and look, never something to click through.
+Whether the certificate and the launch are set up correctly is shown on the
+installed server, not by anything in this repository.
+
+The server's log. With the check-in on, each start writes one line about
+recovery before anything is served, when it can: a start that is stopped
+abruptly, or whose log write fails, can leave none, and its absence says
+nothing either way. The line is one of:
+
+- `check-in recovery YYYY-MM-DD: suspended <event>`: this start suspended
+  reminders, and the date is the evening held.
+- `check-in recovery YYYY-MM-DD: on record <event>`: this start suspended
+  nothing, and the database holds the record of an earlier suspension, with
+  that suspension's own date.
+- `check-in recovery: none on record`: this start suspended nothing and the
+  database holds no such record.
+- `check-in recovery YYYY-MM-DD: not completed: <label>`, or the same
+  without the date: a suspension did not commit, and the start was refused.
+- `check-in recovery YYYY-MM-DD: outcome unknown: <label>`, or the same
+  without the date: Blossom could not establish whether a suspension
+  committed, the start was refused, and the next start reads the database
+  and the mark and continues from what it finds.
+- `check-in recovery YYYY-MM-DD: start refused: <word>`, or the same without
+  the date: the start was refused for the reason the word names, listed in
+  [The check-in's restore mark](#the-check-ins-restore-mark).
+
+One more line can stand beside `on record` or `none on record`:
+`check-in recovery: mark not repaired: <label>`. The start goes on.
+`<event>` is 32 hexadecimal digits that name one suspension and mean nothing
+else. `<label>` is the kind of error, one of a short fixed list, never its
+message. No recovery line says anything about an evening's reminder.
+
+Each evening the server logs one line, and one more each time a restart has
+it work the day out again: `check-in reminder YYYY-MM-DD:` and the outcome,
+as `.env.example` lists them. No line of either kind holds a contact, a key,
+a device, a counter, a file name someone chose or an error's message.
+
+The database keeps the date and the `<event>` of its latest suspension with
+no day limit, and every backup made after that suspension carries them,
+until a later suspension in that database replaces them. Marks, signals and
+temporary files are never part of a backup.
+
+Turning reminders on again. After a suspension no device is enrolled. She
+turns reminders on again herself, on her check-in page, and one device is
+enrolled at a time. The server accepting her request is tested here; that it
+succeeds on her phone after a restore is not established by anything in
+this repository.
+
+### The check-in's restore mark
+
+Beside the database, the check-in keeps a small mark file that holds a
+counter. The database holds the same counter, and both move together each
+time reminders are turned on or stopped, a device is removed, or a reminder
+is reserved. At every start with the check-in on, in every launch mode,
+Blossom compares the two before anything is served. A database behind its
+mark, a mark that is missing or damaged beside a database that has been in
+use, or a restore signal at the mark path, each lead to one suspension: the
+enrolled device is removed, one evening has no reminder, and she turns
+reminders on again. The evening held is the household day of the first such
+start that completes the suspension.
+
+The mark is named after the database file, in the database's own folder:
+
+| Database file | Mark | Temporary file |
+|---|---|---|
+| `blossom.sqlite3` | `check-in.mark` | `check-in.mark.tmp` |
+| any other name, such as `family.sqlite3` | `family.sqlite3.check-in.mark` | `family.sqlite3.check-in.mark.tmp` |
+
+The temporary file exists only while a mark is being written. A mark, a
+signal and a temporary file are never part of a backup. With both
+`BLOSSOM_CHECK_IN` and `BLOSSOM_CHECK_IN_TRIAL` off, and under the trial, no
+mark path is examined, read or written. A database copied into place by
+hand with no signal, whose counter equals or exceeds the mark left beside
+it, is not told apart from the one that was running: that is why a restore
+by hand follows
+[Upgrading and rolling back](#upgrading-and-rolling-back).
+
+A restore tool writes the signal as `restored`, a space, 32 hexadecimal
+digits and a line end, and the digits come back as `<event>` in the log. By
+hand the short form, `restored` and a line end, is enough, and Blossom then
+picks the digits itself. The signal step belongs to three procedures and no
+other: putting a database back from a backup, making a test copy, and
+renaming a database onto unused names.
+
+Renaming a database changes the name of its mark. With Blossom stopped:
+
+1. Stop Blossom.
+2. Look in the folder for the three names the database would have: its new
+   file name, the mark name and the temporary name that go with it. If any
+   of the three is taken, stop here and read the paragraph after these
+   steps.
+3. Give the database its new name.
+4. Either give the old mark the new mark name, which keeps the same history
+   and suspends nothing, or leave the old mark where it is and write the
+   restore signal at the new, unused mark path, after which the next start
+   with the check-in on suspends once. For a database renamed to
+   `family.sqlite3`, from its folder, in Windows PowerShell:
+
+   ```powershell
+   [System.IO.File]::WriteAllText("$PWD\family.sqlite3.check-in.mark", "restored`n")
+   ```
+
+   On macOS or Linux:
+
+   ```bash
+   printf 'restored\n' > family.sqlite3.check-in.mark
+   ```
+
+5. Point `BLOSSOM_DATABASE_PATH` at the new name and start Blossom.
+
+If any of the three names is taken, the procedure stops. Find out whose
+files they are, and confirm that the set they belong to, its temporary file
+included, is retired: no server is set up to use it and none will be. Only
+then can a recovery go on, and that is a separate decision with its own
+steps, not part of this guide. No step here writes over, takes away or
+relocates a mark or a temporary file that is already at the destination: it
+may be the only evidence of a database that is live or not yet identified.
+
+A start with the check-in on that cannot make a safe transition is refused
+before anything is served, and nothing is served until someone acts. The
+refusal names `BLOSSOM_DATABASE_PATH` and the mark, says only what that
+start established, and the log line carries one of these words:
+
+| Word | What the start found | What to do |
+|---|---|---|
+| `mark-unsafe` | The mark path or its temporary path holds something that is not a plain file with a single name: a link, a folder, a file with a second name | Look at what is there and find out whose it is before anything else. The files stay as they are until a person who knows has decided |
+| `name-reserved` | A database, saved-state or trace path bears a name kept for marks: `check-in.mark`, `check-in.mark.tmp`, a name ending in `.check-in.mark` or `.check-in.mark.tmp`, or `blossom.sqlite3` in other letter case | Point the variable the refusal names at another file name |
+| `mark-unreadable` | The mark path could not be examined or read, for a reason other than the file not being there | Repair what keeps the file from being read, such as its folder's permissions or the disk, and start again. The file itself stays as it is |
+| `database-missing` | A signal, a counter above zero or a damaged mark stands beside a database that is missing or empty: a restore that did not finish, or a mark left where its database is gone | A person finishes putting the complete database in place, or decides to abandon the restore. Until then the files stay as they are |
+| `counter-unreadable` | The counter in the database is not a value Blossom writes | Nothing in Blossom repairs a counter. Use the procedure below for homework access |
+| `counter-exhausted` | The counter is at its last value and the start needs a suspension it has no room for | The same |
+| `restore-waiting-on-counter` | A restore signal stands beside a database whose counter is unreadable or too near its end to carry the suspension and a new enrollment after it | Use the procedure below for homework access. Do not edit, delete or move the mark or the signal. Do not restore an older database to repair a counter or a mark. Recovering the counter needs a separately reviewed procedure, and reminders wait for it |
+
+Homework access while the check-in cannot start. When the household's files
+are complete and whole, and only the mark or the counter is at fault:
+
+1. Confirm that the set is complete and healthy. A set that is incomplete
+   or in doubt stays stopped until a person has dealt with it.
+2. Take `BLOSSOM_CHECK_IN` and `BLOSSOM_CHECK_IN_TRIAL` out of the settings
+   file, with the settings that go with them, so that both are off.
+3. Check the settings file and start Blossom.
+
+She then reads and saves homework, and nothing of the check-in runs.
+Returning to stand-in is not enough: a start on the stand-in still checks
+the mark and is refused again. Do not touch the mark files while the
+check-in is off: the mark, the signal, any temporary file and the server's
+log stay exactly as they are. Never restore an older database to repair a
+mark. The suspension that was pending still happens, once, at the next start
+with the check-in on.
+
+The counter has far more room than any use reaches. If it ever runs out,
+turning reminders on is refused, with the answer the page already gives when
+reminders cannot be turned on and one log line,
+`a check-in enrollment was refused: CounterExhausted`, and the
+scheduled reminder is not handed over, with
+`check-in reminder YYYY-MM-DD: failed: CounterExhausted` once that day.
+Stop, a parent's Turn off and the removal of a device the push service
+reports gone keep working. A test message from the enrolled device is still
+sent, and on a household start with the send setting at `apple` that is a
+real message. To stop every kind of check-in activity, turn both switches
+off.
 
 ## Homework notes
 

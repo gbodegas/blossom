@@ -513,6 +513,24 @@ def push_request(
     )
 
 
+def held_for(request: PushRequest, seconds: int) -> PushRequest:
+    """``request`` with its one ``TTL`` header saying ``seconds``, and nothing else changed.
+
+    Raises ``ValueError``, in words that hold none of the request's values, for seconds
+    below zero and for a request that does not carry exactly one ``TTL`` header.
+    """
+    if seconds < 0:
+        msg = "A TTL is zero or more seconds."
+        raise ValueError(msg)
+    if [name for name, _ in request.headers].count("TTL") != 1:
+        msg = "A request is held with exactly one TTL header."
+        raise ValueError(msg)
+    headers = tuple(
+        (name, str(seconds) if name == "TTL" else value) for name, value in request.headers
+    )
+    return PushRequest(endpoint=request.endpoint, headers=headers, body=request.body)
+
+
 def _a_path(rest: str) -> bool:
     """Whether what follows an origin is a path of more than the one slash, with no
     fragment. A push endpoint names its subscription there."""

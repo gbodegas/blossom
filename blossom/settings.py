@@ -255,10 +255,11 @@ class Settings:
     sends nothing, or ``apple``, which needs ``check_in_contact``. Anything else is refused
     by name."""
     check_in_contact: str | None = None
-    """From ``BLOSSOM_CHECK_IN_CONTACT``, read only while the trial is on or ``check_in_send``
-    names Apple's push service: the ``mailto:`` or ``https:`` contact a push service is given
-    with each reminder. One the sender could not sign a token for is refused by name, and
-    the refusal does not repeat it."""
+    """From ``BLOSSOM_CHECK_IN_CONTACT``, read only while ``check_in_contact_read`` says so:
+    the ``mailto:`` or ``https:`` contact a push service is given with each reminder. While
+    it is read, one the sender could not sign a token for is refused by name, and the
+    refusal does not repeat it. While it is not read, a value set directly is not looked
+    at."""
     check_in_address: str | None = None
     """From ``BLOSSOM_CHECK_IN_ADDRESS``, read only while the check-in or its trial is on,
     and each needs it: the https address the server is reached at, a host and an optional
@@ -289,6 +290,15 @@ class Settings:
         """Whether the check-in's pages are served and its records kept: with the check-in
         on, or its trial."""
         return self.check_in or self.check_in_trial
+
+    @property
+    def check_in_contact_read(self) -> bool:
+        """Whether ``check_in_contact`` is read: with the trial on, or with the check-in on
+        and ``check_in_send`` naming Apple's push service. The one rule for both places the
+        contact matters: it is checked at the start exactly when it is read, and a sender
+        uses it only when it is read. Anywhere else the value is not looked at, whatever it
+        holds."""
+        return self.check_in_trial or (self.check_in and self.check_in_send == CHECK_IN_APPLE)
 
     @property
     def sign_in_cookie(self) -> str:
@@ -360,7 +370,11 @@ class Settings:
             self._refuse_a_check_in_out_of_place()
         if self.check_in_trial:
             self._refuse_a_trial_out_of_place()
-        if self.check_in_contact is not None and not a_contact(self.check_in_contact):
+        if (
+            self.check_in_contact_read
+            and self.check_in_contact is not None
+            and not a_contact(self.check_in_contact)
+        ):
             msg = (
                 f"{CHECK_IN_CONTACT_VARIABLE} must be a mailto: or https: contact with "
                 "something after the scheme, at most 200 characters, with no space"

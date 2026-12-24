@@ -32,10 +32,14 @@ link changed after the startup check, and a link that leads back to itself, whic
 check doesn't refuse by name.
 """
 
+import contextlib
 import ctypes
 import os
+import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
@@ -231,6 +235,180 @@ def not_plain(path: Path) -> str | None:
     return None
 
 
+DEFAULT_DATABASE_NAME: Final = "blossom.sqlite3"
+"""The database file name whose check-in mark keeps the plain names."""
+MARK_NAME: Final = "check-in.mark"
+"""The check-in mark beside a database named ``DEFAULT_DATABASE_NAME``. A database with
+any other name has its own, its file name followed by a dot and this name."""
+MARK_TEMPORARY_SUFFIX: Final = ".tmp"
+"""What a mark's temporary file adds to the mark's name, in the same folder."""
+MARK_MAXIMUM: Final = 9_223_372_036_854_775_807
+"""The largest counter a mark holds: the largest integer SQLite stores."""
+MARK_COUNTER_FORM: Final = re.compile(rb"(?:0|[1-9][0-9]{0,18})\n")
+"""A counter mark: ASCII decimal digits, at most nineteen, with no leading zero, then one
+line end, and nothing else. A number above ``MARK_MAXIMUM`` in this form is no mark."""
+MARK_SIGNAL_FORM: Final = re.compile(rb"restored(?: ([0-9a-f]{32}))?\n")
+"""A restore's signal: the word alone, or the word, one space and an event identifier of
+32 lowercase hexadecimal digits, then one line end, and nothing else."""
+MARK_READ_LIMIT: Final = 64
+"""How many bytes of a mark are read at most. No mark and no signal is that long."""
+MARK_STEPS: Final = ("write", "sync", "rename", "sync-folder")
+"""The four steps of a durable mark write, in order, as its fault hook is told them."""
+OWNER_READ_WRITE: Final = 0o600
+"""The mode a mark's temporary file is made with."""
+
+
+class MarkKind(StrEnum):
+    """What is at a check-in mark's path, one member for each class a start tells apart."""
+
+    ABSENT = "absent"
+    """No such file, in a folder that could be listed."""
+    SIGNAL = "signal"
+    """A plain file with one name that holds a restore's signal, in either form."""
+    COUNTER = "counter"
+    """A plain file with one name that holds a counter in the mark's form."""
+    MALFORMED = "malformed"
+    """A plain file with one name that was read and is neither."""
+    NOT_PLAIN = "not plain"
+    """A link, a folder, any other file that is not regular, or a file with a link count
+    other than 1."""
+    UNINSPECTABLE = "uninspectable"
+    """An error other than "no such file" from examining, opening or reading it, or a
+    folder that cannot be listed."""
+
+
+@dataclass(frozen=True)
+class MarkClass:
+    """The class of what is at a check-in mark's path."""
+
+    kind: MarkKind
+    counter: int | None = None
+    """The number a ``COUNTER`` holds, from 0 to ``MARK_MAXIMUM``; ``None`` for every other
+    kind."""
+    event: str | None = None
+    """The event identifier a ``SIGNAL`` carries, or ``None`` for the signal's short form
+    and for every other kind."""
+
+
+def check_in_mark_paths(database: Path) -> tuple[Path, Path]:
+    """The check-in mark of ``database`` and the temporary file a mark is written to,
+    both in the folder the database's real file is in. The real file named
+    ``DEFAULT_DATABASE_NAME`` maps to ``MARK_NAME``; any other maps to its own file name,
+    a dot and ``MARK_NAME``. The path is resolved with ``os.path.realpath``, as the lock's
+    is, so a database reached through a link has the real file's names."""
+    real = Path(os.path.realpath(database))
+    name = MARK_NAME if real.name == DEFAULT_DATABASE_NAME else f"{real.name}.{MARK_NAME}"
+    return real.with_name(name), real.with_name(name + MARK_TEMPORARY_SUFFIX)
+
+
+def classify_mark(path: Path) -> MarkClass:
+    """The class of what is at ``path``, a check-in mark's path. Nothing is written, no
+    link is followed, and at most ``MARK_READ_LIMIT`` bytes and one more are read."""
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        try:
+            os.listdir(path.parent)
+        except OSError:
+            return MarkClass(MarkKind.UNINSPECTABLE)
+        return MarkClass(MarkKind.ABSENT)
+    except OSError:
+        return MarkClass(MarkKind.UNINSPECTABLE)
+    if not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
+        return MarkClass(MarkKind.NOT_PLAIN)
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return MarkClass(MarkKind.UNINSPECTABLE)
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            return MarkClass(MarkKind.NOT_PLAIN)
+        text = os.read(descriptor, MARK_READ_LIMIT + 1)
+    except OSError:
+        return MarkClass(MarkKind.UNINSPECTABLE)
+    finally:
+        os.close(descriptor)
+    signal = MARK_SIGNAL_FORM.fullmatch(text)
+    if signal is not None:
+        event = signal.group(1)
+        return MarkClass(MarkKind.SIGNAL, event=None if event is None else event.decode("ascii"))
+    if MARK_COUNTER_FORM.fullmatch(text) and int(text) <= MARK_MAXIMUM:
+        return MarkClass(MarkKind.COUNTER, counter=int(text))
+    return MarkClass(MarkKind.MALFORMED)
+
+
+def write_mark_durably(
+    path: Path, value: int, *, fault: Callable[[str], None] | None = None
+) -> None:
+    """Replace the check-in mark at ``path`` with the counter ``value``, so that the mark
+    is on the disk when this returns. The four steps, in the order of ``MARK_STEPS``: the
+    temporary file beside the mark is written, then synced, then renamed over the mark,
+    then the folder is synced.
+
+    Before the first step the mark path and the temporary path must each be absent or a
+    plain file with one name. A plain leftover temporary file is removed, never read and
+    never truncated, and the temporary file is then created only where none is. ``fault``,
+    when given, is called with each step's name immediately before the step; what it
+    raises is raised here, as a failure of that step.
+
+    A failure raises ``OSError``. Before the rename it leaves the mark that was there, or
+    none, and the temporary file is removed where it can be; at the folder's sync it
+    leaves the new mark whole and visible, its durability unconfirmed. A ``value`` outside
+    0 to ``MARK_MAXIMUM`` raises ``ValueError`` before any file is touched."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MARK_MAXIMUM:
+        msg = f"a check-in mark holds a whole number from 0 to {MARK_MAXIMUM}"
+        raise ValueError(msg)
+    temporary = path.with_name(path.name + MARK_TEMPORARY_SUFFIX)
+    for checked in (path, temporary):
+        if not_plain(checked) is not None:
+            msg = "the check-in mark or its temporary file is not a plain file with one name"
+            raise OSError(msg)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(temporary)
+    hook: Callable[[str], None] = fault if fault is not None else _no_fault
+    made = False
+    try:
+        hook("write")
+        descriptor = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            OWNER_READ_WRITE,
+        )
+        made = True
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(f"{value}\n".encode("ascii"))
+            file.flush()
+            hook("sync")
+            os.fsync(file.fileno())
+        hook("rename")
+        os.replace(temporary, path)
+        made = False
+    except BaseException:
+        if made:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+        raise
+    hook("sync-folder")
+    sync_folder(path.parent)
+
+
+def _no_fault(step: str) -> None:
+    """The fault hook of a mark write that was given none: nothing fails."""
+
+
+def sync_folder(folder: Path) -> None:
+    """Flush ``folder``'s own entries to the disk, so a rename inside it is kept. Where a
+    folder cannot be opened for this, as on Windows, nothing is done."""
+    if os.name == "nt":
+        return
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def landing(path: Path) -> tuple[Path, str]:
     """The folder ``path`` really lands in, and how a refusal names it: by the configured
     folder, or by the file and its real folder when the two differ."""
@@ -297,18 +475,124 @@ def outside_the_sample(what: str, correction: str) -> SampleStateError:
     )
 
 
+class CheckInMarkRefusal(ValueError):
+    """Raised before a start with the check-in on opens anything, when the check-in mark
+    of its database cannot be judged safely. Its message names a variable and never a
+    path or a folder."""
+
+    def __init__(self, word: str, message: str) -> None:
+        super().__init__(message)
+        self.word: Final = word
+        """Which refusal: ``MARK_UNSAFE``, ``NAME_RESERVED`` or ``MARK_UNREADABLE``."""
+
+
+MARK_UNSAFE: Final = "mark-unsafe"
+"""The refusal for a mark path or temporary path that holds anything but a plain file with
+one name."""
+NAME_RESERVED: Final = "name-reserved"
+"""The refusal for a state file under a name kept for a mark, a database whose name is the
+default's in another letter case, a database file with a second name, and a folder entry
+that differs from the mark's or the temporary file's name only by letter case."""
+MARK_UNREADABLE: Final = "mark-unreadable"
+"""The refusal for a mark whose path or folder answers with an error other than "no such
+file"."""
+
+
+def named_for_a_mark(name: str) -> bool:
+    """Whether a file name is one kept for a check-in mark or its temporary file, in any
+    letter case."""
+    folded = name.casefold()
+    kept = (MARK_NAME, MARK_NAME + MARK_TEMPORARY_SUFFIX)
+    return folded in kept or folded.endswith(tuple(f".{one}" for one in kept))
+
+
+def said_mark(database: Path) -> str:
+    """How a refusal names the mark of ``database`` without naming a file an operator
+    chose."""
+    if Path(os.path.realpath(database)).name == DEFAULT_DATABASE_NAME:
+        return MARK_NAME
+    return "the check-in mark named after the database file"
+
+
+def refuse_reserved_names(database: Path, checkpoint: Path, trace: Path) -> None:
+    """Refuse, by its variable, a state file whose real name is kept for a check-in mark,
+    and a database whose real name is ``DEFAULT_DATABASE_NAME`` in another letter case.
+    Only names are read."""
+    variables = (DATABASE_PATH_VARIABLE, CHECKPOINT_PATH_VARIABLE, TRACE_PATH_VARIABLE)
+    for variable, path in zip(variables, (database, checkpoint, trace), strict=True):
+        if named_for_a_mark(Path(os.path.realpath(path)).name):
+            msg = f"{variable} names a file under a name kept for the check-in mark"
+            raise CheckInMarkRefusal(NAME_RESERVED, msg)
+    name = Path(os.path.realpath(database)).name
+    if name != DEFAULT_DATABASE_NAME and name.casefold() == DEFAULT_DATABASE_NAME.casefold():
+        msg = (
+            f"{DATABASE_PATH_VARIABLE} names a file whose name differs from "
+            f"{DEFAULT_DATABASE_NAME} only by letter case"
+        )
+        raise CheckInMarkRefusal(NAME_RESERVED, msg)
+
+
+def refuse_unsafe_marks(database: Path) -> None:
+    """Refuse a database whose check-in mark cannot be told safely from another file: a
+    database file with a second name; a mark path or temporary path that holds a link, a
+    folder, any other file that is not regular, or a file with a second name; and a
+    folder entry that differs from either name only by letter case. Only names and file
+    details are read: nothing is opened, followed, created or removed."""
+    mark, temporary = check_in_mark_paths(database)
+    said = said_mark(database)
+    try:
+        if not_plain(Path(os.path.realpath(database))) is not None:
+            msg = f"{DATABASE_PATH_VARIABLE} names a database file that is not one plain file"
+            raise CheckInMarkRefusal(NAME_RESERVED, msg)
+        if not_plain(mark) is not None or not_plain(temporary) is not None:
+            msg = (
+                f"{said} beside the file {DATABASE_PATH_VARIABLE} names, or its temporary "
+                "file, is not a plain file with one name"
+            )
+            raise CheckInMarkRefusal(MARK_UNSAFE, msg)
+        try:
+            entries = os.listdir(mark.parent)
+        except FileNotFoundError:
+            entries = []
+    except OSError:
+        msg = f"{said} beside the file {DATABASE_PATH_VARIABLE} names could not be examined"
+        raise CheckInMarkRefusal(MARK_UNREADABLE, msg) from None
+    for name in (mark.name, temporary.name):
+        if any(entry != name and entry.casefold() == name.casefold() for entry in entries):
+            msg = (
+                f"the folder of the file {DATABASE_PATH_VARIABLE} names holds an entry that "
+                f"differs from {said}, or from its temporary file, only by letter case"
+            )
+            raise CheckInMarkRefusal(NAME_RESERVED, msg)
+
+
 def refuse_mismarked_state(
-    database: Path, checkpoint: Path, trace: Path, *, test_copy: bool, sample: Path | None = None
+    database: Path,
+    checkpoint: Path,
+    trace: Path,
+    *,
+    test_copy: bool,
+    sample: Path | None = None,
+    check_in_marks: bool = False,
 ) -> None:
     """Refuse a test copy its marks and files don't bear out, a marked copy unlabeled, and a
     sample week whose state would land outside ``sample``, its folder, when one is given.
 
     The paths pass ``refuse_unsafe_path`` first. After that only names and file details are
     read, where each state file really lands: nothing is opened, created or claimed.
+
+    ``check_in_marks`` is true only for a start with the check-in on and its trial off.
+    With it the check-in mark of the database and its temporary file are state files
+    too, held to the sample's folder and to a test copy's rules as the others are, and
+    ``refuse_reserved_names`` and ``refuse_unsafe_marks`` apply, each raising
+    ``CheckInMarkRefusal``. Without it no mark path is examined.
     """
     for path in (database, checkpoint, trace):
         refuse_unsafe_path(path)
     files = state_files(database, checkpoint, trace)
+    if check_in_marks:
+        refuse_reserved_names(database, checkpoint, trace)
+        files += [path for path in check_in_mark_paths(database) if path not in files]
     if sample is not None:
         refuse_sample_state_elsewhere(sample, (database, checkpoint, trace), files)
     if test_copy:
@@ -328,6 +612,8 @@ def refuse_mismarked_state(
                     "files are its own copies, never links"
                 )
                 raise CopyMarkError(msg)
+        if check_in_marks:
+            refuse_unsafe_marks(database)
         return
     checked: set[str] = set()
     for path in files:
@@ -343,3 +629,5 @@ def refuse_mismarked_state(
                     "set BLOSSOM_TEST_COPY=1 to serve it"
                 )
                 raise CopyMarkError(msg)
+    if check_in_marks:
+        refuse_unsafe_marks(database)

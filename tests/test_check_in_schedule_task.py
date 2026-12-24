@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
 """Tests for the evening reminder's schedule as a running task: what each tick does, the one
-line it writes for each outcome, what a restart keeps, the starts that are held, and how a
-start wires the task, the restore check and the sender tokens.
+line it writes for each outcome, what a restart keeps, the starts that are held, the
+evenings after a database is put back from a backup, and how a start wires the task, the
+restore check and the sender tokens.
 
 No test sleeps. The clock is set by hand, the task's sleep is handed in, and a restart is a
 second task, or a second application, over the same database. Every reminder goes to a
@@ -28,7 +29,17 @@ from blossom import check_in as rules
 from blossom import check_in_schedule as schedule
 from blossom import dependencies
 from blossom.app import create_app
-from blossom.check_in_schedule import DaysOff, Evaluated, HandOver, Reminders
+from blossom.check_in_schedule import (
+    Attempt,
+    Before,
+    DaysOff,
+    Evaluated,
+    HandOver,
+    Reminders,
+    Scheduled,
+    Step,
+    Unhanded,
+)
 from blossom.dependencies import STATE_ATTRIBUTE, ApplicationState
 from blossom.routes import check_in as routes
 from blossom.settings import (
@@ -38,7 +49,8 @@ from blossom.settings import (
     STUDENT_PASSPHRASE_VARIABLE,
     Settings,
 )
-from blossom.stores.check_in import MARK_NAME, CheckInStore
+from blossom.stores.check_in import FULL, CheckInStore, CounterExhausted
+from blossom.stores.paths import MARK_NAME
 from blossom.stores.project_state import Assignment
 from blossom.web_push import (
     APPLE,
@@ -89,16 +101,29 @@ LINE = re.compile(
     r"sent \((?:apple|simulated)\)|refused \((?:apple|simulated), (?:[0-9]{3}|no status)\)|"
     r"unknown \((?:apple|simulated)\)|not sent: no device|not sent: checked in|"
     r"not sent: up to date|not sent: already reminded|not sent: could not be made|"
-    r"weekend|day off|window missed|restored|failed: [A-Za-z]+)"
+    r"weekend|day off|window missed|failed: [A-Za-z]+)"
 )
 """Every line the schedule may write, whole: a day and one outcome of the closed list."""
+NONE_ON_RECORD = schedule.recovery_line(schedule.NONE_ON_RECORD)
+"""What a start with the check-in on says of its recovery when it suspended nothing and
+keeps no earlier suspension."""
+SUSPENDED_LINE = re.compile(r"check-in recovery 2026-12-14: suspended ([0-9a-f]{32})")
+"""What a start that suspended reminders on the school day says, with its event."""
 REFUSED = PushAnswer("refused", "403 BadJwtToken", gone=False)
 ACCEPTED = PushAnswer("accepted", None, gone=False)
+KEEP_REMINDING = routes.keep_reminding
+"""The task a household start runs, as the application has it."""
 
 
 def local(clock: str, day: date = TODAY) -> datetime:
     """A wall-clock time of ``day`` in the fixtures' zone."""
     return datetime.combine(day, time.fromisoformat(clock), tzinfo=ZONE)
+
+
+def refused_at(clock: str) -> HandOver:
+    """A scheduled reminder of the school day's evening, handed over at ``clock`` and
+    refused."""
+    return HandOver(local(clock), "refused", schedule.window_on(TODAY, ZONE), local(clock))
 
 
 def lines(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -108,6 +133,13 @@ def lines(caplog: pytest.LogCaptureFixture) -> list[str]:
         assert record.levelno == logging.WARNING
         assert LINE.fullmatch(record.getMessage()), record.getMessage()
     return [record.getMessage().removeprefix("check-in reminder ") for record in found]
+
+
+def recovery(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The recovery lines logged so far, whole, each checked for its level."""
+    found = [record for record in caplog.records if "check-in recovery" in record.getMessage()]
+    assert all(record.levelno == logging.WARNING for record in found)
+    return [record.getMessage() for record in found]
 
 
 class Scripted:
@@ -130,7 +162,8 @@ class Scripted:
 
 class Faked:
     """A schedule over made-up parts: a clock set by hand, hand-overs listed by hand, and an
-    evaluation that counts its calls and answers from a script."""
+    evaluation that counts its calls, keeps the attempts it was handed and answers from a
+    script."""
 
     def __init__(
         self,
@@ -140,21 +173,21 @@ class Faked:
         launch: str | None = schedule.HOUSEHOLD,
         feature_on: bool = True,
         days_off: DaysOff | None = None,
-        answers: Sequence[Evaluated | Exception] = (),
+        answers: Sequence[Evaluated | Unhanded | Exception] = (),
     ) -> None:
         self.at = local(clock, day)
         self.kept: list[HandOver] = []
         self.reads = 0
         self.evaluations = 0
+        self.attempts: list[Scheduled] = []
         self.slept: list[float] = []
         self._answers = list(answers)
         self.reminders = Reminders(
             feature_on=feature_on,
             launch=launch,
             days_off=DaysOff() if days_off is None else days_off,
-            zone=ZONE,
-            clock=self._clock,
-            hand_overs=self._hand_overs,
+            read=self._read,
+            rows=self._rows,
             evaluate=self._evaluate,
             sleep=self._sleep,
         )
@@ -163,18 +196,21 @@ class Faked:
     stopped_clock: Exception | None = None
     read_takes = timedelta(0)
     """How far the clock moves while the hand-overs are read."""
+    pinned: date | None = None
+    """The household day when it is pinned, whatever the real clock reads."""
 
-    def _clock(self) -> datetime:
+    def _read(self) -> schedule.Reading:
         if self.stopped_clock is not None:
             raise self.stopped_clock
-        return self.at
+        return schedule.reading_at(self.at, ZONE, day=self.pinned)
 
-    async def _hand_overs(self) -> Sequence[HandOver]:
+    async def _rows(self, reading: schedule.Reading) -> Sequence[HandOver]:
+        """The hand-overs listed for the reading's day, as the store gives them."""
         self.reads += 1
         self.at += self.read_takes
         if self.unreadable is not None:
             raise self.unreadable
-        return list(self.kept)
+        return [one for one in self.kept if one.at.astimezone(ZONE).date() == reading.day]
 
     def evening(self, first: str, last: str) -> int:
         """Tick every ``TICK_SECONDS`` from ``first`` through ``last``; how many ticks."""
@@ -190,8 +226,9 @@ class Faked:
 
         return asyncio.run(ticked())
 
-    async def _evaluate(self) -> Evaluated:
+    async def _evaluate(self, scheduled: Scheduled) -> Evaluated | Unhanded:
         self.evaluations += 1
+        self.attempts.append(scheduled)
         answer = self._answers.pop(0) if self._answers else Evaluated(rules.NO_DEVICE, None)
         if isinstance(answer, Exception):
             raise answer
@@ -261,35 +298,28 @@ def test_an_outcome_line_is_the_day_and_the_outcome_and_nothing_else() -> None:
     assert schedule.outcome_line(TODAY, "weekend") == "check-in reminder 2026-12-14: weekend"
 
 
-def test_the_days_hand_overs_are_counted_in_the_household_zone_and_the_last_refusal_kept() -> None:
-    yesterday = HandOver(local("18:00") - timedelta(days=1), "refused")
-    first = HandOver(local("17:30"), "refused")
-    second = HandOver(local("17:35"), "accepted")
-    late = HandOver(local("23:59:59"), "refused")
-    assert schedule.hand_overs_on(TODAY, ZONE, []) == (0, None)
-    assert schedule.hand_overs_on(TODAY, ZONE, [yesterday]) == (0, None)
-    assert schedule.hand_overs_on(TODAY, ZONE, [first, yesterday]) == (1, first.at)
-    assert schedule.hand_overs_on(TODAY, ZONE, [second, first, yesterday]) == (2, None)
-    assert schedule.hand_overs_on(TODAY, ZONE, [HandOver(local("17:30"), "unknown")]) == (1, None)
-    # The day is the household's: a time kept in another zone still counts on its own day.
-    abroad = HandOver(late.at.astimezone(ZoneInfo("UTC")), "refused")
-    assert abroad.at.date() != TODAY
-    assert schedule.hand_overs_on(TODAY, ZONE, [abroad]) == (1, abroad.at)
-
-
 # The task over made-up parts.
 
 
 def test_a_school_day_is_evaluated_once_from_the_opening_and_says_one_line(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """The kept reminders are read before the evening is asked about, so a tick before the
+    opening reads and waits; the first tick inside it is handed the day's first attempt
+    with the evening of that day and the flags as they were before it."""
     faked = Faked("17:29:59", answers=[Evaluated(rules.SEND, "accepted", SIMULATED)])
     faked.tick()
-    assert (faked.evaluations, faked.reads, lines(caplog)) == (0, 0, [])
+    assert (faked.evaluations, faked.reads, lines(caplog)) == (0, 1, [])
     faked.tick("17:30:00")
+    assert faked.attempts == [
+        Scheduled(TODAY, schedule.window_on(TODAY, ZONE), Attempt.FIRST, Before(False, False))
+    ]
+    faked.kept = [HandOver(local("17:30:00"), "accepted")]
     for later in ("17:30:30", "18:00:00", "18:29:59", "18:30:00", "23:59:59"):
         faked.tick(later)
     assert faked.evaluations == 1
+    # The tick after the evaluation finds the day finished, and none after it reads.
+    assert faked.reads == 3
     assert lines(caplog) == ["2026-12-14: sent (simulated)"]
 
 
@@ -308,6 +338,19 @@ def test_a_weekend_and_a_day_off_say_so_once_a_day_and_evaluate_nothing(
         faked.tick(clock, day)
     assert (faked.evaluations, faked.reads) == (0, 0)
     assert lines(caplog) == [f"{day.isoformat()}: {words}"]
+
+
+def test_a_pinned_saturday_is_a_weekend_on_a_real_wednesday_evening(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The weekend is asked of the pinned day and said under it, and nothing is read."""
+    wednesday = TODAY + timedelta(days=2)
+    faked = Faked("17:30:00", day=wednesday)
+    faked.pinned = SATURDAY
+    faked.tick()
+    faked.tick("17:30:30", wednesday)
+    assert (faked.evaluations, faked.reads) == (0, 0)
+    assert lines(caplog) == ["2026-12-19: weekend"]
 
 
 def test_each_new_day_starts_afresh(caplog: pytest.LogCaptureFixture) -> None:
@@ -411,8 +454,8 @@ def test_the_task_ticks_at_once_then_every_thirty_seconds_and_outlives_a_failure
         asyncio.run(faked.reminders.run())
     assert faked.slept == [schedule.TICK_SECONDS] * 3
     # Ticks at 17:29:30, 17:30:00 and 17:30:30: the second evaluated and failed, and the
-    # third still ran.
-    assert (faked.evaluations, faked.reads) == (1, 2)
+    # third still ran. Each read the kept reminders, the first of them before the opening.
+    assert (faked.evaluations, faked.reads) == (1, 3)
     assert lines(caplog) == ["2026-12-14: failed: KeyError"]
 
 
@@ -422,22 +465,111 @@ def test_a_refusal_is_tried_once_more_after_300_seconds_and_never_a_third_time(
     refused = Evaluated(rules.SEND, "refused", APPLE, "403 BadJwtToken")
     faked = Faked("17:30:00", answers=[refused, refused])
     faked.tick()
-    faked.kept = [HandOver(local("17:30:00"), "refused")]
-    faked.tick("17:34:59")
-    assert faked.evaluations == 1
+    faked.kept = [refused_at("17:30:00")]
+    faked.tick("17:34:59.999000")
+    assert (faked.evaluations, faked.reads) == (1, 2)
     faked.tick("17:35:00")
-    faked.kept = [HandOver(local("17:35:00"), "refused"), *faked.kept]
+    # The one try after the refusal is handed on as a retry, in the evening the refused
+    # reminder was kept with, with the flags as they were before this tick set them.
+    assert faked.attempts[1] == Scheduled(
+        TODAY,
+        schedule.window_on(TODAY, ZONE),
+        Attempt.RETRY,
+        Before(settled=True, retried=False),
+        local("17:30:00"),
+    )
+    faked.kept = [refused_at("17:35:00"), *faked.kept]
     for later in ("17:40:00", "17:45:00", "18:29:00"):
         faked.tick(later)
     assert faked.evaluations == 2
     assert lines(caplog) == ["2026-12-14: refused (apple, 403)"] * 2
 
 
+@pytest.mark.parametrize(
+    ("clock", "evaluated"),
+    [("12:34:59.999000", 0), ("12:35:00", 1), ("13:29:59.999999", 1), ("13:30:00", 0)],
+)
+def test_a_retry_due_in_an_evening_kept_under_a_zone_to_the_east_is_made_before_the_local_one(
+    caplog: pytest.LogCaptureFixture, clock: str, evaluated: int
+) -> None:
+    """A reminder refused at the opening of an evening kept under a zone five hours east.
+    Read before the local evening is asked about, it gives the evening in force: the one
+    retry is due from 300 seconds after the refusal up to the kept close, hours before
+    the local opening, and is handed on with the kept evening. At the kept close nothing
+    is due and nothing is said."""
+    kept = schedule.window_on(TODAY, ZoneInfo("Europe/London"))
+    assert kept.opens_at == local("12:30:00")
+    faked = Faked(clock, answers=[Evaluated(rules.SEND, "accepted", SIMULATED)])
+    faked.kept = [HandOver(kept.opens_at, "refused", kept, kept.opens_at)]
+    faked.tick()
+    assert faked.evaluations == evaluated
+    assert [(attempt.window, attempt.attempt) for attempt in faked.attempts] == [
+        (kept, Attempt.RETRY)
+    ] * evaluated
+    assert lines(caplog) == ["2026-12-14: sent (simulated)"] * evaluated
+
+
+@pytest.mark.parametrize(
+    ("ended", "words", "again"),
+    [
+        (Unhanded(Step.WINDOW_MISSED), ["2026-12-14: window missed"], 0),
+        (Unhanded(Step.DONE), [], 0),
+        (Unhanded(Step.HANDED_OVER), ["2026-12-14: not sent: already reminded"], 0),
+        (Unhanded(Step.WAIT), [], 1),
+        (Unhanded(Step.RETRY), [], 1),
+        (Unhanded(Step.WAIT, "OperationalError"), ["2026-12-14: failed: OperationalError"], 1),
+    ],
+    ids=["missed", "done", "handed over", "wait", "other kind", "unread under the lock"],
+)
+def test_an_attempt_that_ends_under_the_lock_settles_the_day_or_leaves_it_to_a_later_tick(
+    caplog: pytest.LogCaptureFixture, ended: Unhanded, words: list[str], again: int
+) -> None:
+    """An attempt that kept nothing ends the day for the process, with its one line when it
+    has one, or puts the flags back so the next tick starts the same attempt again."""
+    faked = Faked("17:30:00", answers=[ended, Unhanded(Step.DONE)])
+    faked.tick()
+    assert lines(caplog) == words
+    for later in ("17:30:30", "17:31:00"):
+        faked.tick(later)
+    assert faked.evaluations == 1 + again
+    assert [attempt.before for attempt in faked.attempts] == [Before(False, False)] * (1 + again)
+    assert lines(caplog) == words
+
+
+@pytest.mark.parametrize("unread", [None, "OperationalError"], ids=["wait", "unread"])
+def test_a_retry_put_back_under_the_lock_is_made_once_at_a_later_tick_and_never_a_third(
+    caplog: pytest.LogCaptureFixture, unread: str | None
+) -> None:
+    """Refused at 17:30:00 in the same process. The retry of 17:35:00 ends under the lock
+    with nothing kept: the flags are as before, a failed read is said once, and the next
+    tick makes the one retry. Nothing is evaluated a third time."""
+    refused = Evaluated(rules.SEND, "refused", APPLE, "403 BadJwtToken")
+    faked = Faked("17:30:00", answers=[refused, Unhanded(Step.WAIT, unread), refused])
+    faked.tick()
+    faked.kept = [refused_at("17:30:00")]
+    faked.tick("17:34:59.999000")
+    faked.tick("17:35:00")
+    faked.tick("17:35:30")
+    assert faked.evaluations == 3
+    assert [attempt.attempt for attempt in faked.attempts[1:]] == [Attempt.RETRY] * 2
+    assert [attempt.before for attempt in faked.attempts[1:]] == [Before(True, False)] * 2
+    faked.kept = [refused_at("17:35:30"), *faked.kept]
+    for later in ("17:40:30", "18:00:00", "18:29:59", "18:30:00"):
+        faked.tick(later)
+    assert faked.evaluations == 3
+    said = [] if unread is None else ["2026-12-14: failed: OperationalError"]
+    assert lines(caplog) == [
+        "2026-12-14: refused (apple, 403)",
+        *said,
+        "2026-12-14: refused (apple, 403)",
+    ]
+
+
 def test_a_retry_that_hands_nothing_over_is_not_asked_for_again(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     faked = Faked("17:36:00", answers=[Evaluated(rules.CHECKED_IN, None)])
-    faked.kept = [HandOver(local("17:30:00"), "refused")]
+    faked.kept = [refused_at("17:30:00")]
     for clock in ("17:36:00", "17:36:30", "17:37:00"):
         faked.tick(clock)
     assert faked.evaluations == 1
@@ -448,41 +580,31 @@ def test_a_retry_whose_evaluation_fails_is_not_asked_for_again(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     faked = Faked("17:36:00", answers=[RuntimeError(ENDPOINT)])
-    faked.kept = [HandOver(local("17:30:00"), "refused")]
+    faked.kept = [refused_at("17:30:00")]
     for clock in ("17:36:00", "17:36:30", "17:41:00", "18:00:00", "18:29:59", "18:30:00"):
         faked.tick(clock)
     assert faked.evaluations == 1
     assert lines(caplog) == ["2026-12-14: failed: RuntimeError"]
 
 
-def test_hand_overs_unreadable_all_evening_say_so_once_and_are_read_only_inside_the_window(
-    caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize(("first", "ticks"), [("17:00:00", 840), ("18:30:00", 660)])
+def test_hand_overs_unreadable_all_evening_say_so_once_and_are_read_at_every_tick(
+    caplog: pytest.LogCaptureFixture, first: str, ticks: int
 ) -> None:
-    """A whole evening to midnight on a store that never answers: one line, a read at each
-    tick from the opening up to the close, none after it, and nothing evaluated."""
-    faked = Faked("17:00:00")
+    """An evening to midnight on a store that never answers: one line, a read at each tick,
+    nothing evaluated, and no missed window said for a day whose reminders were not read.
+    When the store answers, that tick reads and decides."""
+    faked = Faked(first)
     faked.unreadable = sqlite3.OperationalError(ENDPOINT)
-    assert faked.evening("17:00:00", "23:59:30") == 840
-    # The window's ticks are 17:30:00 through 18:29:30, two a minute for an hour.
-    assert (faked.evaluations, faked.reads) == (0, 120)
+    assert faked.evening(first, "23:59:30") == ticks
+    assert (faked.evaluations, faked.reads) == (0, ticks)
     assert lines(caplog) == ["2026-12-14: failed: OperationalError"]
     assert ENDPOINT not in caplog.text
-    # The store answering after the close changes nothing: the day is settled.
     faked.unreadable = None
     faked.tick("23:59:59")
-    assert (faked.evaluations, faked.reads, len(lines(caplog))) == (0, 120, 1)
-
-
-def test_a_start_after_the_close_that_cannot_read_says_so_once_and_reads_once(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    faked = Faked("18:30:00")
-    faked.unreadable = sqlite3.OperationalError(ENDPOINT)
-    assert faked.evening("18:30:00", "23:59:30") == 660
-    faked.unreadable = None
-    faked.tick("23:59:59")
-    assert (faked.evaluations, faked.reads) == (0, 1)
-    assert lines(caplog) == ["2026-12-14: failed: OperationalError"]
+    faked.tick("23:59:59.500000")
+    assert (faked.evaluations, faked.reads) == (0, ticks + 1)
+    assert lines(caplog) == ["2026-12-14: failed: OperationalError", "2026-12-14: window missed"]
 
 
 def test_a_later_failed_read_the_same_day_is_not_said_again_and_a_new_day_says_its_own(
@@ -498,7 +620,7 @@ def test_a_later_failed_read_the_same_day_is_not_said_again_and_a_new_day_says_i
     # nothing more, and the retry is made when the store answers again.
     faked.unreadable = None
     faked.tick("17:31:00")
-    faked.kept = [HandOver(local("17:31:00"), "refused")]
+    faked.kept = [refused_at("17:31:00")]
     faked.unreadable = KeyError("gone")
     faked.tick("17:36:00")
     assert faked.evaluations == 1
@@ -521,7 +643,7 @@ def test_a_later_failed_read_the_same_day_is_not_said_again_and_a_new_day_says_i
     ("kept", "words"),
     [
         ([], ["2026-12-14: window missed"]),
-        ([HandOver(local("18:20:00"), "refused")], []),
+        ([refused_at("18:20:00")], []),
     ],
     ids=["nothing handed over", "a retry due"],
 )
@@ -632,9 +754,9 @@ class Server:
         """The schedule as a start makes it: nothing remembered but what the store keeps."""
         return routes.reminders_of(self.state)
 
-    def tick(self, reminders: Reminders, clock: str) -> None:
-        """One tick at ``clock``, on the server's own loop."""
-        self.clock.at = local(clock)
+    def tick(self, reminders: Reminders, clock: str, day: date = TODAY) -> None:
+        """One tick at ``clock`` of ``day``, on the server's own loop."""
+        self.clock.at = local(clock, day)
         assert self.client.portal is not None
         self.client.portal.call(reminders.tick)
 
@@ -644,16 +766,30 @@ class Server:
 
 
 @contextmanager
-def started(folder: pathlib.Path, clock: str = "09:00:00", **more: str) -> Iterator[Server]:
-    """A household server started at ``clock`` on the school day, in the household's own
-    launch mode unless ``more`` says otherwise. Its own schedule has made its first tick
-    by the time this returns, so a test that starts before the window moves the clock and
-    ticks a schedule of its own with nothing else evaluating."""
-    at = SetClock(TODAY, local(clock))
-    settings = household(folder, **{"BLOSSOM_CHECK_IN_LAUNCH": schedule.HOUSEHOLD, **more})
-    with TestClient(create_app(settings, real_clock=at), base_url=SECURE) as client:
-        assert client.portal is not None
-        client.portal.call(asyncio.sleep, 0)
+def started(
+    folder: pathlib.Path, clock: str = "09:00:00", day: date = TODAY, **more: str
+) -> Iterator[Server]:
+    """A household server started at ``clock`` on ``day``, the school day unless it is
+    named, in the household's own
+    launch mode unless ``more`` says otherwise. The task a start would run is one that
+    does nothing, unless the test put its own in that place: a tick reads the kept
+    reminders on a worker thread before it asks about the evening, so the server's own
+    first tick could still be on its way when a test sets the clock by hand. A test
+    moves the clock and ticks a schedule of its own with nothing else evaluating."""
+    at = SetClock(day, local(clock, day))
+    settings = household(
+        folder,
+        **{
+            "BLOSSOM_CHECK_IN_LAUNCH": schedule.HOUSEHOLD,
+            "BLOSSOM_TODAY": day.isoformat(),
+            **more,
+        },
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        if routes.keep_reminding is KEEP_REMINDING:
+            patch.setattr(routes, "keep_reminding", lambda state: asyncio.sleep(0))
+        app = create_app(settings, real_clock=at)
+    with TestClient(app, base_url=SECURE) as client:
         yield Server(client, at)
 
 
@@ -892,13 +1028,13 @@ def test_a_start_at_six_thirty_one_says_window_missed_and_hands_nothing_over(
 @pytest.mark.parametrize(
     ("launch", "warned"),
     [
-        ({"BLOSSOM_CHECK_IN_LAUNCH": schedule.PRIVATE_CHECK}, []),
-        ({"BLOSSOM_CHECK_IN_LAUNCH": ""}, [schedule.HELD_LINE]),
-        ({"BLOSSOM_CHECK_IN_LAUNCH": "Household"}, [schedule.HELD_LINE]),
+        ({"BLOSSOM_CHECK_IN_LAUNCH": schedule.PRIVATE_CHECK}, [NONE_ON_RECORD]),
+        ({"BLOSSOM_CHECK_IN_LAUNCH": ""}, [NONE_ON_RECORD, schedule.HELD_LINE]),
+        ({"BLOSSOM_CHECK_IN_LAUNCH": "Household"}, [NONE_ON_RECORD, schedule.HELD_LINE]),
     ],
     ids=["private check", "not given", "another word"],
 )
-def test_a_held_start_kept_twenty_minutes_sends_nothing_writes_nothing_and_leaves_the_day(
+def test_a_held_start_kept_an_hour_sends_nothing_writes_nothing_and_leaves_the_day(
     tmp_path: pathlib.Path,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
@@ -910,7 +1046,7 @@ def test_a_held_start_kept_twenty_minutes_sends_nothing_writes_nothing_and_leave
     caplog.clear()
     made: list[ApplicationState] = []
     monkeypatch.setattr(routes, "keep_reminding", lambda state: made.append(state))
-    with started(tmp_path, "17:25:00", **launch) as server:
+    with started(tmp_path, "17:25:00", TODAY, **launch) as server:
         assert made == []
         assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == warned
         transport = server.state.push_transport
@@ -918,7 +1054,7 @@ def test_a_held_start_kept_twenty_minutes_sends_nothing_writes_nothing_and_leave
         before = check_in_rows(tmp_path)
         reminders = server.restarted()
         at = local("17:25:00")
-        while at <= local("17:45:00"):
+        while at <= local("18:26:30"):
             server.tick(reminders, at.time().isoformat())
             at += timedelta(seconds=schedule.TICK_SECONDS)
         assert transport.sent == []
@@ -926,15 +1062,319 @@ def test_a_held_start_kept_twenty_minutes_sends_nothing_writes_nothing_and_leave
         assert server.store.day(TODAY).reminded_at is None
     assert lines(caplog) == []
     monkeypatch.undo()
-    # The household's own start on the same database, at 17:46, then sends once.
+    # The household's own start on the same database, at 18:27, then sends once.
     with started(tmp_path) as server:
         transport = server.state.push_transport
         assert type(transport) is StandInTransport
         reminders = server.restarted()
-        server.tick(reminders, "17:46:00")
-        server.tick(reminders, "17:46:30")
+        server.tick(reminders, "18:27:00")
+        server.tick(reminders, "18:27:30")
         assert [request.endpoint for request in transport.sent] == [ENDPOINT]
     assert lines(caplog) == ["2026-12-14: sent (simulated)"]
+
+
+# A database put back from a backup, and the evenings after it.
+
+TUESDAY = TODAY + timedelta(days=1)
+WEDNESDAY = TODAY + timedelta(days=2)
+EVENTS = ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210")
+"""The identifiers two restores by a tool write into their signals."""
+TOOL = "a signal with an identifier"
+BY_HAND = "the short signal"
+REMOVED = "the mark removed"
+RECOVERY_LINE = re.compile(
+    r"check-in recovery(?: ([0-9]{4}-[0-9]{2}-[0-9]{2}): (suspended|on record) ([0-9a-f]{32})"
+    r"|: none on record)"
+)
+"""A start's recovery line where nothing failed, with its day, its kind and its event."""
+OFF = {"BLOSSOM_CHECK_IN": "", "BLOSSOM_CHECK_IN_ADDRESS": "", "BLOSSOM_CHECK_IN_LAUNCH": ""}
+"""What a household's settings gain to switch the check-in off, its trial being off."""
+
+
+def put_back(folder: pathlib.Path, backup: bytes, path: str, event: str) -> None:
+    """Put a backup of the database in place with the server stopped, the way ``path``
+    names: a tool that leaves a signal with its identifier, a person who writes the short
+    signal, or a tool that only removes the mark."""
+    (folder / "blossom.sqlite3").write_bytes(backup)
+    mark = folder / MARK_NAME
+    if path == REMOVED:
+        mark.unlink(missing_ok=True)
+    else:
+        mark.write_bytes(b"restored\n" if path == BY_HAND else f"restored {event}\n".encode())
+
+
+def recovered(caplog: pytest.LogCaptureFixture) -> list[tuple[str | None, ...]]:
+    """The day, the kind and the event of each recovery line logged so far, forgotten
+    here with every other line."""
+    found = [RECOVERY_LINE.fullmatch(line) for line in recovery(caplog)]
+    caplog.clear()
+    assert all(found)
+    return [one.groups() for one in found if one is not None]
+
+
+def due_on(day: date) -> Assignment:
+    """One homework due on ``day``, which causes that day's reminder."""
+    return MATH.model_copy(
+        update={"assignment_id": f"assignment-made-up-{day.isoformat()}", "due_date": day}
+    )
+
+
+def sent_by(server: Server) -> int:
+    """How many messages the server's stand-in transport was handed."""
+    transport = server.state.push_transport
+    assert type(transport) is StandInTransport
+    return len(transport.sent)
+
+
+def counted_at(folder: pathlib.Path, counter: int) -> None:
+    """Set the restore counter and its mark to ``counter`` with the server stopped."""
+    with closing(sqlite3.connect(folder / "blossom.sqlite3")) as raw:
+        raw.execute("UPDATE check_in_restore SET counter=?", (counter,))
+        raw.commit()
+    (folder / MARK_NAME).write_bytes(f"{counter}\n".encode())
+
+
+@pytest.mark.parametrize(
+    ("path", "then"),
+    [
+        (TOOL, "one restore"),
+        (TOOL, "the same backup again the next day"),
+        (TOOL, "a backup with its mark behind"),
+        (BY_HAND, "one restore"),
+        (REMOVED, "the same backup again the next day"),
+    ],
+)
+def test_a_restore_holds_its_day_once_and_the_next_school_day_she_is_enrolled_on_is_reminded(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture, path: str, then: str
+) -> None:
+    """A backup made at counter 5 with a device, put back at 17:40 on a Monday whose
+    reminder had gone at 17:30. The start after it suspends once, with the signal's
+    identifier where the signal carries one, and nothing is handed over that day though
+    she enrolls again and the server restarts inside the window. With no other restore
+    the next school day's reminder goes, once. With the same backup put back again that
+    next day, the day is held too, by a suspension of its own from the same counter, and
+    the reminder goes the day after. The counter is 6 at each suspension, 7 once she has
+    enrolled and 8 at the reminder kept. A backup made while its mark was one behind is
+    put back the same way and is suspended the same."""
+    folder = tmp_path / "state"
+    with started(folder) as server:
+        server.enroll()
+    counted_at(folder, 5)
+    if then == "a backup with its mark behind":
+        (folder / MARK_NAME).write_bytes(b"4\n")
+    backup = (folder / "blossom.sqlite3").read_bytes()
+    with started(folder) as server:
+        server.tick(server.restarted(), "17:30:00")
+        assert (sent_by(server), server.store.counter()) == (1, 6)
+    put_back(folder, backup, path, EVENTS[0])
+    caplog.clear()
+
+    events: list[str | None] = []
+    for clock, kind in (("17:40:00", "suspended"), ("17:50:00", "on record")):
+        with started(folder, clock) as server:
+            ((day, said, event),) = recovered(caplog)
+            assert (day, said) == (TODAY.isoformat(), kind)
+            events.append(event)
+            if kind == "suspended":
+                assert (server.store.device(), server.store.counter()) == (None, 6)
+                server.enroll()
+            assert server.store.counter() == 7
+            reminders = server.restarted()
+            for at in (clock, "18:00:00", "18:29:59", "18:30:00"):
+                server.tick(reminders, at)
+            assert (sent_by(server), server.hand_overs()) == (0, 0)
+        assert lines(caplog) == ["2026-12-14: not sent: already reminded"]
+        assert recovered(caplog) == []
+    assert events[0] == events[1]
+    assert (events[0] == EVENTS[0]) == (path == TOOL)
+    assert (folder / MARK_NAME).read_bytes() == b"7\n"
+
+    last = TUESDAY
+    if then == "the same backup again the next day":
+        put_back(folder, backup, path, EVENTS[1])
+        with started(folder, day=TUESDAY) as server:
+            ((day, said, event),) = recovered(caplog)
+            assert (day, said) == (TUESDAY.isoformat(), "suspended")
+            assert event not in events
+            assert (event == EVENTS[1]) == (path == TOOL)
+            assert (server.store.device(), server.store.counter()) == (None, 6)
+            server.enroll()
+            assert server.store.counter() == 7
+            server.tick(server.restarted(), "17:30:00", TUESDAY)
+            assert (sent_by(server), server.hand_overs()) == (0, 0)
+        assert lines(caplog) == ["2026-12-15: not sent: already reminded"]
+        events, last = [event], WEDNESDAY
+        caplog.clear()
+    with started(folder, day=last) as server:
+        assert recovered(caplog) == [
+            ((last - timedelta(days=1)).isoformat(), "on record", events[0])
+        ]
+        store_of(server.client).upsert_assignments([due_on(last)])
+        reminders = server.restarted()
+        for at in ("17:29:59", "17:30:00", "17:30:30", "18:30:00"):
+            server.tick(reminders, at, last)
+        assert (sent_by(server), server.hand_overs()) == (1, 1)
+        assert server.store.counter() == 8
+    assert lines(caplog) == [f"{last.isoformat()}: sent (simulated)"]
+    assert (folder / MARK_NAME).read_bytes() == b"8\n"
+
+
+@pytest.mark.parametrize(("path", "calls"), [(TOOL, 0), (REMOVED, 1)])
+def test_a_backup_with_no_check_in_table_put_back_after_the_days_reminder(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture, path: str, calls: int
+) -> None:
+    """A household whose reminder went at 17:30, and at 17:40 a backup made before the
+    check-in had any table. Put back beside a signal, the start suspends: the day is
+    held, and she is handed nothing more that day though she enrolls at 17:50 and the
+    server restarts at 18:00. Put back by a tool that only removes the mark, the start
+    is a first one with nothing to go by: no day is held, and the restart hands her a
+    second reminder that day. That second reminder is what the signal is for, and why
+    a restore that leaves none is not one to run a household on. Both draw a base."""
+    folder = tmp_path / "state"
+    with TestClient(create_app(household(folder, **OFF)), base_url=SECURE) as client:
+        store_of(client).upsert_assignments([MATH])
+    backup = (folder / "blossom.sqlite3").read_bytes()
+    with started(folder) as server:
+        server.enroll()
+        server.tick(server.restarted(), "17:30:00")
+        assert sent_by(server) == 1
+    put_back(folder, backup, path, EVENTS[0])
+    caplog.clear()
+
+    said: tuple[str | None, ...] = (None, None, None)
+    if path == TOOL:
+        said = (TODAY.isoformat(), "suspended", EVENTS[0])
+    with started(folder, "17:40:00") as server:
+        held = server.store.day(TODAY).reminded_at is not None
+        assert recovered(caplog) == [said]
+        assert (held, server.store.counter()) == ((True, 1) if path == TOOL else (False, 0))
+        server.clock.at = local("17:50:00")
+        server.enroll()
+        version = server.store.enrollment()
+        assert version is not None
+        assert 2**32 < version <= 2**52
+    with started(folder, "18:00:00") as server:
+        reminders = server.restarted()
+        for at in ("18:00:00", "18:15:00", "18:29:59", "18:30:00"):
+            server.tick(reminders, at)
+        assert sent_by(server) == calls
+    assert lines(caplog) == [
+        "2026-12-14: sent (simulated)" if calls else "2026-12-14: not sent: already reminded"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kept", "day", "more", "said"),
+    [
+        ("no device", TODAY, {}, ["2026-12-14: not sent: no device"]),
+        ("enrolled again", TODAY, {}, ["2026-12-14: not sent: already reminded"]),
+        ("one accepted", TODAY, {}, ["2026-12-14: not sent: already reminded"]),
+        ("one refused", TODAY, {}, ["2026-12-14: not sent: already reminded"]),
+        ("two refused", TODAY, {}, []),
+        ("a weekend", SATURDAY, {}, ["2026-12-19: weekend"]),
+        ("a day off", TODAY, {"BLOSSOM_CHECK_IN_DAYS_OFF": "2026-12-14"}, ["2026-12-14: day off"]),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+def test_the_evening_of_a_suspension_hands_nothing_over_and_says_what_its_rule_says(
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+    kept: str,
+    day: date,
+    more: dict[str, str],
+    said: list[str],
+) -> None:
+    """A signaled restore at 17:40 of a database as it stood, with what it already kept
+    for the day: nothing, or one reminder accepted, or one refused, or two. Whatever she
+    does afterward, the ticks through the window and past its close hand nothing over,
+    and the one line of the evening is the one the rule's own order gives: no device
+    before a day already reminded, a weekend and a day off before either, and nothing at
+    all once two reminders are kept."""
+    folder = tmp_path / "state"
+    answers = {"one accepted": [ACCEPTED], "one refused": [REFUSED], "two refused": [REFUSED] * 2}
+    with started(folder) as server:
+        server.enroll()
+        transport = Scripted(*answers.get(kept, []))
+        server.carried_by(transport)
+        reminders = server.restarted()
+        for clock in ("17:30:00", "17:35:00")[: len(answers.get(kept, []))]:
+            server.tick(reminders, clock)
+        assert len(transport.sent) == len(answers.get(kept, []))
+    (folder / MARK_NAME).write_bytes(f"restored {EVENTS[0]}\n".encode())
+    caplog.clear()
+
+    with started(folder, "17:40:00", day, **more) as server:
+        assert recovered(caplog) == [(day.isoformat(), "suspended", EVENTS[0])]
+        assert server.store.device() is None
+        if kept != "no device":
+            server.enroll()
+        reminders = server.restarted()
+        at = local("17:40:00", day)
+        while at <= local("18:31:00", day):
+            server.tick(reminders, at.time().isoformat(), day)
+            at += timedelta(seconds=schedule.TICK_SECONDS)
+        assert sent_by(server) == 0
+        assert server.hand_overs() == len(answers.get(kept, []))
+    assert lines(caplog) == said
+
+
+@pytest.mark.parametrize(
+    ("room", "enrolls", "calls", "said"),
+    [
+        (2, True, 1, ["2026-12-15: sent (simulated)"]),
+        (1, True, 0, ["2026-12-15: failed: CounterExhausted"]),
+        (0, False, 0, ["2026-12-15: not sent: no device"]),
+    ],
+    ids=["two below the end", "one below", "at the end"],
+)
+def test_the_day_after_a_suspension_near_the_counters_end(
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+    room: int,
+    enrolls: bool,
+    calls: int,
+    said: list[str],
+) -> None:
+    """A signaled restore whose suspension leaves the counter two below, one below, and
+    at the number its growth stops at. The next day she enrolls and is reminded only
+    with room for both; with room for one she enrolls and the reminder cannot be kept,
+    which is said once by its kind; with none she cannot enroll. Then, with both switches
+    off, the same folder serves homework with no check-in at all and nothing of it
+    changes."""
+    folder = tmp_path / "state"
+    with started(folder):
+        pass
+    counted_at(folder, FULL - room - 1)
+    (folder / MARK_NAME).write_bytes(b"restored\n")
+    with started(folder) as server:
+        assert server.store.counter() == FULL - room
+    caplog.clear()
+
+    with started(folder, day=TUESDAY) as server:
+        store_of(server.client).upsert_assignments([due_on(TUESDAY)])
+        if enrolls:
+            server.store.enroll(ENDPOINT, P256DH, AUTH, server.clock.at, replace=False)
+        else:
+            with pytest.raises(CounterExhausted):
+                server.store.enroll(ENDPOINT, P256DH, AUTH, server.clock.at, replace=False)
+        reminders = server.restarted()
+        for clock in ("17:30:00", "17:30:30", "17:35:00"):
+            server.tick(reminders, clock, TUESDAY)
+        assert (sent_by(server), server.hand_overs()) == (calls, calls)
+        assert server.store.counter() == min(FULL, FULL - room + 2)
+    assert lines(caplog) == said
+    before = check_in_rows(folder)
+    with TestClient(create_app(household(folder, **OFF)), base_url=SECURE) as client:
+        assert state_of(client).check_in is None
+        came_in = client.post(
+            "/sign-in",
+            data={"passphrase": HERS},
+            headers={"Origin": SECURE},
+            follow_redirects=False,
+        )
+        assert came_in.status_code == 303
+        assert client.get("/student/check-in/status").status_code == 404
+    assert check_in_rows(folder) == before
 
 
 # What a start wires.
@@ -994,22 +1434,29 @@ def test_the_first_start_writes_the_mark_and_a_database_without_its_mark_is_susp
     with started(tmp_path) as server:
         assert server.store.device() is not None
     assert lines(caplog) == []
+    assert recovery(caplog) == [NONE_ON_RECORD, NONE_ON_RECORD]
     # A database put in place without its mark, as a restore leaves it.
     mark.unlink()
     with started(tmp_path) as server:
         assert server.store.device() is None
         assert server.store.day(TODAY).reminded_at is not None
         assert mark.exists()
-        assert lines(caplog) == ["2026-12-14: restored"]
+        assert lines(caplog) == []
+        suspended = SUSPENDED_LINE.fullmatch(recovery(caplog)[-1])
+        assert suspended is not None
+        assert len(recovery(caplog)) == 3
         # Enrolled again the same day, she still gets no reminder that day.
         server.enroll()
         server.tick(server.restarted(), "17:30:00")
         assert server.hand_overs() == 0
-    assert lines(caplog) == ["2026-12-14: restored", "2026-12-14: not sent: already reminded"]
-    # The start after it finds the mark and suspends nothing.
+    assert lines(caplog) == ["2026-12-14: not sent: already reminded"]
+    # The start after it finds the mark, suspends nothing and says the suspension on record.
     with started(tmp_path) as server:
         assert server.store.device() is not None
-    assert len(lines(caplog)) == 2
+    assert len(lines(caplog)) == 1
+    assert recovery(caplog)[3:] == [
+        schedule.recovery_line(schedule.ON_RECORD, TODAY, suspended.group(1))
+    ]
 
 
 def test_a_held_start_makes_the_restore_check_too(
@@ -1021,7 +1468,10 @@ def test_a_held_start_makes_the_restore_check_too(
     (tmp_path / MARK_NAME).unlink()
     with started(tmp_path, BLOSSOM_CHECK_IN_LAUNCH=schedule.PRIVATE_CHECK) as server:
         assert server.store.device() is None
-    assert lines(caplog) == ["2026-12-14: restored"]
+    assert lines(caplog) == []
+    assert recovery(caplog)[0] == NONE_ON_RECORD
+    assert SUSPENDED_LINE.fullmatch(recovery(caplog)[1])
+    assert len(recovery(caplog)) == 2
 
 
 def test_with_the_check_in_off_and_under_the_trial_no_mark_is_written(

@@ -812,6 +812,7 @@ class Held:
         made = routes.prepared(state_of(self.client), self.transport.via, test=False)
         if isinstance(made, routes.Sent):
             return made.decision
+        assert isinstance(made, routes.Ready)
         self.transport.send(made.request)
         handed = Handed(made, self.cycle)
         self.handed.append(handed)

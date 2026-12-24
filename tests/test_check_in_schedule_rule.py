@@ -414,3 +414,439 @@ def test_two_hundred_parts_are_taken_and_one_more_is_refused() -> None:
     assert len(days_off(",".join(["2026-12-21"] * 200)).spans) == 200
     with pytest.raises(ValueError, match="200"):
         days_off(",".join(["2026-12-21"] * 201))
+
+
+# The evening as three instants, and the rule asked against an evening that is carried.
+
+MONDAY_OPENS_EASTERN = datetime(2026, 12, 21, 22, 30, tzinfo=UTC)
+"""17:30 on the Monday in New York, as an instant."""
+MONDAY_OPENS_PACIFIC = datetime(2026, 12, 22, 1, 30, tzinfo=UTC)
+"""17:30 on the Monday in Los Angeles, as an instant."""
+MICROSECOND = timedelta(microseconds=1)
+
+
+def evening(zone: ZoneInfo = EASTERN, day: date = MONDAY) -> "check_in_schedule.Window":
+    """The evening of ``day`` in ``zone``."""
+    return check_in_schedule.window_on(day, zone)
+
+
+def kept_row(
+    answer: str,
+    *,
+    window: "check_in_schedule.Window | None" = None,
+    handed_at: datetime | None = None,
+    at_: datetime = MONDAY_OPENS_EASTERN,
+) -> "check_in_schedule.HandOver":
+    """One kept reminder as the schedule is told of it."""
+    return check_in_schedule.HandOver(at_, answer, window=window, handed_at=handed_at)
+
+
+def scheduled(
+    attempt: str,
+    *,
+    window: "check_in_schedule.Window | None" = None,
+    settled: bool = False,
+    retried: bool = False,
+    refused_at: datetime | None = None,
+) -> "check_in_schedule.Scheduled":
+    """An attempt the tick hands on, for the Monday."""
+    return check_in_schedule.Scheduled(
+        MONDAY,
+        evening() if window is None else window,
+        check_in_schedule.Attempt(attempt),
+        check_in_schedule.Before(settled=settled, retried=retried),
+        refused_at,
+    )
+
+
+@pytest.mark.parametrize("zone", [EASTERN, PACIFIC])
+@pytest.mark.parametrize(
+    "day", [date(2026, 3, 8), date(2026, 11, 1), date(2026, 3, 9), date(2026, 12, 21)]
+)
+def test_the_evening_of_a_date_is_three_instants_at_household_time(
+    zone: ZoneInfo, day: date
+) -> None:
+    """On the two days the clocks change, the day after one and a winter day: the evening
+    opens at 17:30, closes at 18:30 and expires at 19:00 on the household's wall clock."""
+    window = check_in_schedule.window_on(day, zone)
+
+    local = [
+        moment.astimezone(zone) for moment in (window.opens_at, window.closes_at, window.expires_at)
+    ]
+    assert [moment.time() for moment in local] == [time(17, 30), time(18, 30), time(19, 0)]
+    assert {moment.date() for moment in local} == {day}
+    assert window.closes_at - window.opens_at == timedelta(hours=1)
+    assert window.expires_at - window.closes_at == timedelta(minutes=30)
+
+
+def test_a_reading_is_one_instant_its_household_day_and_the_evening_of_its_real_date() -> None:
+    """The day is the instant's date in the household's zone unless a day is handed in, as a
+    pinned clock's is; the evening is always the one of the instant's real local date."""
+    instant = MONDAY_OPENS_PACIFIC + timedelta(minutes=5)
+
+    plain = check_in_schedule.reading_at(instant, PACIFIC)
+    pinned = check_in_schedule.reading_at(instant, PACIFIC, day=date(2026, 12, 19))
+
+    assert (plain.instant, plain.day, plain.window) == (instant, MONDAY, evening(PACIFIC))
+    assert (pinned.instant, pinned.day, pinned.window) == (
+        instant,
+        date(2026, 12, 19),
+        evening(PACIFIC),
+    )
+    assert check_in_schedule.reading_at(instant, EASTERN).window == evening(EASTERN)
+    with pytest.raises(ValueError, match="zone"):
+        check_in_schedule.reading_at(datetime(2026, 12, 21, 17, 45), EASTERN)  # noqa: DTZ001
+
+
+@pytest.mark.parametrize(
+    ("kept_in", "opens", "asked_in"),
+    [(EASTERN, MONDAY_OPENS_EASTERN, PACIFIC), (PACIFIC, MONDAY_OPENS_PACIFIC, EASTERN)],
+)
+@pytest.mark.parametrize(
+    ("after_the_refusal", "expected"),
+    [
+        (timedelta(seconds=299, microseconds=999999), Step.WAIT),
+        (timedelta(seconds=300), Step.RETRY),
+        (timedelta(hours=1) - MICROSECOND, Step.RETRY),
+        (timedelta(hours=1), Step.DONE),
+    ],
+)
+def test_a_retry_is_judged_against_the_evening_it_was_kept_with_in_either_zone(
+    kept_in: ZoneInfo,
+    opens: datetime,
+    asked_in: ZoneInfo,
+    after_the_refusal: timedelta,
+    expected: Step,
+) -> None:
+    """A reminder refused at the opening, kept with its evening in one zone, and asked about
+    by a process whose zone is the other: the wait and the close are the kept instants',
+    whatever the asking process's wall clock says."""
+    facts = replace(
+        HOUSEHOLD,
+        hand_overs_today=1,
+        last_refusal=opens,
+        day=MONDAY,
+        window=evening(kept_in),
+    )
+
+    assert step((opens + after_the_refusal).astimezone(asked_in), facts) is expected
+
+
+def test_the_close_decides_before_the_wait_after_a_refusal() -> None:
+    """A refusal handed over at 18:27 is under five minutes old at 18:30:00 and the evening
+    is closed: the answer is the closed one."""
+    refused = at("18:27:00")
+    facts = replace(
+        HOUSEHOLD, hand_overs_today=1, last_refusal=refused, day=MONDAY, window=evening()
+    )
+
+    assert step(at("18:29:59.999999"), facts) is Step.WAIT
+    assert step(at("18:30:00"), facts) is Step.DONE
+    assert step(at("18:30:00"), replace(HOUSEHOLD, day=MONDAY, window=evening())) is (
+        Step.WINDOW_MISSED
+    )
+
+
+@pytest.mark.parametrize(
+    ("day", "evaluated", "expected"),
+    [
+        (MONDAY, False, Step.WINDOW_MISSED),
+        (MONDAY, True, Step.DONE),
+        (date(2026, 12, 19), False, Step.WEEKEND),
+        (date(2026, 12, 24), False, Step.DAY_OFF),
+    ],
+)
+def test_a_day_handed_in_is_the_day_asked_about_and_its_evening_is_not_moved(
+    day: date, evaluated: bool, expected: Step
+) -> None:
+    """A pinned Monday met on the real Tuesday at 17:31: the weekend and the days off are
+    asked of the day handed in, and Monday's evening is closed. Tuesday's is never used."""
+    facts = replace(
+        HOUSEHOLD,
+        evaluated_today=evaluated,
+        days_off=days_off("2026-12-24"),
+        day=day,
+        window=evening(),
+    )
+
+    assert step(at("17:31:00", day=date(2026, 12, 22)), facts) is expected
+    assert step(at("17:29:59", day=MONDAY), replace(facts, day=MONDAY)) is Step.WAIT
+
+
+def test_an_evening_without_a_zone_is_refused() -> None:
+    naive = check_in_schedule.Window(
+        datetime(2026, 12, 21, 17, 30),  # noqa: DTZ001
+        datetime(2026, 12, 21, 18, 30),  # noqa: DTZ001
+        datetime(2026, 12, 21, 19, 0),  # noqa: DTZ001
+    )
+    with pytest.raises(ValueError, match="zone"):
+        step(at("17:45:00"), replace(HOUSEHOLD, day=MONDAY, window=naive))
+
+
+def test_the_attempts_are_a_closed_list_and_the_carried_values_are_frozen() -> None:
+    assert {member.name for member in check_in_schedule.Attempt} == {"FIRST", "RETRY"}
+    carried = scheduled("retry", refused_at=MONDAY_OPENS_EASTERN)
+    assert carried.not_before == MONDAY_OPENS_EASTERN + timedelta(seconds=300)
+    assert scheduled("first").not_before is None
+    assert check_in_schedule.Unhanded(Step.WAIT).step is Step.WAIT
+    for value, name in (
+        (carried, "day"),
+        (carried.window, "closes_at"),
+        (carried.before, "settled"),
+        (check_in_schedule.Unhanded(Step.DONE), "step"),
+    ):
+        with pytest.raises(AttributeError):
+            setattr(value, name, None)
+
+
+def test_the_kept_reminders_choose_the_evening_and_the_facts() -> None:
+    """Listed newest first. The first scheduled reminder kept for the day gives the evening,
+    whatever the zone is at the time of asking; with none, the evening handed in stands.
+    Every kept reminder is a hand-over. Only the newest gives a refusal's time, and only
+    when it was scheduled, refused and has the time it was handed over."""
+    fallback, other = evening(PACIFIC), evening(EASTERN)
+    handed = MONDAY_OPENS_EASTERN + timedelta(seconds=4)
+    refused = kept_row("refused", window=other, handed_at=handed)
+    cases = [
+        ([], (fallback, 0, None)),
+        ([refused], (other, 1, handed)),
+        ([kept_row("accepted", window=other, handed_at=handed)], (other, 1, None)),
+        ([kept_row("unknown", window=other)], (other, 1, None)),
+        ([kept_row("refused", window=other)], (other, 1, None)),
+        ([kept_row("refused", handed_at=handed)], (fallback, 1, None)),
+        ([kept_row("refused")], (fallback, 1, None)),
+        ([refused, kept_row("refused")], (other, 2, handed)),
+        ([kept_row("refused", window=fallback, handed_at=handed), refused], (other, 2, handed)),
+    ]
+
+    for rows, expected in cases:
+        chosen = check_in_schedule.selected(rows, fallback)
+        assert (chosen.window, chosen.made, chosen.refused_at) == expected
+
+
+@pytest.mark.parametrize(
+    ("carried", "clock", "day", "rows", "expected"),
+    [
+        ("first", "17:30:00", MONDAY, "none", None),
+        ("first", "18:29:59.999999", MONDAY, "none", None),
+        ("first", "18:30:00", MONDAY, "none", Step.WINDOW_MISSED),
+        ("first settled", "18:30:00", MONDAY, "none", Step.DONE),
+        ("first", "17:29:59", MONDAY, "none", Step.WAIT),
+        ("first", "17:40:00", MONDAY, "accepted", Step.HANDED_OVER),
+        ("first", "17:40:00", MONDAY, "unknown", Step.HANDED_OVER),
+        ("first", "17:40:00", MONDAY, "manual", Step.HANDED_OVER),
+        ("first", "17:40:00", MONDAY, "refused", Step.RETRY),
+        ("first", "17:31:00", MONDAY, "refused", Step.WAIT),
+        ("first", "17:40:00", MONDAY, "two", Step.DONE),
+        ("first", "17:31:00", date(2026, 12, 22), "none", Step.WINDOW_MISSED),
+        ("first", "17:31:00", date(2026, 12, 22), "accepted", Step.DONE),
+        ("first", "17:31:00", date(2026, 12, 18), "none", Step.WAIT),
+        ("retry", "17:35:00", MONDAY, "refused", None),
+        ("retry", "18:29:59.999999", MONDAY, "refused", None),
+        ("retry", "17:34:59.999999", MONDAY, "refused", Step.WAIT),
+        ("retry", "18:30:00", MONDAY, "refused", Step.DONE),
+        ("retry", "17:40:00", MONDAY, "refused later", Step.WAIT),
+        ("retry", "17:40:00", MONDAY, "refused elsewhere", Step.WAIT),
+        ("retry", "18:30:00", MONDAY, "refused elsewhere", Step.WAIT),
+        ("retry", "17:40:00", MONDAY, "two", Step.DONE),
+        ("retry", "17:40:00", date(2026, 12, 22), "refused", Step.DONE),
+        ("retry", "17:40:00", date(2026, 12, 18), "refused", Step.WAIT),
+    ],
+)
+def test_under_the_lock_an_attempt_goes_on_only_over_the_facts_it_was_started_on(
+    carried: str, clock: str, day: date, rows: str, expected: Step | None
+) -> None:
+    """The reading under the lock and the reminders read again there. ``None`` lets the
+    attempt go on. A first attempt needs no kept reminder and its evening open; a retry
+    needs exactly the one refused reminder it was started on, with the same hand-over time
+    and the same evening, five minutes old and its evening open. Kept reminders that
+    differ are compared before the carried evening is asked, so a close that belongs to
+    replaced facts settles nothing; a day that moved on ends the attempt, and one that
+    moved back waits."""
+    window = evening()
+    refused_at = window.opens_at
+    refused = kept_row("refused", window=window, handed_at=refused_at)
+    kept = {
+        "none": [],
+        "accepted": [kept_row("accepted", window=window, handed_at=refused_at)],
+        "unknown": [kept_row("unknown", window=window)],
+        "manual": [kept_row("refused")],
+        "refused": [refused],
+        "refused later": [replace(refused, handed_at=refused_at + timedelta(seconds=1))],
+        "refused elsewhere": [replace(refused, window=evening(PACIFIC))],
+        "two": [kept_row("refused", window=window, handed_at=at("17:36:00")), refused],
+    }[rows]
+    attempt = (
+        scheduled("retry", refused_at=refused_at, settled=True)
+        if carried == "retry"
+        else scheduled("first", settled=carried == "first settled")
+    )
+
+    found = check_in_schedule.at_the_lock(attempt, at(clock, day=MONDAY), day, kept)
+
+    assert found is expected
+
+
+@pytest.mark.parametrize(
+    ("carried", "refused", "clock", "day", "expected"),
+    [
+        ("first", None, "17:30:00", MONDAY, None),
+        ("first", None, "18:29:59.999999", MONDAY, None),
+        ("first", None, "18:30:00", MONDAY, Step.WINDOW_MISSED),
+        ("first", None, "18:30:01", MONDAY, Step.WINDOW_MISSED),
+        ("first", None, "17:29:59", MONDAY, Step.WAIT),
+        ("first", None, "17:45:00", date(2026, 12, 22), Step.WINDOW_MISSED),
+        ("first", None, "17:45:00", date(2026, 12, 18), Step.WAIT),
+        ("retry", "17:30:04", "17:35:04", MONDAY, None),
+        ("retry", "17:30:04", "17:35:03.999999", MONDAY, Step.WAIT),
+        ("retry", "18:24:59", "18:29:59", MONDAY, None),
+        ("retry", "18:24:59", "18:30:01", MONDAY, Step.DONE),
+        ("retry", "18:27:00", "18:30:00", MONDAY, Step.DONE),
+        ("retry", "17:30:04", "17:20:00", MONDAY, Step.WAIT),
+        ("retry", "17:30:04", "17:45:00", date(2026, 12, 22), Step.DONE),
+        ("retry", "17:30:04", "17:45:00", date(2026, 12, 18), Step.WAIT),
+    ],
+)
+def test_the_last_reading_before_the_call_is_asked_against_the_carried_evening(
+    carried: str, refused: str | None, clock: str, day: date, expected: Step | None
+) -> None:
+    """``None`` lets the call be made. At the close and after it nothing is called, and the
+    close decides before a wait does; before the opening, and for a retry before five
+    minutes have passed since the refusal, nothing is called and a later tick may try. A
+    day that is not the attempt's ends it when it moved on, even inside the evening."""
+    attempt = scheduled(carried, refused_at=None if refused is None else at(refused))
+
+    assert check_in_schedule.at_the_call(attempt, at(clock), day) is expected
+
+
+@pytest.mark.parametrize(
+    ("clock", "seconds"),
+    [
+        ("17:30:00", 5400),
+        ("17:30:04", 5396),
+        ("17:30:04.600000", 5395),
+        ("18:29:59", 1801),
+        ("18:29:59.999999", 1800),
+    ],
+)
+def test_a_scheduled_reminder_is_held_for_the_whole_seconds_left_to_its_expiry(
+    clock: str, seconds: int
+) -> None:
+    assert check_in_schedule.held_seconds(evening(), at(clock)) == seconds
+    assert check_in_schedule.held_seconds(evening(), at(clock).astimezone(PACIFIC)) == seconds
+
+
+EVENT = "0123456789abcdef0123456789abcdef"
+"""An event identifier in form: 32 lowercase hexadecimal digits."""
+
+
+@pytest.mark.parametrize(
+    ("kind", "day", "detail", "line"),
+    [
+        ("suspended", MONDAY, EVENT, f"check-in recovery 2026-12-21: suspended {EVENT}"),
+        ("on record", MONDAY, EVENT, f"check-in recovery 2026-12-21: on record {EVENT}"),
+        ("none on record", None, None, "check-in recovery: none on record"),
+        (
+            "not completed",
+            MONDAY,
+            "OperationalError",
+            "check-in recovery 2026-12-21: not completed: OperationalError",
+        ),
+        ("not completed", None, "OSError", "check-in recovery: not completed: OSError"),
+        (
+            "outcome unknown",
+            MONDAY,
+            "DatabaseError",
+            "check-in recovery 2026-12-21: outcome unknown: DatabaseError",
+        ),
+        ("outcome unknown", None, "Error", "check-in recovery: outcome unknown: Error"),
+        (
+            "start refused",
+            MONDAY,
+            "restore-waiting-on-counter",
+            "check-in recovery 2026-12-21: start refused: restore-waiting-on-counter",
+        ),
+        (
+            "start refused",
+            None,
+            "database-missing",
+            "check-in recovery: start refused: database-missing",
+        ),
+        (
+            "mark not repaired",
+            None,
+            "PermissionError",
+            "check-in recovery: mark not repaired: PermissionError",
+        ),
+    ],
+)
+def test_a_recovery_line_is_one_whole_line_of_its_own_family(
+    kind: str, day: date | None, detail: str | None, line: str
+) -> None:
+    """What a start says about its recovery is never an evening's outcome line."""
+    assert check_in_schedule.recovery_line(kind, day, detail) == line
+    assert not line.startswith("check-in reminder")
+
+
+def test_the_words_of_a_recovery_line_are_closed_lists() -> None:
+    assert set(check_in_schedule.RECOVERY_KINDS) == {
+        "suspended",
+        "on record",
+        "none on record",
+        "not completed",
+        "outcome unknown",
+        "start refused",
+        "mark not repaired",
+    }
+    assert set(check_in_schedule.REFUSAL_WORDS) == {
+        "mark-unsafe",
+        "mark-unreadable",
+        "database-missing",
+        "counter-unreadable",
+        "counter-exhausted",
+        "name-reserved",
+        "restore-waiting-on-counter",
+    }
+    assert set(check_in_schedule.RECOVERY_LABELS) == {
+        "PermissionError",
+        "FileNotFoundError",
+        "FileExistsError",
+        "IsADirectoryError",
+        "NotADirectoryError",
+        "OSError",
+        "OperationalError",
+        "DatabaseError",
+        "CounterExhausted",
+        "Error",
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "day", "detail"),
+    [
+        ("restored", MONDAY, EVENT),
+        ("suspended", None, EVENT),
+        ("suspended", MONDAY, None),
+        ("suspended", MONDAY, EVENT.upper()),
+        ("on record", MONDAY, EVENT[:31]),
+        ("on record", MONDAY, "OSError"),
+        ("none on record", MONDAY, None),
+        ("none on record", None, EVENT),
+        ("not completed", MONDAY, None),
+        ("not completed", MONDAY, "disk I/O error at /home/wren"),
+        ("outcome unknown", None, "database-missing"),
+        ("start refused", MONDAY, "OSError"),
+        ("start refused", None, None),
+        ("mark not repaired", MONDAY, "PermissionError"),
+        ("mark not repaired", None, "wren.sqlite3"),
+    ],
+)
+def test_a_recovery_line_is_refused_for_words_outside_its_lists_without_repeating_them(
+    kind: str, day: date | None, detail: str | None
+) -> None:
+    """An event that is not 32 lowercase hexadecimal digits, a label or a refusal word
+    outside its list, a date where the line has none and a missing one where it has: each
+    is refused, so an error's own words or a file's name cannot reach a line."""
+    with pytest.raises(ValueError, match="recovery line") as refused:
+        check_in_schedule.recovery_line(kind, day, detail)
+    assert detail is None or detail not in str(refused.value)

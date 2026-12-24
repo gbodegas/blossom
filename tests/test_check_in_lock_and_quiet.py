@@ -236,7 +236,7 @@ def test_with_the_check_in_off_the_parents_home_is_drawn_as_without_the_links_li
 
 WAITING_PRESSES: dict[str, tuple[str, str, dict[str, str], int]] = {
     "turn off": (THEIRS, parents.TURN_OFF, PAGE, 303),
-    "stop": (HERS, STOP, {**named(PHONE_A), routes.ENROLLMENT_HEADER: "1"}, 200),
+    "stop": (HERS, STOP, {**named(PHONE_A), routes.ENROLLMENT_HEADER: ""}, 200),
     "test": (HERS, TEST, named(PHONE_A), 200),
     "remind": (HERS, REMIND, {}, 200),
 }
@@ -260,6 +260,9 @@ def test_a_press_neither_writes_nor_answers_while_a_decision_holds_the_lock(
     go, and then the press is carried out."""
     who, path, headers, answered = WAITING_PRESSES[press]
     remind(on, PHONE_A)
+    if routes.ENROLLMENT_HEADER in headers:
+        # A Stop names the enrollment version the store holds once she is enrolled.
+        headers = {**headers, routes.ENROLLMENT_HEADER: str(kept(on).enrollment())}
     came_in(on, who)
     lock = state_of(on).decision_lock
     portal = on.portal

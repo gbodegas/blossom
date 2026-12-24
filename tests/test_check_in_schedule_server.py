@@ -102,9 +102,11 @@ def test_a_real_server_writes_the_days_outcome_line_to_standard_error(
         ROOT / "blossom" / "__init__.py"
     ], (served, written)
     # The line is the whole of what its handler wrote, once, and nothing else of the
-    # schedule or the settings is beside it.
+    # schedule or the settings is beside it. The one line the start says about its
+    # recovery, on a first start that none is on record, stands before it.
     assert [line for line in read if "check-in" in line] == [
-        line for line in read if LINE.fullmatch(line)
+        "check-in recovery: none on record",
+        *(line for line in read if LINE.fullmatch(line)),
     ], written
     assert len([line for line in read if LINE.fullmatch(line)]) == 1, written
     assert "Traceback" not in written, written

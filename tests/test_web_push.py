@@ -628,6 +628,36 @@ def test_a_ttl_below_zero_is_refused(ttl: int) -> None:
         a_request(ttl=ttl)
 
 
+@pytest.mark.parametrize("seconds", [0, 1, 1801, 5396])
+def test_a_request_held_for_other_seconds_differs_in_its_one_ttl_alone(seconds: int) -> None:
+    request = a_request(ttl=3600)
+
+    held = web_push.held_for(request, seconds)
+
+    assert [name for name, _ in held.headers] == [name for name, _ in request.headers]
+    assert dict(held.headers) == dict(request.headers) | {"TTL": str(seconds)}
+    assert (held.endpoint, held.body) == (request.endpoint, request.body)
+    assert dict(request.headers)["TTL"] == "3600"
+
+
+def test_a_request_is_held_only_with_exactly_one_ttl_and_zero_or_more_seconds() -> None:
+    """A request with no TTL header, or with two, is refused, as seconds below zero are, in
+    words that hold none of the request's values."""
+    request = a_request()
+    without = web_push.PushRequest(
+        request.endpoint,
+        tuple(pair for pair in request.headers if pair[0] != "TTL"),
+        request.body,
+    )
+    twice = web_push.PushRequest(request.endpoint, (*request.headers, ("TTL", "60")), request.body)
+
+    for refused, seconds in ((without, 60), (twice, 60), (request, -1)):
+        with pytest.raises(ValueError, match="TTL") as error:
+            web_push.held_for(refused, seconds)
+        assert ENDPOINT not in str(error.value)
+        assert dict(request.headers)["Authorization"] not in str(error.value)
+
+
 @pytest.mark.parametrize(
     "endpoint",
     [

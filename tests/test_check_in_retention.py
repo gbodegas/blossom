@@ -55,6 +55,7 @@ from tests.support import (
     HERS,
     THEIRS,
     SetClock,
+    fixture_clock,
     signed_in,
     state_of,
     store_of,
@@ -792,3 +793,69 @@ def test_a_list_pressed_for_another_day_answers_the_same_before_and_after_the_cl
     assert (saved_then in said) is (days_ago == 7)
     assert checked_in in said
     assert kept_before == kept_after == CheckInRecord(TODAY, TODAY_CHECKED_IN, check_in_store.LIST)
+
+
+def test_the_receipt_of_a_suspension_outlives_every_ordinary_write_and_the_sweep(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The latest suspension's day and identifier are kept with no day limit: an
+    enrollment, a Stop, a second enrollment, a reminder kept and answered, a withdrawal, a
+    sweep a month later and a restart each leave them byte for byte, and the store's
+    retention policy says so. The same policy says how many sends are kept: at most
+    twenty of each kind."""
+    held = date(2026, 12, 14)
+    at = datetime(2026, 12, 14, 15, 0, tzinfo=UTC)
+    event = "0123456789abcdef0123456789abcdef"
+    path = tmp_path / "blossom.sqlite3"
+    (tmp_path / "check-in.mark").write_bytes(f"restored {event}\n".encode())
+
+    def started(day: date) -> check_in_store.CheckInStore:
+        store, _ = check_in_store.CheckInStore.open_checked(
+            path,
+            fixture_clock(at),
+            sample=lambda: (day, at),
+            draw=lambda: 2**40,
+            event_id=lambda: "f" * 32,
+        )
+        return store
+
+    def receipt() -> tuple[object, ...]:
+        raw = sqlite3.connect(path)
+        row: tuple[object, ...] = raw.execute(
+            "SELECT suspended_day, suspended_event FROM check_in_restore"
+        ).fetchone()
+        raw.close()
+        return row
+
+    started(held).close()
+    assert receipt() == (held.isoformat(), event)
+    later = held + timedelta(days=31)
+    store = started(later)
+    phone = "https://web.push.apple.com/MadeUpReceiptSentinel"
+    writes: list[Callable[[], object]] = [
+        lambda: store.enroll(phone, "key", "auth", at, replace=False),
+        lambda: store.stop(),
+        lambda: store.enroll(phone, "key", "auth", at, replace=False),
+        lambda: store.begin_send("reminder", "simulated", at, at, day=later),
+        lambda: store.keep_answer(1, "refused", "403", handed_at=at, unmark=later, gone=None),
+        lambda: store.withdraw_send(
+            store.begin_send("reminder", "simulated", at, at, day=later), later
+        ),
+        lambda: store.sweep(later),
+    ]
+    for write in writes:
+        write()
+        assert receipt() == (held.isoformat(), event)
+        assert store.recovery_on_record() == check_in_store.RecoveryReceipt(held, event)
+    assert store.day(held).reminded_at is None
+    store.close()
+    started(later).close()
+    assert receipt() == (held.isoformat(), event)
+    policy = check_in_store.CheckInStore.retention_policy
+    assert "latest suspension" in policy
+    assert "no day limit" in policy
+    assert "at most the newest twenty reminders and the newest twenty test messages" in policy
+    assert "twenty sends" not in policy
+    assert "in every backup made after that suspension" in policy
+    assert "A backup made before it holds what the database held then." in policy
+    assert "every backup made of it" not in policy

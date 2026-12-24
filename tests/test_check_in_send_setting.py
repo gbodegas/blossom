@@ -191,16 +191,74 @@ def test_the_settings_and_the_sender_refuse_the_same_contacts(
 SIGNING_KEY = web_push.vapid_keypair()
 
 
-def test_a_contact_set_directly_is_checked_too(tmp_path: pathlib.Path) -> None:
-    with pytest.raises(ValueError, match=CHECK_IN_CONTACT_VARIABLE) as refused:
-        Settings(
-            fixture_path=None,
-            database_path=tmp_path / "blossom.sqlite3",
-            checkpoint_path=tmp_path / "checkpoints.sqlite3",
-            trace_path=tmp_path / "traces.sqlite3",
-            check_in_contact="someone",
-        )
-    assert "someone" not in str(refused.value)
+def direct(folder: pathlib.Path, **fields: object) -> Settings:
+    """Settings built directly, as a test or a caller builds them, with the sign-in and the
+    reminders' address set so that either switch can be on."""
+    return Settings(
+        fixture_path=None,
+        database_path=folder / "blossom.sqlite3",
+        checkpoint_path=folder / "checkpoints.sqlite3",
+        trace_path=folder / "traces.sqlite3",
+        student_passphrase=HERS,
+        parent_passphrase=THEIRS,
+        check_in_address=ADDRESS,
+        **fields,  # type: ignore[arg-type]
+    )
+
+
+CONTACT_ROWS = [
+    pytest.param({}, False, id="both switches off"),
+    pytest.param({"check_in": True}, False, id="the check-in on the stand-in"),
+    pytest.param(
+        {"check_in": True, "check_in_launch": "household"},
+        False,
+        id="the household's start on the stand-in",
+    ),
+    pytest.param(
+        {"check_in": True, "check_in_push": "apple"},
+        False,
+        id="the check-in beside the trial's unread push setting",
+    ),
+    pytest.param({"check_in": True, "check_in_send": "apple"}, True, id="the check-in on apple"),
+    pytest.param(
+        {"check_in": True, "check_in_send": "apple", "check_in_launch": "private-check"},
+        True,
+        id="a private check with apple named",
+    ),
+    pytest.param({"check_in_trial": True, "sample": True}, True, id="the trial on the stand-in"),
+    pytest.param(
+        {"check_in_trial": True, "sample": True, "check_in_push": "apple"},
+        True,
+        id="the trial on apple",
+    ),
+    pytest.param(
+        {"check_in_trial": True, "sample": True, "check_in_send": "apple"},
+        True,
+        id="the trial beside the check-in's unread send setting",
+    ),
+]
+"""Settings set directly, and whether they read the contact: the trial does, and the
+check-in does while its send setting names Apple's push service."""
+
+
+@pytest.mark.parametrize(("fields", "read"), CONTACT_ROWS)
+def test_a_contact_set_directly_is_checked_exactly_when_it_is_read(
+    tmp_path: pathlib.Path, fields: dict[str, object], read: bool
+) -> None:
+    """One rule decides both: a contact the settings do not read is not looked at, whatever
+    it holds, and one they read is refused by the variable's name without being repeated."""
+    assert direct(tmp_path, check_in_contact=CONTACT, **fields).check_in_contact_read is read
+    if not read:
+        assert direct(tmp_path, **fields).check_in_contact_read is False
+        for contact in BROKEN_CONTACTS:
+            unread = direct(tmp_path, check_in_contact=contact, **fields)
+            assert (unread.check_in_contact, unread.check_in_contact_read) == (contact, False)
+        return
+    for contact in BROKEN_CONTACTS:
+        with pytest.raises(ValueError, match=CHECK_IN_CONTACT_VARIABLE) as refused:
+            direct(tmp_path, check_in_contact=contact, **fields)
+        if contact not in BARE_SCHEMES:
+            assert contact not in str(refused.value)
 
 
 def test_beside_the_stand_in_the_contact_is_not_read(tmp_path: pathlib.Path) -> None:
