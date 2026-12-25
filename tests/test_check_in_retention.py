@@ -622,20 +622,27 @@ def test_a_check_in_sweep_failing_with_anything_but_a_store_error_is_not_caught(
 class HeldSweep:
     """A check-in store's own sweep, held inside its transaction, with the store's lock taken,
     from when it starts until ``release`` is set, or five seconds at most; ``ended`` is set once
-    it has returned."""
+    it has returned. With ``inside`` false it is held just before it takes the lock."""
 
-    def __init__(self, store: check_in_store.CheckInStore, release: threading.Event) -> None:
+    def __init__(
+        self, store: check_in_store.CheckInStore, release: threading.Event, *, inside: bool = True
+    ) -> None:
         self.store = store
         self.release = release
+        self.inside = inside
         self.started = threading.Event()
         self.ended = threading.Event()
 
     def __call__(self, today: date) -> None:
         def work() -> None:
-            self.started.set()
-            self.release.wait(5)
+            if self.inside:
+                self.started.set()
+                self.release.wait(5)
             self.store._sweep(today)
 
+        if not self.inside:
+            self.started.set()
+            self.release.wait(5)
         self.store._write(work)
         self.ended.set()
 
@@ -686,14 +693,17 @@ def test_a_canceled_cleanup_holds_the_lock_until_the_check_in_sweep_ends(
     }
 
 
+@pytest.mark.parametrize("inside", [False, True], ids=["before-the-lock", "with-the-lock"])
 def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, inside: bool
 ) -> None:
     """A server stopped while its hourly check-in sweep is writing closes the check-in's store
     only once that sweep's worker has ended. The interval is shortened to show it. When the
     shutdown cancels the schedule, the schedule is still running one turn of the loop later,
-    with the held sweep not ended; only then is the sweep let go. The store's sweep at startup
-    runs before the patch, as it always does."""
+    with the held sweep not ended; only then is the sweep let go. A sweep that already has the
+    store's lock is waited for sooner: the shutdown's first act, which lets no more messages
+    begin, takes that lock, so there the sweep is let go from outside once the shutdown asks.
+    The store's sweep at startup runs before the patch, as it always does."""
     monkeypatch.setattr(dependencies, "SWEEP_INTERVAL_SECONDS", 0.01)
     settings = Settings.from_environment(
         {
@@ -713,6 +723,9 @@ def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
     pending: list[bool] = []
     closes: list[bool] = []
     real_close = check_in_store.CheckInStore.close
+    real_close_admission = check_in_store.CheckInStore.close_admission
+    shutting_down = threading.Event()
+    waited: list[bool] = []
     real_repeat = dependencies.repeat
 
     async def schedule(interval: float, tick: Callable[[], Awaitable[None]]) -> None:
@@ -729,8 +742,17 @@ def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
             await asyncio.wait([running])
 
     def sweep(store: check_in_store.CheckInStore, today: date) -> None:
-        sweeps.append(HeldSweep(store, release))
+        sweeps.append(HeldSweep(store, release, inside=inside))
         sweeps[-1](today)
+
+    def close_admission(store: check_in_store.CheckInStore) -> None:
+        waited.append(store._lock.locked())
+        shutting_down.set()
+        real_close_admission(store)
+
+    def let_go() -> None:
+        if shutting_down.wait(5):
+            release.set()
 
     def close(store: check_in_store.CheckInStore) -> None:
         closes.append(all(held.ended.is_set() for held in sweeps))
@@ -740,6 +762,9 @@ def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
     with TestClient(create_app(settings), base_url=SECURE_ORIGIN):
         monkeypatch.setattr(check_in_store.CheckInStore, "sweep", sweep)
         monkeypatch.setattr(check_in_store.CheckInStore, "close", close)
+        monkeypatch.setattr(check_in_store.CheckInStore, "close_admission", close_admission)
+        if inside:
+            threading.Thread(target=let_go, daemon=True).start()
         for _ in range(1000):
             if sweeps and sweeps[0].started.is_set():
                 break
@@ -747,7 +772,8 @@ def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
 
     assert len(sweeps) == 1
     assert sweeps[0].started.is_set()
-    assert pending == [True]
+    assert waited == [inside]
+    assert inside or pending == [True]
     assert closes == [True]
 
 

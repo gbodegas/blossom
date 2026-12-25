@@ -17,7 +17,7 @@ import logging
 import pathlib
 import re
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -152,7 +152,8 @@ class Scripted:
         self.sent: list[PushRequest] = []
         self._answers = list(answers)
 
-    def send(self, request: PushRequest) -> PushAnswer:
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
+        begun()
         self.sent.append(request)
         answer = self._answers.pop(0)
         if isinstance(answer, Exception):

@@ -839,18 +839,22 @@ def test_the_stand_in_sends_nothing_keeps_what_it_was_asked_and_answers_as_scrip
     plain = web_push.StandInTransport()
     first, second, third = a_request(), a_request(endpoint=ELSEWHERE), a_request(ttl=60)
 
-    answers = [scripted.send(first), scripted.send(second), scripted.send(third)]
+    answers = [scripted.send(request, begun) for request in (first, second, third)]
 
     assert answers == [refused, unknown, web_push.PushAnswer("accepted", None, gone=False)]
     assert scripted.sent == [first, second, third]
     assert plain.sent == []
-    assert plain.send(first) == web_push.PushAnswer("accepted", None, gone=False)
+    assert plain.send(first, begun) == web_push.PushAnswer("accepted", None, gone=False)
     assert plain.sent == [first]
+
+
+def begun() -> None:
+    """What a transport calls as its first act, for the tests in which nothing waits on it."""
 
 
 def test_both_transports_fit_the_one_method_seam() -> None:
     def through(transport: web_push.PushTransport) -> web_push.PushAnswer:
-        return transport.send(a_request(endpoint=ELSEWHERE))
+        return transport.send(a_request(endpoint=ELSEWHERE), begun)
 
     assert through(web_push.StandInTransport()).outcome == "accepted"
     assert through(web_push.ApplePushTransport(transport=never())).outcome == "refused"
@@ -891,7 +895,7 @@ def test_an_accepted_endpoint_gets_exactly_one_post_with_the_headers_and_body() 
 
     answer = web_push.ApplePushTransport(
         transport=answering(sent, lambda _: httpx.Response(201))
-    ).send(request)
+    ).send(request, begun)
 
     assert answer == web_push.PushAnswer("accepted", None, gone=False)
     assert len(sent) == 1
@@ -909,7 +913,7 @@ def test_a_refusal_from_the_service_is_read_and_not_asked_again() -> None:
     gone = httpx.Response(410, json={"reason": "Unregistered"})
 
     answer = web_push.ApplePushTransport(transport=answering(sent, lambda _: gone)).send(
-        a_request()
+        a_request(), begun
     )
 
     assert answer == web_push.PushAnswer("refused", "410 Unregistered", gone=True)
@@ -921,7 +925,7 @@ def test_a_redirect_is_a_refusal_and_is_not_followed() -> None:
     moved = httpx.Response(307, headers={"Location": "https://push.example.net/elsewhere"})
 
     answer = web_push.ApplePushTransport(transport=answering(sent, lambda _: moved)).send(
-        a_request()
+        a_request(), begun
     )
 
     assert answer == web_push.PushAnswer("refused", "307", gone=False)
@@ -952,7 +956,9 @@ def test_no_answer_is_unknown_and_is_asked_once(
 ) -> None:
     sent: list[httpx.Request] = []
 
-    answer = web_push.ApplePushTransport(transport=answering(sent, failure)).send(a_request())
+    answer = web_push.ApplePushTransport(transport=answering(sent, failure)).send(
+        a_request(), begun
+    )
 
     assert answer == web_push.PushAnswer("unknown", None, gone=False)
     assert len(sent) == 1
@@ -967,7 +973,9 @@ def test_no_answer_is_unknown_and_is_asked_once(
     ],
 )
 def test_an_endpoint_outside_apples_push_hosts_is_refused_with_no_request(endpoint: str) -> None:
-    answer = web_push.ApplePushTransport(transport=never()).send(a_request(endpoint=endpoint))
+    answer = web_push.ApplePushTransport(transport=never()).send(
+        a_request(endpoint=endpoint), begun
+    )
 
     assert answer == web_push.PushAnswer("refused", "not a push service address", gone=False)
 
@@ -1015,8 +1023,8 @@ def test_the_client_is_built_without_proxies_redirects_or_http2_and_closed(
 
     transport = web_push.ApplePushTransport(transport=stand_in)
     assert built == []
-    transport.send(a_request())
-    transport.send(a_request())
+    transport.send(a_request(), begun)
+    transport.send(a_request(), begun)
 
     expected = {
         "trust_env": False,
@@ -1038,7 +1046,7 @@ def test_the_transport_for_real_use_is_built_with_nothing_handed_in(
     built: list[dict[str, Any]] = []
     monkeypatch.setattr(httpx, "Client", lambda **arguments: built.append(arguments))
 
-    answer = web_push.ApplePushTransport().send(a_request(endpoint=ELSEWHERE))
+    answer = web_push.ApplePushTransport().send(a_request(endpoint=ELSEWHERE), begun)
 
     assert answer.outcome == "refused"
     assert built == []
@@ -1050,11 +1058,11 @@ def test_no_answer_or_refusal_repeats_the_endpoint_a_key_or_the_token() -> None:
     token, public = parameters(authorization)
     echo = json.dumps({"reason": f"{ENDPOINT} {authorization}"}).encode()
     answers = [
-        web_push.ApplePushTransport(transport=never()).send(a_request(endpoint=ELSEWHERE)),
+        web_push.ApplePushTransport(transport=never()).send(a_request(endpoint=ELSEWHERE), begun),
         web_push.ApplePushTransport(
             transport=answering([], lambda _: httpx.Response(403, content=echo))
-        ).send(request),
-        web_push.ApplePushTransport(transport=answering([], timed_out)).send(request),
+        ).send(request, begun),
+        web_push.ApplePushTransport(transport=answering([], timed_out)).send(request, begun),
         web_push.answer_from(410, b""),
     ]
     refusals: list[str] = []
@@ -1117,7 +1125,7 @@ def test_apple_refusing_with_403_drops_the_sender_token_and_no_other_answer_does
         tokens=tokens,
     )
 
-    answer = transport.send(a_request())
+    answer = transport.send(a_request(), begun)
 
     assert answer == web_push.answer_from(status, b'{"reason":"BadJwtToken"}')
     assert len(sent) == 1
@@ -1132,9 +1140,42 @@ def test_a_403_with_no_tokens_given_and_a_message_never_sent_drop_nothing() -> N
     first = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW)
 
     plain = web_push.ApplePushTransport(transport=answering([], lambda _: httpx.Response(403)))
-    assert plain.send(a_request()) == web_push.PushAnswer("refused", "403", gone=False)
+    assert plain.send(a_request(), begun) == web_push.PushAnswer("refused", "403", gone=False)
     elsewhere = web_push.ApplePushTransport(transport=never(), tokens=tokens)
-    assert elsewhere.send(a_request(endpoint=ELSEWHERE)).outcome == "refused"
+    assert elsewhere.send(a_request(endpoint=ELSEWHERE), begun).outcome == "refused"
     unknown = web_push.ApplePushTransport(transport=answering([], unreachable), tokens=tokens)
-    assert unknown.send(a_request()).outcome == "unknown"
+    assert unknown.send(a_request(), begun).outcome == "unknown"
     assert tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW) == first
+
+
+@pytest.mark.parametrize("which", ["stand-in", "apple", "apple, refused address"])
+def test_a_transport_says_it_has_begun_before_anything_else(which: str) -> None:
+    """Once, and before the request is kept, looked at or taken to the network: what waits
+    on it is let go before any exchange starts."""
+    order: list[str] = []
+    stand_in = web_push.StandInTransport()
+    transport: web_push.PushTransport = stand_in
+    request = a_request(endpoint=ELSEWHERE if which == "apple, refused address" else ENDPOINT)
+    if which != "stand-in":
+
+        def accepts(_: httpx.Request) -> httpx.Response:
+            order.append("network")
+            return httpx.Response(201)
+
+        transport = web_push.ApplePushTransport(transport=answering([], accepts))
+
+    def says() -> None:
+        assert stand_in.sent == []
+        order.append("begun")
+
+    transport.send(request, says)
+
+    assert order == (["begun", "network"] if which == "apple" else ["begun"])
+
+
+def test_an_error_from_what_the_transport_calls_first_reaches_no_network() -> None:
+    def fails() -> None:
+        raise RuntimeError
+
+    with pytest.raises(RuntimeError):
+        web_push.ApplePushTransport(transport=never()).send(a_request(), fails)

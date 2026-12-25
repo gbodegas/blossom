@@ -625,24 +625,46 @@ every form read as from elsewhere.
 
 ### Upgrading and rolling back
 
+Check for SQLite's own files before a database is copied, moved or renamed.
+This comes first in the upgrade copy, the rollback and the restore below, and
+in [renaming a database](#the-check-ins-restore-mark):
+
+- Stop Blossom, and keep anything that restarts it on its own from doing so.
+- Look beside every database name the steps use: the one in place, the name
+  it is kept under, the staged or dated copy, and the new name. Look for a
+  file with the same name and `-journal`, `-wal` or `-shm` added.
+- For a rollback or a restore, be sure that the backup stands alone: one
+  complete file, made with SQLite's own `.backup` command, or copied while
+  Blossom was stopped and none of those files was beside the database. A copy
+  made without its `-wal` file can lack changes that were saved.
+
+Such a file can hold part of its database. SQLite can apply one that is left
+beside a different database, which changes what that database holds and
+reports no error, and its integrity check can still say `ok`.
+
+If one is there, or you are not sure of any of this, stop there. Do not move,
+rename, copy over or delete a database or a file beside it, and do not start
+Blossom on them: each database stays together with its own files, under the
+names they have. What comes next is a separate decision, made with every set
+kept whole.
+
 An upgrade can move data the older version does not read, as the one that
 kept the school's instructions apart from the note field did: it moved every
 school note whole, however long. Before upgrading:
 
 1. Stop Blossom.
-2. With it stopped, check that no `blossom.sqlite3-journal` file sits beside
-   the database; if one does, start and stop the current version once so it
-   finishes what it was doing.
+2. With it stopped, make the check above.
 3. Copy `blossom.sqlite3` to a dated name in the same folder, such as
    `blossom-2026-09-23.sqlite3`, or make the copy with SQLite's own
    `.backup` command. Keep the copy until the new version has been trusted
    for a while.
 
-To roll back, stop the new version, set its `blossom.sqlite3` aside under
-another name, copy the dated file back to `blossom.sqlite3`, and start the
-older version. Anything saved after the upgrade is not in that copy. A
-household that has ever had the homework check-in on takes the seven
-numbered steps further down this part instead, which add the restore signal.
+To roll back, stop the new version, make the check above, set its
+`blossom.sqlite3` aside under another name, copy the dated file back to
+`blossom.sqlite3`, and start the older version. Anything saved after the
+upgrade is not in that copy. A household that has ever had the homework
+check-in on takes the seven numbered steps further down this part instead,
+which add the restore signal.
 
 Running the older version on the upgraded file is not a rollback. It cannot
 see the moved instructions: assignments show no school instruction, and
@@ -656,7 +678,8 @@ The order matters: the signal of step 4 is what tells the next start with
 the check-in on that the database beside it came from a backup.
 
 1. Stop Blossom, and keep anything that restarts it on its own from doing so
-   until the last step.
+   until the last step. Make the check at the start of this part, and go on
+   only if it finds nothing.
 2. Preserve the current `blossom.sqlite3` under another name in the same
    folder.
 3. Stage the complete backup beside it, under a name of its own, and verify
@@ -681,9 +704,10 @@ the check-in on that the database beside it came from a backup.
 6. Verify the replacement: the file in place is the staged one, whole.
 7. Start Blossom.
 
-If the work stops partway and Blossom was started in between, write the
-signal again before the backup is put in place: that start may have used the
-first one.
+If Blossom ran during an interrupted restore, stop it, prevent automatic
+restarts and repeat the full check in step 1 before resuming. If the check
+passes and the backup still needs to be put in place, write the signal again
+at step 4 because that start may have used the first one.
 
 The first start with the check-in on after that finds the signal and suspends
 reminders once: the enrolled device is removed, one evening has no reminder,
@@ -971,7 +995,9 @@ renaming a database onto unused names.
 
 Renaming a database changes the name of its mark. With Blossom stopped:
 
-1. Stop Blossom.
+1. Stop Blossom, make the check at the start of
+   [Upgrading and rolling back](#upgrading-and-rolling-back), and go on only
+   if it finds nothing.
 2. Look in the folder for the three names the database would have: its new
    file name, the mark name and the temporary name that go with it. If any
    of the three is taken, stop here and read the paragraph after these

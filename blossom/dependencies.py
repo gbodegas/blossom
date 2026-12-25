@@ -338,13 +338,14 @@ def blank_at_start(database: Path) -> bool:
 def refuse_a_mark_without_its_database(database: Path, sentence: str) -> None:
     """Refuse a start whose database is missing while its mark path holds a signal, a
     counter other than 0, or anything else: a restore that did not finish, or a mark left
-    where a database is missing. One recovery line, with no date, since no day was
-    sampled."""
+    where a database is missing. A mark that cannot be read shows neither, so it is refused
+    as unreadable first. One recovery line, with no date, since no day was sampled."""
     found = classify_mark(check_in_mark_paths(database)[0])
     if found in (MarkClass(MarkKind.ABSENT), MarkClass(MarkKind.COUNTER, counter=0)):
         return
-    logger.warning(recovery_line(START_REFUSED, None, DATABASE_MISSING))
-    raise unsafe_start(database, START_REFUSED, None, DATABASE_MISSING, sentence)
+    word = MARK_UNREADABLE if found.kind is MarkKind.UNINSPECTABLE else DATABASE_MISSING
+    logger.warning(recovery_line(START_REFUSED, None, word))
+    raise unsafe_start(database, START_REFUSED, None, word, sentence)
 
 
 def report_recovery(check_in: CheckInStore, started: StartState) -> None:
@@ -520,12 +521,12 @@ def build_application_state(
             # removed it; where the removal failed, it says that instead.
             if not isinstance(failed, UnsafeCheckInStart):
                 raise
-            if failed.detail == DATABASE_MISSING:
+            if failed.detail in (DATABASE_MISSING, MARK_UNREADABLE):
                 raise unsafe_start(
                     settings.database_path,
                     START_REFUSED,
                     None,
-                    DATABASE_MISSING,
+                    failed.detail,
                     BLANK_NOT_REMOVED,
                 ) from None
         raise
@@ -717,6 +718,11 @@ def create_lifespan(
                             logger.warning(HELD_LINE)
                     yield
                 finally:
+                    # Before anything is canceled or closed: from here no message begins
+                    # to be sent, a queued one included. Not on a worker thread, since a
+                    # full pool would hold it up.
+                    if state.check_in is not None:
+                        state.check_in.close_admission()
                     for task in (reminding, sweeper):
                         if task is not None:
                             # Wait for the task to end; what ended it is not raised here.

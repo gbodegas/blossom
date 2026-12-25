@@ -167,8 +167,9 @@ class Handing:
         self.answer = answer
         self.sent: list[PushRequest] = []
 
-    def send(self, request: PushRequest) -> PushAnswer:
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
         """Keep the message, arm the tally and give the answer."""
+        begun()
         self.sent.append(request)
         self.tally.arm(self.nth)
         return self.answer

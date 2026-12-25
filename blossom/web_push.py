@@ -32,7 +32,7 @@ import base64
 import json
 import re
 import secrets
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Final, Literal, Protocol
 
@@ -610,8 +610,10 @@ class PushTransport(Protocol):
         """``apple`` for a transport that reaches Apple, ``simulated`` for one that sends
         nothing: kept with each send, so an answer is never read as the other's."""
 
-    def send(self, request: PushRequest) -> PushAnswer:
-        """Hand one request over, once, and say what came of it."""
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
+        """Hand one request over, once, and say what came of it. Calling ``begun`` is the
+        first thing it does, before any network work: from then on the send counts as
+        under way, and what held it back until then is let go."""
 
 
 class StandInTransport:
@@ -629,8 +631,9 @@ class StandInTransport:
         self.sent: list[PushRequest] = []
         self._script = list(script)
 
-    def send(self, request: PushRequest) -> PushAnswer:
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
         """Keep the request and give the next scripted answer."""
+        begun()
         self.sent.append(request)
         if self._script:
             return self._script.pop(0)
@@ -665,8 +668,9 @@ class ApplePushTransport:
         self._transport = transport
         self._tokens = tokens
 
-    def send(self, request: PushRequest) -> PushAnswer:
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
         """Send one request to Apple's push service and read its answer."""
+        begun()
         if not apple_push_endpoint(request.endpoint):
             return PushAnswer("refused", NOT_A_PUSH_ADDRESS, gone=False)
         try:

@@ -20,12 +20,14 @@ import logging
 import pathlib
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from blossom import check_in as rules
@@ -35,6 +37,7 @@ from blossom.check_in_schedule import Reminders, Step
 from blossom.clock import clock_from
 from blossom.dependencies import STATE_ATTRIBUTE, ApplicationState
 from blossom.routes import check_in as routes
+from blossom.routes import check_in_parent as parents
 from blossom.settings import Settings
 from blossom.stores.check_in import (
     FULL,
@@ -44,9 +47,10 @@ from blossom.stores.check_in import (
     Send,
     device_id_of,
 )
+from blossom.stores.household_claim import HouseholdClaim
 from blossom.stores.paths import MARK_NAME
 from blossom.stores.project_state import Assignment
-from blossom.web_push import SIMULATED, PushAnswer, PushRequest, verified_token
+from blossom.web_push import SIMULATED, PushAnswer, PushRequest, push_request, verified_token
 from tests.support import FIXTURE_TIMEZONE, HERS, THEIRS, SetClock, state_of, store_of
 
 SECURE = "https://testserver"
@@ -113,7 +117,8 @@ class Scripted:
     """A transport that sends nothing and says so. Each answer is given once, in order, and
     an accepted one after the last; an error is raised. It notes, at each call, whether the
     decision lock was held and how often the clock had been read, and then does what a
-    test asked to have done while the call is on its way."""
+    test asked to have done while the call is on its way. ``entered`` is done before it
+    says it has begun, so while the store's lock is still the call's."""
 
     via: str = SIMULATED
 
@@ -121,11 +126,15 @@ class Scripted:
         self.sent: list[PushRequest] = []
         self.answers: list[PushAnswer | Exception] = []
         self.seen: list[tuple[bool, int]] = []
+        self.entered: Callable[[], object] | None = None
         self.during: Callable[[], object] | None = None
         self._clock = clock
         self._lock = lock
 
-    def send(self, request: PushRequest) -> PushAnswer:
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
+        if self.entered is not None:
+            self.entered()
+        begun()
         self.seen.append((self._lock.locked(), self._clock.reads))
         self.sent.append(request)
         if self.during is not None:
@@ -308,7 +317,7 @@ class Server:
         task: asyncio.Task[None] = self.client.portal.call(start)
         return task
 
-    def stopped(self, task: "asyncio.Task[None]") -> bool:
+    def stopped(self, task: "asyncio.Task[None] | asyncio.Task[routes.Sent]") -> bool:
         """Wait for ``task`` to end; whether it ended as a stopped task does."""
 
         async def wait() -> bool:
@@ -1916,3 +1925,687 @@ def test_a_contact_the_settings_do_not_read_is_never_named_in_a_message(
     assert [claim and claim["sub"] for claim in claims] == [routes.STAND_IN_CONTACT] * 2
     assert lines(caplog) == [SENT]
     assert contact not in caplog.text
+
+
+# Her enrollment ends, or the server shuts down, while a kept send waits to be handed over.
+
+OTHER = ENDPOINT + "Other"
+NEW_AUTH = base64.urlsafe_b64encode(bytes(range(32, 48))).rstrip(b"=").decode("ascii")
+NO_DEVICE = "2026-12-14: not sent: no device"
+
+
+class Watched:
+    """A store's lock that says when something has to wait for it, and waits only so long."""
+
+    def __init__(self, real: threading.Lock) -> None:
+        self.waited = threading.Event()
+        self._real = real
+
+    def acquire(self, blocking: bool = True) -> bool:
+        if self._real.acquire(blocking=False):
+            return True
+        if blocking:
+            self.waited.set()
+            assert self._real.acquire(timeout=WAITED)
+        return blocking
+
+    def release(self) -> None:
+        self._real.release()
+
+    def locked(self) -> bool:
+        return self._real.locked()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *given: object) -> None:
+        self.release()
+
+
+def watched(monkeypatch: pytest.MonkeyPatch, store: CheckInStore) -> Watched:
+    """Put a watched lock in the place of ``store``'s own."""
+    lock = Watched(store._lock)
+    monkeypatch.setattr(store, "_lock", lock)
+    return lock
+
+
+def changed(server: Server, what: str, version: int | None = None) -> None:
+    """One change of who is enrolled, made over HTTP as her page or a parent's makes it and
+    answered before this returns; an enrollment already read can be named."""
+    post = server.client.post
+    if what == "stop, then the same phone again":
+        changed(server, "stop", version)
+        changed(server, "the same phone again")
+        return
+    if what == "stop":
+        version = server.store.enrollment() if version is None else version
+        named = {
+            routes.DEVICE_HEADER: device_id_of(ENDPOINT),
+            routes.ENROLLMENT_HEADER: str(version),
+        }
+        assert post("/student/check-in/stop", headers=named).json() == {"said": routes.OFF}
+    elif what == "turn off":
+        parent = TestClient(
+            server.client.app,
+            base_url=SECURE,
+            follow_redirects=False,
+            headers={"Origin": SECURE, "Accept": "text/html"},
+        )
+        parent.portal = server.client.portal
+        assert parent.post("/sign-in", data={"passphrase": THEIRS}).status_code == 303
+        assert parent.post(parents.TURN_OFF).status_code < 400
+    elif what == "another message is told the phone is gone":
+        server.store.keep_answer(0, "refused", "410", unmark=None, gone=device_id_of(ENDPOINT))
+    else:
+        body: dict[str, object] = {"endpoint": ENDPOINT, "p256dh": P256DH, "auth": AUTH}
+        if what == "another phone":
+            body |= {"endpoint": OTHER, "replace": True}
+        elif what == "the same phone, new keys":
+            body |= {"auth": NEW_AUTH}
+        else:
+            assert what == "the same phone again"
+        assert post("/student/check-in/remind", json=body).status_code == 200
+
+
+def nothing_kept(server: Server, first: list[Send]) -> None:
+    """Only what was refused earlier is kept, no day is marked, and the store's lock is
+    free."""
+    assert server.kept() == first
+    assert server.store.day(TODAY).reminded_at is None
+    assert not server.store._lock.locked()
+
+
+ENDS = {
+    "stop": None,
+    "turn off": None,
+    "another message is told the phone is gone": None,
+    "another phone": OTHER,
+    "the same phone again": ENDPOINT,
+    "the same phone, new keys": ENDPOINT,
+    "stop, then the same phone again": ENDPOINT,
+}
+"""Each change that ends the enrollment a kept send was made for, and who is enrolled then."""
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["first", "retry"])
+@pytest.mark.parametrize("what", ENDS)
+@pytest.mark.parametrize("mark_fails", [False, True], ids=["", "mark not written"])
+def test_a_reminder_that_waits_to_be_called_is_dropped_when_its_enrollment_ends_first(
+    server: Server,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    what: str,
+    retry: bool,
+    mark_fails: bool,
+) -> None:
+    """The change is answered while the step that calls waits its turn. Nothing goes to the
+    enrollment that ended, the same phone's earlier one included, and only this kept send is
+    taken back. The next tick decides again: one reminder to the enrollment there is by
+    then, with its own keys, or no device. A mark file that could not be written after the
+    change changes none of it."""
+    first = [server.refused_at("17:30:00")] if retry else []
+    made: list[object] = []
+
+    def noted(**named: object) -> PushRequest:
+        made.append(named["auth_secret"])
+        return push_request(**named)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("blossom.routes.check_in.push_request", noted)
+    if mark_fails:
+
+        def fails(*given: object) -> None:
+            raise OSError
+
+        monkeypatch.setattr("blossom.stores.check_in.write_mark_durably", fails)
+    server.moved(monkeypatch, "queued", lambda: changed(server, what))
+    reminders = server.restarted()
+
+    server.tick(reminders, "17:36:00")
+
+    assert (server.transport.sent, lines(caplog)) == ([], [])
+    nothing_kept(server, first)
+    for clock in ("17:36:30", "17:37:00"):
+        server.tick(reminders, clock)
+    after = ENDS[what]
+    assert [sent.endpoint for sent in server.transport.sent] == ([] if after is None else [after])
+    if after is None:
+        assert lines(caplog) == [NO_DEVICE]
+        nothing_kept(server, first)
+        return
+    assert lines(caplog) == [SENT]
+    keys = NEW_AUTH if what == "the same phone, new keys" else AUTH
+    assert made[-1] == base64.urlsafe_b64decode(keys + "==")
+    assert [row.answer for row in server.kept()[len(first) :]] == ["accepted"]
+
+
+@pytest.mark.parametrize("kind", ["first", "retry", "press", "test"])
+@pytest.mark.parametrize("what", ["stop", "turn off", "another phone"])
+def test_a_change_that_arrives_as_the_call_begins_is_answered_only_once_it_has_begun(
+    server: Server, monkeypatch: pytest.MonkeyPatch, what: str, kind: str
+) -> None:
+    """The transport is entered and has not yet said it has begun. The change waits, with
+    the old phone still enrolled in the file; once the call has begun it is made and
+    answered, while the exchange is still open. One call, to the old enrollment."""
+    if kind == "retry":
+        server.refused_at("17:30:00")
+    entered, exchange = Held(), Held()
+    order: list[object] = []
+    server.transport.entered = entered
+    server.transport.during = exchange
+    version = server.store.enrollment()
+    lock = watched(monkeypatch, server.store)
+
+    def change() -> None:
+        changed(server, what, version)
+        order.append("answered")
+
+    task: asyncio.Task[None] | asyncio.Task[routes.Sent]
+    if kind in ("first", "retry"):
+        task = server.begun(server.restarted(), "17:36:00")
+    else:
+        task = pressed(server, "16:00:00", test=kind == "test")
+    changing = threading.Thread(target=change)
+    try:
+        assert entered.reached.wait(WAITED)
+        assert lock.locked()
+        changing.start()
+        assert lock.waited.wait(WAITED)
+        order.append(server.rows("SELECT endpoint FROM check_in_device"))
+        entered.go.set()
+        assert exchange.reached.wait(WAITED)
+        order.append("begun")
+        changing.join(WAITED)
+        assert not changing.is_alive()
+        assert not lock.locked()
+    finally:
+        entered.go.set()
+        exchange.go.set()
+    assert not server.stopped(task)
+
+    assert order[0] == [(ENDPOINT,)]
+    assert sorted(map(str, order[1:])) == ["answered", "begun"]
+    assert [sent.endpoint for sent in server.transport.sent] == [ENDPOINT]
+    device = server.store.device()
+    assert (device and device.endpoint) == (OTHER if what == "another phone" else None)
+
+
+def pressed(server: Server, clock: str, *, test: bool) -> "asyncio.Task[routes.Sent]":
+    """One press for a reminder or a test message, started as a task of its own."""
+    server.clock.at = local(clock)
+
+    async def start() -> "asyncio.Task[routes.Sent]":
+        return asyncio.ensure_future(
+            routes.send_reminder(server.state, test=test, asking=device_id_of(ENDPOINT))
+        )
+
+    assert server.client.portal is not None
+    task: asyncio.Task[routes.Sent] = server.client.portal.call(start)
+    return task
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["first", "retry"])
+@pytest.mark.parametrize("what", ["stop", "turn off", "another phone"])
+@pytest.mark.parametrize("answer", ["accepted", "unknown", "refused", "gone"])
+def test_a_change_made_during_the_exchange_is_answered_at_once_and_repeats_nothing(
+    server: Server, what: str, answer: str, retry: bool
+) -> None:
+    """The store's lock is free while the message is on its way. The one call's answer is
+    kept as it came: only a refusal gives the day back, and a phone said to be gone is
+    removed only while it is the one enrolled."""
+    if retry:
+        server.refused_at("17:30:00")
+    answers: dict[str, PushAnswer | Exception] = {
+        "accepted": ACCEPTED,
+        "unknown": RuntimeError(),
+        "refused": REFUSED,
+        "gone": PushAnswer("refused", "410 Gone", gone=True),
+    }
+    server.transport.answers = [answers[answer]]
+    server.transport.during = lambda: changed(server, what)
+    reminders = server.restarted()
+
+    server.tick(reminders, "17:36:00")
+
+    assert [sent.endpoint for sent in server.transport.sent] == [ENDPOINT]
+    kept = {"gone": "refused"}.get(answer, answer)
+    assert server.kept()[-1].answer == kept
+    assert (server.store.day(TODAY).reminded_at is None) == (kept == "refused")
+    device = server.store.device()
+    assert (device and device.endpoint) == (OTHER if what == "another phone" else None)
+    server.tick(reminders, "17:36:30")
+    assert len(server.transport.sent) == 1
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["first", "retry"])
+@pytest.mark.parametrize("what", ["another phone's", "for an older enrollment", "not written"])
+def test_a_stop_that_changes_nothing_does_not_hold_the_reminder_back(
+    server: Server,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    what: str,
+    retry: bool,
+) -> None:
+    if retry:
+        server.refused_at("17:30:00")
+
+    def stop() -> None:
+        version = server.store.enrollment()
+        assert version is not None
+        if what == "not written":
+            with pytest.MonkeyPatch.context() as patch:
+                remove = server.store._stop
+
+                def fails(device_id: str | None) -> bool:
+                    assert remove(device_id)
+                    raise sqlite3.OperationalError
+
+                patch.setattr(server.store, "_stop", fails)
+                with pytest.raises(sqlite3.OperationalError):
+                    server.store.stop_at(device_id_of(ENDPOINT), version)
+            return
+        phone, version = (OTHER, version) if what == "another phone's" else (ENDPOINT, version - 1)
+        named = {
+            routes.DEVICE_HEADER: device_id_of(phone),
+            routes.ENROLLMENT_HEADER: str(version),
+        }
+        answered = server.client.post("/student/check-in/stop", headers=named)
+        assert answered.status_code == (403 if what == "another phone's" else 409)
+
+    server.moved(monkeypatch, "queued", stop)
+
+    server.tick(server.restarted(), "17:36:00")
+
+    assert [sent.endpoint for sent in server.transport.sent] == [ENDPOINT]
+    assert lines(caplog) == [SENT]
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["first", "retry"])
+@pytest.mark.parametrize("fault", ["version unreadable", "check fails", "check fails, no undo"])
+def test_a_check_that_fails_calls_nothing_and_an_unreadable_version_holds_nothing_back(
+    server: Server,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    retry: bool,
+) -> None:
+    """A version that cannot be read, before and at the check alike, is the same
+    enrollment, and the reminder goes. A store that fails at the check calls nothing, says
+    its kind in the one line and lets its lock go; where taking the kept send back fails
+    too it stays, unknown, and nothing is called later that day."""
+    first = [server.refused_at("17:30:00")] if retry else []
+    reminders = server.restarted()
+    if fault == "version unreadable":
+        (original,) = server.rows("SELECT version FROM check_in_enrollment")
+        server.write("UPDATE check_in_enrollment SET version='made up'")
+        try:
+            server.tick(reminders, "17:36:00")
+        finally:
+            server.write("UPDATE check_in_enrollment SET version=?", *original)
+        assert (len(server.transport.sent), lines(caplog)) == (1, [SENT])
+        return
+
+    def fails(*given: object) -> None:
+        raise sqlite3.OperationalError(ENDPOINT)
+
+    def broken() -> None:
+        monkeypatch.setattr(server.store, "_device", fails)
+        if fault == "check fails, no undo":
+            monkeypatch.setattr(server.store, "withdraw_send", fails)
+
+    server.moved(monkeypatch, "queued", broken)
+    server.tick(reminders, "17:36:00")
+    monkeypatch.undo()
+
+    assert server.transport.sent == []
+    assert lines(caplog) == ["2026-12-14: failed: OperationalError"]
+    assert ENDPOINT not in caplog.text
+    assert not server.store._lock.locked()
+    if fault == "check fails":
+        nothing_kept(server, first)
+        return
+    assert [row.answer for row in server.kept()[len(first) :]] == ["unknown"]
+    for clock in ("17:36:30", "17:42:30"):
+        server.tick(reminders, clock)
+        server.tick(server.restarted(), clock)
+    assert server.transport.sent == []
+
+
+def test_a_drop_that_cannot_be_taken_back_is_not_called_for_a_new_phone_either(
+    server: Server, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kept send stays unknown, so the day counts as reminded for the phone that took
+    the place of the first."""
+
+    def fails(*given: object) -> bool:
+        raise sqlite3.OperationalError
+
+    monkeypatch.setattr(server.store, "withdraw_send", fails)
+    server.moved(monkeypatch, "queued", lambda: changed(server, "another phone"))
+    server.tick(server.restarted(), "17:36:00")
+    server.tick(server.restarted(), "17:36:30")
+
+    assert server.transport.sent == []
+    assert [row.answer for row in server.kept()] == ["unknown"]
+    assert lines(caplog) == ["2026-12-14: failed: OperationalError", ALREADY]
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["first", "retry"])
+@pytest.mark.parametrize("late", ["the lock", "the next tick"])
+def test_the_close_that_passes_during_the_check_or_after_a_drop_ends_the_evening(
+    server: Server,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    late: str,
+    retry: bool,
+) -> None:
+    """The clock is read once the check has the store's lock, not before it waited for it.
+    And a send dropped in the last seconds is not made again after the close."""
+    first = [server.refused_at("18:20:00")] if retry else []
+    reminders = server.restarted()
+    if late == "the next tick":
+        server.moved(monkeypatch, "queued", lambda: changed(server, "the same phone again"))
+        server.tick(reminders, "18:29:45")
+        assert lines(caplog) == []
+    else:
+        lock = watched(monkeypatch, server.store)
+        server.moved(monkeypatch, "queued", lock.acquire)
+        # Only the check has to wait: everything before it has let the lock go.
+        task = server.begun(reminders, "18:29:59")
+        try:
+            assert lock.waited.wait(WAITED)
+            server.clock.at = local("18:30:00")
+        finally:
+            if lock.locked():
+                lock.release()
+        assert not server.stopped(task)
+    server.tick(reminders, "18:30:15")
+
+    assert server.transport.sent == []
+    assert lines(caplog) == ([] if retry else [MISSED])
+    nothing_kept(server, first)
+
+
+@pytest.mark.parametrize("what", ["stop", "another phone", "the same phone again"])
+@pytest.mark.parametrize("test", [False, True], ids=["reminder", "test"])
+def test_a_press_that_waits_to_be_called_is_dropped_when_its_enrollment_ends_first(
+    server: Server, monkeypatch: pytest.MonkeyPatch, what: str, test: bool
+) -> None:
+    """Her own test and a reminder sent by hand are held to the same check. The kept send is
+    taken back; the answer says reminders are off, or that the message could not be made.
+    A test's minute stands, so the same phone's next one waits it out."""
+    server.moved(monkeypatch, "queued", lambda: changed(server, what))
+
+    sent = answered(server, pressed(server, "16:00:00", test=test))
+
+    assert server.transport.sent == []
+    assert server.store.sends() == []
+    nothing_kept(server, [])
+    off = routes.OFF if test else routes.NOT_SENT[rules.NO_DEVICE]
+    assert sent == (
+        routes.Sent(rules.NO_DEVICE, None, off)
+        if what == "stop"
+        else routes.Sent(routes.NOT_MADE, None, routes.CANNOT_BE_MADE)
+    )
+    if what == "the same phone again":
+        again = answered(server, pressed(server, "16:00:30", test=test))
+        assert again.decision == (routes.TOO_SOON if test else rules.SEND)
+        assert len(server.transport.sent) == (0 if test else 1)
+        if test:
+            later = answered(server, pressed(server, "16:01:00", test=True))
+            assert later.decision == rules.SEND
+
+
+def answered(server: Server, task: "asyncio.Task[routes.Sent]") -> routes.Sent:
+    """What a press came to."""
+
+    async def wait() -> routes.Sent:
+        return await task
+
+    assert server.client.portal is not None
+    came: routes.Sent = server.client.portal.call(wait)
+    return came
+
+
+# The server shuts down, by its own lifespan, while a kept send waits to be handed over.
+
+
+class Untouched:
+    """What a closed store's connection is replaced with: whatever is asked of it is noted."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    def __getattr__(self, name: str) -> object:
+        self.asked.append(name)
+        raise sqlite3.ProgrammingError
+
+
+def an_app(
+    folder: pathlib.Path,
+    at: Counted,
+    work: Callable[[ApplicationState], Coroutine[None, None, None]],
+) -> FastAPI:
+    """A household's application whose schedule is ``work``."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(routes, "keep_reminding", work)
+        return create_app(household(folder, pinned=True), real_clock=at)
+
+
+def served(app: FastAPI, folder: pathlib.Path, at: Counted) -> Server:
+    """The running application ``app``, its messages handed to a transport of the test's."""
+    client = TestClient(app)
+    state = state_of(client)
+    transport = Scripted(at, state.decision_lock)
+    setattr(app.state, STATE_ATTRIBUTE, dataclasses.replace(state, push_transport=transport))
+    return Server(client, at, transport, folder)
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["first", "retry"])
+@pytest.mark.parametrize(
+    ("where", "calls"),
+    [
+        ("queued", 0),
+        ("queued, every thread busy", 0),
+        ("never started", 0),
+        ("as the call begins", 1),
+        ("calling", 1),
+    ],
+)
+@pytest.mark.parametrize("restored", [False, True], ids=["restart", "restore"])
+def test_a_shutdown_lets_no_send_begin_and_the_next_process_sends_nothing_that_day(
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+    calls: int,
+    restored: bool,
+    retry: bool,
+) -> None:
+    """The real shutdown of a server with an attempt on its way. It lets no send begin
+    before it cancels the schedule and before it lets the household go, on its own thread,
+    so also while every worker is busy. A call that is beginning is waited for until it has
+    begun; one on its way is not. The kept send stays unknown, since a closed store is asked
+    nothing. A second server then has the same household, after a restart or a restore,
+    while the old step is still there: it sends nothing that day, and neither does the old
+    step when it runs."""
+    at = Counted(TODAY, local("09:00:00"))
+    held, pool, finished = Held(), Held(), threading.Event()
+    ticked = asyncio.Event()
+    order: list[tuple[str, bool]] = []
+    old: list[Server] = []
+    exits: list[bool] = []
+    scheduled: list[asyncio.Task[None]] = []
+    release = HouseholdClaim.release
+    close_admission = CheckInStore.close_admission
+
+    def closed(store: CheckInStore) -> None:
+        close_admission(store)
+        if store is old[0].store:
+            order.append(("closed, a cancel already asked for", scheduled[0].cancelling() > 0))
+
+    def released(claim: HouseholdClaim) -> None:
+        order.append(("released", admits(old[0])))
+        release(claim)
+
+    def admits(server: Server) -> bool:
+        return getattr(server.store, "_admits", True)
+
+    handed = routes.handed
+
+    def handed_then(*given: object) -> routes.Handed:
+        if where.startswith("queued"):
+            held()
+        try:
+            return handed(*given)  # type: ignore[arg-type]
+        finally:
+            finished.set()
+
+    async def schedule_once(state: ApplicationState) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        scheduled.append(task)
+        server = served(app, tmp_path, at)
+        old.append(server)
+        server.state.project_state.upsert_assignments([SPELLING])
+        server.store.enroll(ENDPOINT, P256DH, AUTH, at.at, replace=False)
+        if retry:
+            server.refused_at("17:30:00")
+        if where == "as the call begins":
+            server.transport.entered = held
+        elif where == "calling":
+            server.transport.during = held
+        at.at = local("17:36:00")
+        try:
+            await server.restarted().tick()
+        except BaseException as error:
+            if type(error).__name__.startswith("Cancel"):
+                order.append(("canceled", admits(server)))
+            raise
+
+    async def second_schedule(state: ApplicationState) -> None:
+        server = served(second, tmp_path, at)
+        old.append(server)
+        reminders = server.restarted()
+        for clock in ("17:45:00", "17:45:30"):
+            at.at = local(clock)
+            await reminders.tick()
+        ticked.set()
+
+    def once_it_waits(lock: Watched) -> None:
+        # The shutdown has the server's own thread, so the call is let go on from this one.
+        exits.append(lock.waited.wait(WAITED))
+        exits.append(admits(old[0]))
+        held.go.set()
+
+    async def whole() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=3))
+        async with asyncio.timeout(3 * WAITED):
+            running = app.router.lifespan_context(app)
+            await running.__aenter__()
+            assert await asyncio.to_thread(held.reached.wait, WAITED)
+            helper = None
+            if where == "queued, every thread busy":
+                for _ in range(4):
+                    loop.run_in_executor(None, pool)
+            elif where == "as the call begins":
+                lock = watched(monkeypatch, old[0].store)
+                # The call has the lock already: a watched one stands in front of the same.
+                helper = threading.Thread(target=once_it_waits, args=(lock,))
+                helper.start()
+            async with asyncio.timeout(WAITED):
+                await running.__aexit__(None, None, None)
+            assert held.go.is_set() == (where == "as the call begins")
+            assert pool.reached.is_set() == (where == "queued, every thread busy")
+            pool.go.set()
+            if helper is not None:
+                helper.join(WAITED)
+                assert exits == [True, True]
+            untouched = Untouched()
+            monkeypatch.setattr(old[0].store, "_connection", untouched)
+            if restored:
+                (tmp_path / MARK_NAME).write_bytes(b"restored\n")
+            async with second.router.lifespan_context(second):
+                async with asyncio.timeout(WAITED):
+                    await ticked.wait()
+                held.go.set()
+                if where != "never started":
+                    assert await asyncio.to_thread(finished.wait, WAITED)
+                assert old[1].transport.sent == []
+                rows = old[1].kept()
+                assert [row.answer for row in rows] == ["refused"] * retry + ["unknown"]
+                assert rows[-1].handed_at is None
+                assert (old[1].store.device() is None) == restored
+                assert old[1].store.day(TODAY).reminded_at is not None
+            assert untouched.asked == []
+            assert len(old[0].transport.sent) == calls
+
+    app = an_app(tmp_path, at, schedule_once)
+    second = an_app(tmp_path, at, second_schedule)
+    monkeypatch.setattr(routes, "handed", handed_then)
+    monkeypatch.setattr(HouseholdClaim, "release", released)
+    monkeypatch.setattr(CheckInStore, "close_admission", closed)
+    if where == "never started":
+        to_thread = asyncio.to_thread
+
+        async def never(work: Callable[..., object], *given: object) -> object:
+            if work is not routes.handed:
+                return await to_thread(work, *given)
+            held.reached.set()
+            return await asyncio.Event().wait()
+
+        monkeypatch.setattr(asyncio, "to_thread", never)
+    try:
+        asyncio.run(whole())
+    finally:
+        held.go.set()
+        pool.go.set()
+
+    assert order[:3] == [
+        ("closed, a cancel already asked for", False),
+        ("canceled", False),
+        ("released", False),
+    ]
+
+
+@pytest.mark.parametrize("test", [False, True], ids=["reminder", "test"])
+def test_a_press_still_waiting_when_the_server_shuts_down_is_not_called_and_asks_nothing_more(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, test: bool
+) -> None:
+    """The press's own task goes on after the stores are closed: nothing is called, the
+    closed store is asked nothing, the kept send stays unknown, and the answer says only
+    that the message could not be made."""
+    at = Counted(TODAY, local("16:00:00"))
+    held = Held()
+    handed = routes.handed
+
+    def handed_then(*given: object) -> routes.Handed:
+        held()
+        return handed(*given)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(routes, "handed", handed_then)
+
+    async def whole() -> None:
+        app = an_app(tmp_path, at, lambda state: asyncio.sleep(0))
+        async with app.router.lifespan_context(app):
+            server = served(app, tmp_path, at)
+            server.state.project_state.upsert_assignments([SPELLING])
+            server.store.enroll(ENDPOINT, P256DH, AUTH, at.at, replace=False)
+            press = asyncio.ensure_future(
+                routes.send_reminder(server.state, test=test, asking=device_id_of(ENDPOINT))
+            )
+            assert await asyncio.to_thread(held.reached.wait, WAITED)
+        untouched = Untouched()
+        monkeypatch.setattr(server.store, "_connection", untouched)
+        held.go.set()
+        sent = await press
+        assert sent == routes.Sent(routes.NOT_MADE, None, routes.CANNOT_BE_MADE)
+        assert (untouched.asked, server.transport.sent) == ([], [])
+        assert server.rows("SELECT kind, answer, handed_at FROM check_in_sends") == [
+            ("test" if test else "reminder", "unknown", None)
+        ]
+
+    try:
+        asyncio.run(whole())
+    finally:
+        held.go.set()

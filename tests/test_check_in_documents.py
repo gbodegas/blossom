@@ -164,7 +164,8 @@ def restore_is_in_order(steps: list[str]) -> bool:
 
 def test_a_restore_by_hand_writes_the_signal_before_the_backup_is_put_in_place() -> None:
     """Stop, preserve, stage and verify, signal, replace, verify, start: a guide that moved
-    the signal step after the replacement would be refused here."""
+    the signal step after the replacement would be refused here. So would one whose restore,
+    resumed after Blossom ran in between, did not repeat the check before the new signal."""
     steps = procedure(ROLLBACK, "Stop Blossom, and keep")
     moved = [*steps[:3], steps[4].replace("5.", "4."), steps[3].replace("4.", "5."), *steps[5:]]
 
@@ -174,7 +175,10 @@ def test_a_restore_by_hand_writes_the_signal_before_the_backup_is_put_in_place()
     assert in_order(
         flat(part(ROLLBACK)),
         "7. Start Blossom.",
-        "Blossom was started in between, write the signal again before the backup is put in place",
+        "If Blossom ran during an interrupted restore, stop it, prevent automatic restarts and "
+        "repeat the full check in step 1 before resuming.",
+        "If the check passes and the backup still needs to be put in place, write the signal "
+        "again at step 4 because that start may have used the first one.",
         "the enrolled device is removed, one evening has no reminder",
         "She turns reminders on again herself",
     )
@@ -419,3 +423,54 @@ def test_the_example_quotes_the_held_line_and_has_no_launch_line() -> None:
 def test_the_documents_quote_the_held_line_as_the_schedule_has_it() -> None:
     """The constant a start logs and the text both documents quote are one sentence."""
     assert schedule.HELD_LINE == HELD
+
+
+COMPANIONS: Final = "Check for SQLite's own files before a database is copied, moved or renamed."
+"""How the check that comes before every move of a database file begins."""
+CHECKED: Final = {
+    ROLLBACK: "Make the check at the start of this part, and go on only if it finds nothing.",
+    MARK: "make the check at the start of [Upgrading and rolling back]"
+    "(#upgrading-and-rolling-back), and go on only if it finds nothing.",
+}
+"""How the first step of the restore and of the rename asks for that check."""
+
+
+def warns_first(text: str) -> bool:
+    """Whether the check stands before the first numbered step and the first move of
+    ``text``, covers every name and the backup's own completeness, and ends in a stop that
+    keeps each set of files whole."""
+    before, step, _ = text.partition("\n1. ")
+    return bool(step) and in_order(
+        flat(before),
+        COMPANIONS,
+        "Stop Blossom, and keep anything that restarts it on its own from doing so.",
+        "the one in place, the name it is kept under, the staged or dated copy, and the new name",
+        "`-journal`, `-wal` or `-shm`",
+        "For a rollback or a restore, be sure that the backup stands alone",
+        "or you are not sure of any of this, stop there. Do not move, rename, copy over or "
+        "delete a database or a file beside it, and do not start Blossom on them",
+        "each database stays together with its own files",
+    )
+
+
+def test_every_hand_move_of_a_database_checks_for_sqlites_own_files_first() -> None:
+    """The check comes before the first move, and a guide without it, or with it after the
+    first list, would be refused here. The upgrade copy, the rollback, the restore and the
+    rename each ask for it before they move anything, and the restore's signal stays its
+    fourth step."""
+    text = part(ROLLBACK)
+    start = text.index(COMPANIONS)
+    end = text.index("An upgrade can move data")
+    check = text[start:end]
+    after = text.index("To roll back, stop the new version")
+
+    assert warns_first(text)
+    assert not warns_first(text[:start] + text[end:])
+    assert not warns_first(text[:start] + text[end:after] + check + text[after:])
+    assert in_order(flat(text), "2. With it stopped, make the check above.", "3. Copy")
+    assert in_order(flat(text), "To roll back, stop the new version, make the check above, set its")
+    restore = procedure(ROLLBACK, "Stop Blossom, and keep")
+    assert CHECKED[ROLLBACK] in restore[0]
+    assert restore_is_in_order(restore)
+    assert CHECKED[MARK] in procedure(MARK, "Stop Blossom")[0]
+    assert "start and stop the current version once" not in flat(text)

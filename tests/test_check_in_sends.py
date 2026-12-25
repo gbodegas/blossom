@@ -10,7 +10,7 @@ import json
 import logging
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -407,7 +407,8 @@ class Breaks:
     def __init__(self) -> None:
         self.asked = 0
 
-    def send(self, request: PushRequest) -> PushAnswer:
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
+        begun()
         self.asked += 1
         msg = "the connection broke"
         raise RuntimeError(msg)
@@ -813,7 +814,7 @@ class Held:
         if isinstance(made, routes.Sent):
             return made.decision
         assert isinstance(made, routes.Ready)
-        self.transport.send(made.request)
+        self.transport.send(made.request, lambda: None)
         handed = Handed(made, self.cycle)
         self.handed.append(handed)
         return handed

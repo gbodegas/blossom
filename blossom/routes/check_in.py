@@ -77,7 +77,7 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from hmac import compare_digest
@@ -174,8 +174,10 @@ from blossom.stores.check_in import (
     DayRecord,
     Device,
     Enrolled,
+    NotBegun,
     Send,
     StoredValueUnreadable,
+    Subscription,
     kept_from,
 )
 from blossom.stores.check_in_saves import (
@@ -575,23 +577,28 @@ class Ready:
     send_id: int
     device_id: str
     today: date
+    made_for: Subscription
+    """The enrollment the message was made for, asked about again as the send begins."""
     scheduled: Scheduled | None = None
     """The schedule's attempt the send was kept for; ``None`` for a press."""
 
 
 @dataclass(frozen=True)
 class Handed:
-    """What the last step before the transport came to for a scheduled reminder."""
+    """What the last step before the transport came to."""
 
     answer: PushAnswer | None
     """What the transport answered, ``unknown`` when it raised; ``None`` when the
     transport was not called."""
     at: datetime | None = None
-    """The instant read immediately before the transport was called."""
+    """The instant read immediately before the transport was called for a scheduled
+    reminder; ``None`` for a press."""
     why: Step | None = None
     """Why the transport was not called, when the last reading says so."""
     error: Exception | None = None
     """What kept the call from being reached, when it was anything else."""
+    closed: bool = False
+    """Whether the application was shutting down, so the store is not to be asked again."""
 
 
 @dataclass(frozen=True)
@@ -2447,6 +2454,7 @@ def prepared(
         )
     except ValueError:
         return Sent(NOT_MADE, None, CANNOT_BE_MADE)
+    made_for = device.subscription(store.enrollment())
     # One transaction: a send is on record only with what holds off a second one.
     if scheduled is not None:
         window = scheduled.window
@@ -2475,6 +2483,7 @@ def prepared(
         send_id=send_id,
         device_id=device.device_id,
         today=today,
+        made_for=made_for,
         scheduled=scheduled,
     )
 
@@ -2503,32 +2512,60 @@ def answer_kept(
     )
 
 
-def handed(
-    state: ApplicationState, transport: PushTransport, request: PushRequest, scheduled: Scheduled
-) -> Handed:
-    """The step of a scheduled reminder that calls the transport, run on a worker thread
-    with no lock held. It reads the real clock once. Unless that reading is on the
-    attempt's day, inside its evening and, for a retry, late enough after the refusal,
-    the transport is not called and the answer says why. Otherwise the request is held
-    for the whole seconds left to the evening's expiry at that reading and handed over,
-    once, with nothing between the reading and the call; a transport that raises is an
-    answer that is not known. Anything else that keeps the call from being reached is
-    returned as the error it was, with the transport not called."""
+def handed(state: ApplicationState, transport: PushTransport, ready: Ready) -> Handed:
+    """The step of a send that calls the transport, run on a worker thread without the
+    decision lock. Whether the enrollment the message was made for is still the current one
+    and the call are one step, which no Stop, Turn off, replacement or shutdown comes
+    between: where one of them was first, the transport is not called. What holds them off
+    is let go as the transport begins, before the network is reached.
+
+    For a scheduled reminder the real clock is read once, inside that step. Unless the
+    reading is on the attempt's day, inside its evening and, for a retry, late enough after
+    the refusal, the transport is not called and the answer says why. Otherwise the
+    request is held for the whole seconds left to the evening's expiry at that reading and
+    handed over, once, with nothing between the reading and the call. A press keeps the
+    lifetime it was made with.
+
+    A transport that raises is an answer that is not known. Anything else that keeps the
+    call from being reached is returned as the error it was, with the transport not
+    called."""
+    scheduled = ready.scheduled
+
+    def call(begun: Callable[[], None]) -> Handed:
+        request, at = ready.request, None
+        if scheduled is not None:
+            at = state.real_clock.now()
+            why = at_the_call(scheduled, at, day_at(state.clock, at))
+            if why is not None:
+                return Handed(None, why=why)
+            request = held_for(request, held_seconds(scheduled.window, at))
+        try:
+            answer = transport.send(request, begun)
+        except Exception as error:
+            # Logged by its kind alone: an error's words can hold the address it was sent to.
+            logger.warning("a check-in message got no answer: %s", type(error).__name__)
+            answer = PushAnswer("unknown", None, gone=False)
+        return Handed(answer, at)
+
     try:
-        at = state.real_clock.now()
-        why = at_the_call(scheduled, at, day_at(state.clock, at))
-        if why is not None:
-            return Handed(None, why=why)
-        request = held_for(request, held_seconds(scheduled.window, at))
+        came = kept(state).begin_send_for(ready.made_for, call)
     except Exception as error:
         return Handed(None, error=error)
-    try:
-        answer = transport.send(request)
-    except Exception as error:
-        # Logged by its kind alone: an error's words can hold the address it was sent to.
-        logger.warning("a check-in message got no answer: %s", type(error).__name__)
-        answer = PushAnswer("unknown", None, gone=False)
-    return Handed(answer, at)
+    if came is NotBegun.CLOSED:
+        return Handed(None, closed=True)
+    return Handed(None, why=Step.WAIT) if came is NotBegun.REVOKED else came
+
+
+def taken_back(state: ApplicationState, ready: Ready, *, test: bool) -> Sent:
+    """Take back a kept send the step that calls said it did not begin, under the decision
+    lock, and say so to a press: reminders are off when no device is enrolled by now, and
+    otherwise the message could not be made. The schedule asks nothing more: a later tick
+    decides again."""
+    store = kept(state)
+    store.withdraw_send(ready.send_id, None if test else ready.today)
+    if ready.scheduled is None and store.device() is None:
+        return Sent(NO_DEVICE, None, OFF if test else NOT_SENT[NO_DEVICE])
+    return Sent(NOT_MADE, None, CANNOT_BE_MADE)
 
 
 def said_of(kind: str, via: str, outcome: str, reason: str | None) -> str:
@@ -2578,9 +2615,15 @@ async def send_reminder(
     the same evening under the lock keeps nothing and is returned as ``Unhanded``;
     one whose last reading before the transport says not to call it has its kept send
     taken back, under the lock, and is returned as ``Unhanded`` too, or raises what
-    kept the call from being reached. Only that reading, made by the step that would
-    have called, takes a kept send back: a call with no result does not. The answer is
-    kept with the instant read immediately before the call.
+    kept the call from being reached. The answer is kept with the instant read
+    immediately before the call.
+
+    Any send, a press's too, is begun only while the enrollment it was made for is the
+    current one and the application is not shutting down, as ``handed`` says. Where a Stop,
+    a Turn off or a replacement was first, the kept send is taken back; where a shutdown
+    was, nothing more is asked of the store and the kept send stands with its answer
+    unknown. Only the step that would have called takes a kept send back: a call with no
+    result does not.
 
     A reminder is sent only when the rule says so: a device enrolled, a school day, a
     check-in pending with a row that can cause a reminder, and the day not reminded
@@ -2606,26 +2649,17 @@ async def send_reminder(
         )
     if not isinstance(ready, Ready):
         return ready
-    handed_at = None
-    if scheduled is None:
-        try:
-            answer = await asyncio.to_thread(transport.send, ready.request)
-        except Exception as error:
-            # Logged by its kind alone: an error's words can hold the address it was sent to.
-            logger.warning("a check-in message got no answer: %s", type(error).__name__)
-            answer = PushAnswer("unknown", None, gone=False)
-    else:
-        came = await asyncio.to_thread(handed, state, transport, ready.request, scheduled)
-        if came.answer is None:
+    came = await asyncio.to_thread(handed, state, transport, ready)
+    if came.answer is None:
+        undone = Sent(NOT_MADE, None, CANNOT_BE_MADE)
+        if not came.closed:
             # The step that would have called says it did not: the kept send is taken back.
             async with state.decision_lock:
-                await worker_to_the_end(
-                    lambda: kept(state).withdraw_send(ready.send_id, scheduled.day)
-                )
-            if came.error is not None:
-                raise came.error
-            return Unhanded(came.why or Step.WAIT)
-        answer, handed_at = came.answer, came.at
+                undone = await worker_to_the_end(lambda: taken_back(state, ready, test=test))
+        if came.error is not None:
+            raise came.error
+        return undone if scheduled is None else Unhanded(came.why or Step.WAIT)
+    answer, handed_at = came.answer, came.at
     try:
         async with state.decision_lock:
             await worker_to_the_end(

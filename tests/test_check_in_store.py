@@ -6,8 +6,11 @@ change, and that it stays inside its own tables."""
 import hashlib
 import pathlib
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -22,6 +25,8 @@ from blossom.stores.check_in import (
     TEST_EVERY,
     CheckInStore,
     DayRecord,
+    NotBegun,
+    Subscription,
 )
 from blossom.stores.project_state import ProjectStateStore
 
@@ -835,3 +840,110 @@ def test_a_send_table_made_without_the_new_columns_gains_them_empty(
     assert once[2] == [(1, 4, None, None, None)]
     opened(tmp_path).close()
     assert shape() == once
+
+
+def enrolled_for(store: CheckInStore) -> Subscription:
+    """Enroll the made-up device; what a message made for it now is made for."""
+    device = store.enroll(ENDPOINT, "key", "auth", NOW, replace=False).device
+    return device.subscription(store.enrollment())
+
+
+@pytest.mark.parametrize("fails", ["before it began", "after it began", "not at all"])
+def test_a_send_lets_go_only_of_the_lock_it_still_has(tmp_path: pathlib.Path, fails: str) -> None:
+    """The call has the lock until it says the send began, and saying so again does nothing.
+    Another writer that has the lock by the time the call ends, or fails, keeps it. A call
+    that fails before the send began leaves the lock free."""
+    store = opened(tmp_path)
+    made_for = enrolled_for(store)
+    lock = store._lock
+
+    def call(begun: Callable[[], None]) -> str:
+        assert lock.locked()
+        if fails == "before it began":
+            raise RuntimeError
+        begun()
+        assert not lock.locked()
+        assert lock.acquire(blocking=False)
+        begun()
+        assert lock.locked()
+        if fails == "after it began":
+            raise RuntimeError
+        return "sent"
+
+    if fails == "not at all":
+        assert store.begin_send_for(made_for, call) == "sent"
+    else:
+        with pytest.raises(RuntimeError):
+            store.begin_send_for(made_for, call)
+
+    assert lock.locked() == (fails != "before it began")
+    if lock.locked():
+        lock.release()
+    store.close()
+
+
+def test_a_closed_store_begins_no_send_and_is_not_touched(tmp_path: pathlib.Path) -> None:
+    """Admission is closed and then the connection: the answer is that it is closed, where a
+    look at the connection would raise. The lock is free afterward."""
+    store = opened(tmp_path)
+    made_for = enrolled_for(store)
+    store.close_admission()
+    store.close()
+
+    assert store.begin_send_for(made_for, lambda _: pytest.fail("called")) is NotBegun.CLOSED
+
+    assert not store._lock.locked()
+
+
+@pytest.mark.parametrize("field", ["endpoint", "p256dh", "auth", "version"])
+def test_a_send_begins_only_for_the_whole_enrollment_it_was_made_for(
+    tmp_path: pathlib.Path, field: str
+) -> None:
+    """The address, each key and the version are each compared, and with none enrolled
+    nothing matches."""
+    store = opened(tmp_path)
+    made_for = enrolled_for(store)
+    other: dict[str, Any] = {field: 0 if field == "version" else "another"}
+
+    def refused(_: Callable[[], None]) -> None:
+        pytest.fail("called")
+
+    assert store.begin_send_for(replace(made_for, **other), refused) is NotBegun.REVOKED
+    assert store.begin_send_for(made_for, lambda _: "sent") == "sent"
+    store.stop()
+    assert store.begin_send_for(made_for, refused) is NotBegun.REVOKED
+    assert not store._lock.locked()
+    store.close()
+
+
+def test_what_a_message_was_made_for_shows_no_address_and_no_key(tmp_path: pathlib.Path) -> None:
+    store = opened(tmp_path)
+    made_for = enrolled_for(store)
+    assert repr(made_for) == f"Subscription(version={store.enrollment()})"
+    store.close()
+
+
+@pytest.mark.parametrize("case", ["its own", "a reminder", "an answered test", "another test"])
+def test_a_test_message_taken_back_leaves_everything_but_its_own_row(
+    tmp_path: pathlib.Path, case: str
+) -> None:
+    """With no day named only an unanswered test with that id is taken back. The minute
+    between tests, the counter, the day's mark and every other row stay."""
+    store = opened(tmp_path)
+    enrolled_for(store)
+    reserved = scheduled(store)
+    other = store.begin_send("test", "simulated", NOW, EXPIRES, day=None)
+    test = store.begin_send("test", "simulated", NOW, EXPIRES, day=None)
+    if case == "an answered test":
+        store.keep_answer(test, "accepted", None, unmark=None, gone=None)
+    named = {"a reminder": reserved, "another test": test + 100}.get(case, test)
+    before = (store.sends(), store.day(DAY), store.counter(), store.device())
+    assert not store.test_allowed(NOW)
+
+    assert store.withdraw_send(named, None) is (case == "its own")
+
+    left = [send for send in before[0] if case != "its own" or send.send_id != test]
+    assert (store.sends(), store.day(DAY), store.counter(), store.device()) == (left, *before[1:])
+    assert {reserved, other} <= {send.send_id for send in store.sends()}
+    assert not store.test_allowed(NOW)
+    store.close()

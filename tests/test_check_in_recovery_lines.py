@@ -15,6 +15,7 @@ with the check-in off, or under its trial, examines no mark and says nothing.
 """
 
 import base64
+import contextlib
 import logging
 import os
 import pathlib
@@ -1463,3 +1464,80 @@ def test_a_stop_kept_from_between_two_restores_of_one_backup_is_refused(
         assert keeps_its_device(second, DATABASE)
         assert second.post(STOP, headers=current).status_code == 200
         assert store.device() is None
+
+
+def a_file_with_no_table(folder: pathlib.Path) -> None:
+    """A database file that has length and holds no table at all."""
+    with contextlib.closing(sqlite3.connect(folder / DATABASE)) as raw:
+        raw.execute("CREATE TABLE made_up (one)")
+        raw.execute("DROP TABLE made_up")
+        raw.commit()
+    assert (folder / DATABASE).stat().st_size > 0
+
+
+@pytest.mark.parametrize("mark", [b"0\n", b"5\n", SIGNAL], ids=["zero", "five", "signal"])
+@pytest.mark.parametrize("database", ["absent", "empty", "no table", "no table, not removed"])
+def test_a_mark_that_cannot_be_read_is_said_to_be_unreadable_before_a_missing_database(
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    database: str,
+    mark: bytes,
+) -> None:
+    """Nothing says whether such a mark is a counter or a signal, so the missing database is
+    not what is named. No file is made, the mark keeps its bytes, and a file that held no
+    table is removed, or said to be still there where it could not be."""
+    (tmp_path / MARK).write_bytes(mark)
+    if database == "empty":
+        (tmp_path / DATABASE).write_bytes(b"")
+    elif database != "absent":
+        a_file_with_no_table(tmp_path)
+    if database == "no table, not removed":
+        a_database_file_that_cannot_be_removed(monkeypatch)
+    (tmp_path / MARK).chmod(0)
+    try:
+        message = refused(tmp_path, UnsafeCheckInStart)
+    finally:
+        (tmp_path / MARK).chmod(0o600)
+
+    sentence = {"no table": BLANK_REMOVED, "no table, not removed": BLANK_NOT_REMOVED}
+    assert sentence.get(database, NO_DATABASE) in message
+    assert "mark-unreadable" in message
+    assert "database-missing" not in message
+    assert MARKER not in message
+    assert said(caplog, tmp_path) == ["check-in recovery: start refused: mark-unreadable"]
+    assert (tmp_path / MARK).read_bytes() == mark
+    assert (tmp_path / DATABASE).exists() == (database in ("empty", "no table, not removed"))
+    assert database != "empty" or (tmp_path / DATABASE).read_bytes() == b""
+
+
+def test_a_mark_that_cannot_be_read_beside_a_populated_database_changes_no_check_in_state(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with started(tmp_path) as client:
+        store = state_of(client).check_in
+        assert store is not None
+        store.enroll("https://web.push.apple.com/MadeUp", P256DH, AUTH, store_time(), replace=False)
+
+    def check_in_rows() -> list[object]:
+        with contextlib.closing(sqlite3.connect(tmp_path / DATABASE)) as raw:
+            tables = raw.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'check_in%'"
+            ).fetchall()
+            assert tables
+            return [
+                (name, raw.execute(f'SELECT * FROM "{name}"').fetchall())  # noqa: S608
+                for (name,) in sorted(tables)
+            ]
+
+    before = (check_in_rows(), (tmp_path / MARK).read_bytes())
+    caplog.clear()
+    (tmp_path / MARK).chmod(0)
+    try:
+        message = refused(tmp_path, UnsafeCheckInStart)
+    finally:
+        (tmp_path / MARK).chmod(0o600)
+
+    assert "mark-unreadable" in message
+    assert said(caplog, tmp_path) == ["check-in recovery: start refused: mark-unreadable"]
+    assert (check_in_rows(), (tmp_path / MARK).read_bytes()) == before

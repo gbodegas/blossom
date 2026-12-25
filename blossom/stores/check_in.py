@@ -50,7 +50,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from enum import StrEnum
 from pathlib import Path
@@ -293,6 +293,18 @@ RAISE_COUNTER: Final = (
 
 
 @dataclass(frozen=True)
+class Subscription:
+    """The enrollment a message was made for: the device's address and keys, and the
+    enrollment version they stood at, ``None`` where that version cannot be read. The
+    address and the keys are secret, so none is shown when one is printed."""
+
+    endpoint: str = field(repr=False)
+    p256dh: str = field(repr=False)
+    auth: str = field(repr=False)
+    version: int | None
+
+
+@dataclass(frozen=True)
 class Device:
     """The one device she enrolled for reminders."""
 
@@ -304,6 +316,11 @@ class Device:
     enrolled_at: datetime
     last_test_at: datetime | None
     """When a test message was last sent to it, or ``None`` for never."""
+
+    def subscription(self, version: int | None) -> Subscription:
+        """What a message to this device is made for, at this enrollment version. The two
+        times are left out: neither changes who is enrolled."""
+        return Subscription(self.endpoint, self.p256dh, self.auth, version)
 
 
 class Enrolled(StrEnum):
@@ -329,6 +346,15 @@ class Enrollment:
 
     result: Enrolled
     device: Device
+
+
+class NotBegun(StrEnum):
+    """Why a send was not begun, a closed list."""
+
+    CLOSED = "closed"
+    """The application is shutting down and begins no send."""
+    REVOKED = "revoked"
+    """The enrollment the message was made for is not the current one."""
 
 
 @dataclass(frozen=True)
@@ -689,6 +715,7 @@ class CheckInStore:
         self._drop = False
         self._mark_path: Path | None = None
         self._raised: int | None = None
+        self._admits = True
         self._checked = checked
         if not checked:
             # Without a checked open the tables and columns are made here, and a database
@@ -801,6 +828,46 @@ class CheckInStore:
         return RecoveryReceipt(
             date.fromisoformat(str(row["suspended_day"])), str(row["suspended_event"])
         )
+
+    def close_admission(self) -> None:
+        """Let no send begin from here on: the first thing a shutdown does. One that is
+        being begun is waited for until it has begun."""
+        with self._lock:
+            self._admits = False
+
+    def begin_send_for[T](
+        self, made_for: Subscription, call: Callable[[Callable[[], None]], T]
+    ) -> T | NotBegun:
+        """Run ``call``, which hands one message over, only while the enrollment it was made
+        for is the current one and sends are still let begin; otherwise say which of the
+        two it was, with ``call`` not run.
+
+        The check and the start of the send are one step under the store's lock, which
+        every change of the enrolled device commits under, so none comes between them.
+        ``call`` is given what lets the lock go, for the transport to call as its first
+        act; the network exchange then holds nothing. Where the transport is not reached
+        the lock is let go here, and only if this call still has it: another writer may
+        have it by then. A shutdown is asked about first, before the connection is touched,
+        since it may be closed. ``call`` must ask nothing of this store before the lock is
+        let go."""
+        self._lock.acquire()
+        has_it = True
+
+        def begun() -> None:
+            nonlocal has_it
+            if has_it:
+                has_it = False
+                self._lock.release()
+
+        try:
+            if not self._admits:
+                return NotBegun.CLOSED
+            device = self._device()
+            if device is None or device.subscription(self._version()) != made_for:
+                return NotBegun.REVOKED
+            return call(begun)
+        finally:
+            begun()
 
     def close(self) -> None:
         """Close the underlying connection."""
@@ -1222,16 +1289,25 @@ class CheckInStore:
 
         self._write(work)
 
-    def withdraw_send(self, send_id: int, day: date) -> bool:
+    def withdraw_send(self, send_id: int, day: date | None) -> bool:
         """Take back a reminder kept for ``day`` that was never handed over, in one
         transaction: only where the send with that id is a reminder for that day whose
-        answer is ``unknown`` and that has no ``handed_at``. Its row is removed, and the
+        answer is ``unknown`` and that has no ``handed_at``. With no day it is a test
+        message that is taken back, under the same rule, and nothing but its row changes:
+        the minute between tests stands. The reminder's row is removed, and the
         day's reminder mark is taken back only where the day's own row names this send
         as the mark's owner. The restore counter stays as it is, and a send that left
         when this one was kept is not brought back. False, with nothing changed,
         otherwise."""
 
         def work() -> bool:
+            if day is None:
+                taken = self._connection.execute(
+                    "DELETE FROM check_in_sends WHERE send_id=? AND kind='test' "
+                    "AND day IS NULL AND answer=? AND handed_at IS NULL",
+                    (send_id, UNKNOWN),
+                )
+                return taken.rowcount > 0
             removed = self._connection.execute(
                 "DELETE FROM check_in_sends WHERE send_id=? AND kind='reminder' AND day=? "
                 "AND answer=? AND handed_at IS NULL",
