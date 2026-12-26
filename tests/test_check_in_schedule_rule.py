@@ -778,6 +778,12 @@ EVENT = "0123456789abcdef0123456789abcdef"
             "PermissionError",
             "check-in recovery: mark not repaired: PermissionError",
         ),
+        (
+            "suspension not flushed",
+            None,
+            "OSError",
+            "check-in recovery: suspension not flushed: OSError",
+        ),
     ],
 )
 def test_a_recovery_line_is_one_whole_line_of_its_own_family(
@@ -797,6 +803,7 @@ def test_the_words_of_a_recovery_line_are_closed_lists() -> None:
         "outcome unknown",
         "start refused",
         "mark not repaired",
+        "suspension not flushed",
     }
     assert set(check_in_schedule.REFUSAL_WORDS) == {
         "mark-unsafe",
@@ -839,6 +846,7 @@ def test_the_words_of_a_recovery_line_are_closed_lists() -> None:
         ("start refused", None, None),
         ("mark not repaired", MONDAY, "PermissionError"),
         ("mark not repaired", None, "wren.sqlite3"),
+        ("suspension not flushed", MONDAY, "OSError"),
     ],
 )
 def test_a_recovery_line_is_refused_for_words_outside_its_lists_without_repeating_them(

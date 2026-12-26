@@ -386,8 +386,9 @@ class SenderTokens:
 
     def forget(self) -> None:
         """Drop the token kept, if there is one, so the next message is signed afresh. For a
-        push service that answered that it does not accept the token."""
-        self._made_for, self._made_at, self._value = None, 0, ""
+        push service that answered that it does not accept the token. The value itself stays,
+        so a message already taking it is never handed an empty one."""
+        self._made_for = None
 
 
 def a_contact(subject: str) -> bool:
