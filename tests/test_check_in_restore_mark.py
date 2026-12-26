@@ -18,15 +18,17 @@ import os
 import pathlib
 import shutil
 import sqlite3
+import stat
+import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import ClassVar, Final
 
 import pytest
 
-from blossom.stores import check_in
+from blossom.stores import check_in, paths
 from blossom.stores.check_in import CheckInStore, Enrolled
-from blossom.stores.paths import MARK_NAME, write_mark_durably
+from blossom.stores.paths import MARK_NAME, flush_to_disk, write_mark_durably
 from tests.support import fixture_clock
 
 DAY: Final = date(2026, 12, 14)
@@ -1323,6 +1325,113 @@ def test_an_event_whose_mark_write_fails_stands_and_the_next_start_writes_the_ma
     assert state == check_in.StartState(check_in.QUIET_START)
     assert mark_bytes(tmp_path) == number(6)
     assert store.recovery_on_record() is None
+    store.close()
+
+
+FULL_FLUSH: Final = 51
+"""What macOS calls ``F_FULLFSYNC``."""
+needs_folder_flush = pytest.mark.skipif(os.name == "nt", reason="Windows flushes no folder")
+
+
+class Mac:
+    """macOS as a mark write meets it, on any POSIX system. Its full flush can be missing,
+    or fail for the file or for the folder. The ordinary flush succeeds and keeps nothing,
+    so ``power_cut`` puts the mark back as the last full flush of its folder left it."""
+
+    def __init__(self, patch: pytest.MonkeyPatch, folder: pathlib.Path, fails: str = "") -> None:
+        self.mark = folder / MARK_NAME
+        self.kept = self.mark.read_bytes()
+        self.fails = fails
+        patch.setattr(paths, "flush_to_disk", flush_to_disk)
+        patch.setattr(sys, "platform", "darwin")
+        patch.setattr("fcntl.F_FULLFSYNC", FULL_FLUSH, raising=False)
+        if fails == "missing":
+            patch.delattr("fcntl.F_FULLFSYNC")
+        patch.setattr("fcntl.fcntl", self.full)
+        patch.setattr(os, "fsync", lambda descriptor: None)
+
+    def full(self, descriptor: int, asked: int) -> None:
+        """The full flush of a file or a folder."""
+        assert asked == FULL_FLUSH
+        what = "folder" if stat.S_ISDIR(os.fstat(descriptor).st_mode) else "file"
+        if what == self.fails:
+            raise OSError(5, ERROR_WORDS)
+        if what == "folder":
+            self.kept = self.mark.read_bytes()
+
+    def power_cut(self) -> None:
+        """The mark as the disk kept it."""
+        self.mark.write_bytes(self.kept)
+
+
+@needs_folder_flush
+def test_after_a_completed_recovery_a_power_cut_brings_no_signal_back_for_another_evening(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Monday's start takes the signal and holds Monday. The power is cut. Tuesday's start
+    finds the mark Monday wrote, suspends nothing and leaves Tuesday's reminder alone."""
+    household(tmp_path, "settled", 5)
+    (tmp_path / MARK_NAME).write_bytes(SIGNAL)
+    with pytest.MonkeyPatch.context() as patch:
+        mac = Mac(patch, tmp_path)
+        store, state, _ = checked(tmp_path, event=no_draw)
+        store.close()
+    assert state == check_in.StartState(check_in.SUSPENDED_START, DAY, SIGNALED)
+
+    mac.power_cut()
+    store, state = started_on_tuesday(tmp_path)
+
+    assert state == check_in.StartState(check_in.QUIET_START)
+    assert store.recovery_on_record() == check_in.RecoveryReceipt(DAY, SIGNALED)
+    assert store.day(TUESDAY).reminded_at is None
+    store.close()
+
+
+@needs_folder_flush
+@pytest.mark.parametrize("fails", ["missing", "file", "folder"])
+def test_a_recovery_whose_full_flush_fails_is_refused_and_the_next_start_suspends_once(
+    tmp_path: pathlib.Path, fails: str
+) -> None:
+    """The start commits nothing and is refused as any failed mark write is. With the power
+    cut then, the signal is there, and the next start takes it once, for its own day."""
+    household(tmp_path, "settled", 5)
+    (tmp_path / MARK_NAME).write_bytes(SIGNAL)
+    before = dump(tmp_path)
+    with pytest.MonkeyPatch.context() as patch:
+        mac = Mac(patch, tmp_path, fails)
+        found = refused_start(tmp_path, "")
+    assert found[:3] == ("not completed", DAY, "OSError")
+    assert (MARK_MOVED if fails == "folder" else NOT_COMMITTED) in found[3]
+    assert dump(tmp_path) == before
+    assert mark_bytes(tmp_path) == (number(6) if fails == "folder" else SIGNAL)
+    assert not (tmp_path / TEMPORARY).exists()
+
+    mac.power_cut()
+    store, state = started_on_tuesday(tmp_path)
+    assert state == check_in.StartState(check_in.SUSPENDED_START, TUESDAY, SIGNALED)
+    assert store.day(DAY).reminded_at is None
+    store.close()
+    store, state = started_on_tuesday(tmp_path)
+    assert state == check_in.StartState(check_in.QUIET_START)
+    store.close()
+
+
+@needs_folder_flush
+@pytest.mark.parametrize("fails", ["missing", "file", "folder"])
+def test_a_full_flush_that_fails_after_a_commit_stops_neither_the_start_nor_a_stop(
+    tmp_path: pathlib.Path, fails: str
+) -> None:
+    """A mark behind its database is reported in the start's result, and a Stop stands,
+    as with any mark write that fails after its commit."""
+    household(tmp_path, "settled", 5)
+    (tmp_path / MARK_NAME).write_bytes(number(3))
+    with pytest.MonkeyPatch.context() as patch:
+        Mac(patch, tmp_path, fails)
+        store, state, _ = checked(tmp_path, event=no_draw)
+        assert state == check_in.StartState(check_in.QUIET_START, mark_fault="OSError")
+        assert store.stop() is True
+    assert store.counter() == 6
+    assert store.device() is None
     store.close()
 
 

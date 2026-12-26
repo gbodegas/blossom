@@ -37,6 +37,7 @@ import ctypes
 import os
 import re
 import stat
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -383,7 +384,7 @@ def write_mark_durably(
             file.write(f"{value}\n".encode("ascii"))
             file.flush()
             hook("sync")
-            os.fsync(file.fileno())
+            flush_to_disk(file.fileno())
         hook("rename")
         os.replace(temporary, path)
         made = False
@@ -400,6 +401,22 @@ def _no_fault(step: str) -> None:
     """The fault hook of a mark write that was given none: nothing fails."""
 
 
+def flush_to_disk(descriptor: int) -> None:
+    """Flush the open file or folder to the disk itself. macOS needs its full flush for
+    that, since the ordinary one can leave the bytes in the drive's memory. Where macOS has
+    no full flush, ``OSError`` is raised and the ordinary one never stands in for it."""
+    if sys.platform == "darwin":
+        import fcntl
+
+        full = getattr(fcntl, "F_FULLFSYNC", None)
+        if full is None:
+            msg = "this system offers no full flush to the disk"
+            raise OSError(msg)
+        fcntl.fcntl(descriptor, full)
+    else:
+        os.fsync(descriptor)
+
+
 def sync_folder(folder: Path) -> None:
     """Flush ``folder``'s own entries to the disk, so a rename inside it is kept. Where a
     folder cannot be opened for this, as on Windows, nothing is done."""
@@ -407,7 +424,7 @@ def sync_folder(folder: Path) -> None:
         return
     descriptor = os.open(folder, os.O_RDONLY)
     try:
-        os.fsync(descriptor)
+        flush_to_disk(descriptor)
     finally:
         os.close(descriptor)
 

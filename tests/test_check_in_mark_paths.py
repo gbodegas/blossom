@@ -13,6 +13,8 @@ truncated; and that the files of another database in the same folder are left al
 
 import os
 import pathlib
+import stat
+import sys
 from typing import Final
 
 import pytest
@@ -24,6 +26,7 @@ from blossom.stores.paths import (
     MarkKind,
     check_in_mark_paths,
     classify_mark,
+    flush_to_disk,
     write_mark_durably,
 )
 
@@ -31,6 +34,8 @@ EVENT: Final = "0123456789abcdef0123456789abcdef"
 """A made-up event identifier in its form: 32 lowercase hexadecimal digits."""
 STEPS: Final = ("write", "sync", "rename", "sync-folder")
 """The four steps of a durable mark write, in order, as the fault hook is told them."""
+FULL_FLUSH: Final = 51
+"""What macOS calls ``F_FULLFSYNC``."""
 HARMLESS: Final = b"harmless bytes of another file\n"
 """What a file that must not be touched holds."""
 
@@ -272,6 +277,48 @@ def test_a_write_that_fails_at_a_step_leaves_the_old_whole_file_or_the_new(
     else:
         assert mark.read_bytes() == old
     assert "check-in.mark.tmp" not in os.listdir(tmp_path)
+
+
+@needs_links
+@pytest.mark.parametrize("system", ["darwin", "linux", "win32"])
+def test_each_system_flushes_a_mark_its_own_way(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, system: str
+) -> None:
+    """macOS takes its full flush for the temporary file and for the folder and never the
+    ordinary one. Linux takes the ordinary one for both, and Windows for the file alone. The
+    file is flushed before it has the mark's name and the folder after."""
+    mark = mark_in(tmp_path)
+    did: list[tuple[str, bool, bool]] = []
+
+    def flushed(how: str, descriptor: int) -> None:
+        did.append((how, stat.S_ISDIR(os.fstat(descriptor).st_mode), mark.exists()))
+
+    def full(descriptor: int, asked: int) -> None:
+        assert asked == FULL_FLUSH
+        flushed("full", descriptor)
+
+    monkeypatch.setattr(paths, "flush_to_disk", flush_to_disk)
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(os, "name", "nt" if system == "win32" else "posix")
+    monkeypatch.setattr("fcntl.F_FULLFSYNC", FULL_FLUSH, raising=False)
+    monkeypatch.setattr("fcntl.fcntl", full)
+    monkeypatch.setattr(os, "fsync", lambda descriptor: flushed("ordinary", descriptor))
+    write_mark_durably(mark, 8)
+    monkeypatch.undo()
+
+    how = "full" if system == "darwin" else "ordinary"
+    folder = [] if system == "win32" else [(how, True, True)]
+    assert did == [(how, False, False), *folder]
+    assert mark.read_bytes() == b"8\n"
+
+
+def test_this_systems_own_flush_takes_a_mark_and_its_folder(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flush the application uses here, with nothing modeled, accepts both."""
+    monkeypatch.setattr(paths, "flush_to_disk", flush_to_disk)
+    write_mark_durably(mark_in(tmp_path), 8)
+    assert mark_in(tmp_path).read_bytes() == b"8\n"
 
 
 def test_a_plain_leftover_temporary_file_is_discarded_and_never_read(
