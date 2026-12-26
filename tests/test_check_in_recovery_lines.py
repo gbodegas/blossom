@@ -307,6 +307,39 @@ def test_a_mark_behind_that_cannot_be_written_adds_one_line_and_the_start_goes_o
     assert (tmp_path / MARK).read_bytes() == b"0\n"
 
 
+class ALogThatCannotBeWritten(logging.Handler):
+    """A handler whose own error reaches whoever logs, as a log file that cannot be opened
+    does on some versions of Python."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.getMessage().startswith("check-in recovery"):
+            raise FileNotFoundError(2, "made-up words")
+
+
+def test_a_recovery_line_that_cannot_be_logged_stops_no_start(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start that commits a suspension and the one after it both serve, though neither
+    can write its line. The suspension is kept once, and is on record when the log works
+    again."""
+    with started(tmp_path):
+        pass
+    (tmp_path / MARK).write_bytes(SIGNAL)
+    caplog.clear()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dependencies.logger, "handlers", [ALogThatCannotBeWritten()])
+        for _ in range(2):
+            with started(tmp_path) as client:
+                assert client.get("/sign-in").status_code == 200
+                assert (tmp_path / MARK).read_bytes() == b"1\n"
+    assert said(caplog, tmp_path) == []
+
+    with started(tmp_path, THURSDAY):
+        pass
+    assert said(caplog, tmp_path) == [f"check-in recovery 2026-12-14: on record {EVENT}"]
+
+
 def store_time() -> datetime:
     """A time for a made-up enrollment."""
     return datetime.combine(MONDAY, time(9), tzinfo=ZoneInfo(FIXTURE_TIMEZONE))

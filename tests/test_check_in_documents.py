@@ -5,13 +5,17 @@ check-in: its settings, its schedule, the lines a server logs, and the procedure
 restore mark. They check order and place, not mention: each procedure is read as numbered
 steps under its own heading. No test here builds an application."""
 
+import contextlib
+import io
+import itertools
 import os
 import pathlib
 import re
 import stat
 import subprocess
+import sys
 import types
-from typing import Final
+from typing import BinaryIO, Final
 
 import pytest
 
@@ -36,6 +40,21 @@ POWERSHELL_SIGNAL: Final = re.compile(
     r'WriteAllText\("\$PWD\\[\w.-]*check-in\.mark", "restored`n"\)'
 )
 """What writes it in PowerShell, for a mark of any database name."""
+SAVED_SIGNAL: Final = (
+    "import fcntl, os, sys; n = 'check-in.mark'; "
+    "full = fcntl.F_FULLFSYNC if sys.platform == 'darwin' else None; "
+    "save = lambda x: os.fsync(x) if full is None else fcntl.fcntl(x, full); "
+    "f = open(n, 'wb'); f.write(b'restored\\n'); f.flush(); save(f); f.close(); "
+    "d = os.open('.', os.O_RDONLY); save(d); os.close(d); print(os.getcwd()); print('saved')"
+)
+"""What a restore hands to Python on macOS or Linux: the signal is written, it and its
+folder are flushed to the disk and closed, and only then is it said to be saved. macOS must
+have the full flush, which empties the drive's own cache too."""
+WINDOWS_SAVED_SIGNAL: Final = (
+    "import os; n = 'check-in.mark'; f = open(n, 'wb'); f.write(b'restored\\n'); f.flush(); "
+    "os.fsync(f); f.close(); print(os.getcwd()); print('saved')"
+)
+"""What it hands to Python on Windows, where a folder cannot be flushed."""
 REFUSAL_WORDS: Final = (
     "mark-unsafe",
     "mark-unreadable",
@@ -123,8 +142,11 @@ def procedure(heading: str, first: str) -> list[str]:
 
 
 def signals(step: str) -> bool:
-    """Whether ``step`` is a signal step: it gives both commands that write the signal."""
-    return SHELL_SIGNAL in step and POWERSHELL_SIGNAL.search(step) is not None
+    """Whether ``step`` is a signal step: it gives both commands that write the signal, or
+    both that also confirm that it is on the disk."""
+    return (SHELL_SIGNAL in step and POWERSHELL_SIGNAL.search(step) is not None) or (
+        SAVED_SIGNAL in step and WINDOWS_SAVED_SIGNAL in step
+    )
 
 
 def in_order(text: str, *said: str) -> bool:
@@ -206,14 +228,30 @@ FIRST_STEP: Final = (
     "last step. Make the check at the start of this part, and go on only if it finds nothing. "
     "Then check the mark path of step 4: if a link is there, the signal would be written into "
     "another file. From the database's folder, with the mark's own name if the database is not "
-    f"called `blossom.sqlite3`, on macOS or Linux: ```bash {MARK_CHECK} ``` Go on only if it "
+    "called `blossom.sqlite3`, and the name only, with no folder in front of it, on macOS or "
+    f"Linux: ```bash {MARK_CHECK} ``` Go on only if it "
     "prints the name and nothing else, or says that there is no such file. In Windows "
-    "PowerShell, with Blossom's own folder in place of `C:\\blossom`: ```powershell & "
+    "PowerShell, again with the mark's name only and no folder in front of it, and with "
+    "Blossom's own folder in place of `C:\\blossom`: ```powershell & "
     f'"C:\\blossom\\.venv\\Scripts\\python.exe" -c "{WINDOWS_MARK_CHECK}" ``` Go on only if it '
     "prints the database's folder and then `plain` or `absent`. With no answer, an error, "
     "`STOP` or anything else, or if you are not sure, stop there and leave every file as it is."
 )
 """The restore's first step whole: both commands and the rule each is read by."""
+FOURTH_STEP: Final = (
+    "with the same name as in step 1 and Blossom's own folder in place of `C:\\blossom` or "
+    "`$HOME/blossom`, in Windows PowerShell: ```powershell & "
+    f'"C:\\blossom\\.venv\\Scripts\\python.exe" -c "{WINDOWS_SAVED_SIGNAL}" ``` On macOS or '
+    f'Linux: ```bash "$HOME/blossom/.venv/bin/python" -c "{SAVED_SIGNAL}" ``` Go on only if it '
+    "prints the database's folder and then `saved`, which it says only once the system has "
+    "confirmed that the signal is on the disk. Without that, a power cut could bring back the "
+    "old mark beside the restored database. With no answer, an error or anything else, or if "
+    "you are not sure, stop there: do not put the backup in place, do not start Blossom, and "
+    "leave every file as it is."
+)
+"""How the restore's fourth step ends: both commands and the rule they are read by."""
+FULL_FLUSH: Final = 51
+"""What macOS calls ``F_FULLFSYNC``."""
 REPARSE_POINT: Final = 0x400
 """The attribute Windows reports for a link, dangling or not."""
 MARK_PATHS: Final = [
@@ -271,6 +309,158 @@ def test_the_restores_first_step_is_the_two_checks_and_their_rules_word_for_word
         assert not shell_goes_on(said, error)
 
 
+NAME_RULE: Final = (
+    "Before step 1, look at the database's file name. Use the database's actual file name "
+    "throughout. In steps 2 and 5, `blossom.sqlite3` stands for that name. In steps 1 and 4, "
+    "use the corresponding mark name from the table. On macOS, Linux and Windows alike, the "
+    "commands below are only for a name that begins with a letter from A to Z or a digit and "
+    "holds nothing but those letters, large or small, digits, `.`, `_` and `-`, as "
+    "`blossom.sqlite3` does. With any other character in it, such as a space, a quotation mark "
+    "or the dollar sign in `family$SEMESTER.sqlite3`, a command could act on another file and "
+    "still say `saved`. If the name has one, or you are not sure, stop here: run none of the "
+    "commands, and leave every file as it is. Do not rename the database or leave characters "
+    "out of its name to go on. What comes next is a separate decision."
+)
+"""What the restore says about the database's name before its first step."""
+
+
+def name_goes_on(name: str) -> bool:
+    """The guide's rule for a database's file name."""
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) is not None
+
+
+def test_the_restore_looks_at_the_databases_name_before_any_check_or_move() -> None:
+    assert f"{NAME_RULE} 1. Stop Blossom, and keep" in flat(part(ROLLBACK))
+    refused = " $`\"'\\%!;&|<>()*?[]{}#~=,:/\n\u00e9"
+    assert not [mark for mark in refused if name_goes_on(f"family{mark}.sqlite3")]
+    assert not name_goes_on("")
+    assert not name_goes_on("-family.sqlite3")
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("name", "goes_on"),
+    [("family.sqlite3", True), ("2026_Family-b.db", True), ("family$SEMESTER.sqlite3", False)],
+)
+def test_the_restores_commands_keep_to_the_mark_of_every_name_the_guide_allows(
+    tmp_path: pathlib.Path, name: str, *, goes_on: bool
+) -> None:
+    """Each command is run in a shell with the mark's own name in place. A name the guide
+    allows is written and found as it is. A dollar sign sends the signal to another file,
+    which is why the guide stops before the first command. PowerShell is not run here: the
+    Windows command runs in the same shell."""
+    mark = f"{name}.check-in.mark"
+    for command in (
+        f'"{sys.executable}" -c "{SAVED_SIGNAL}"',
+        f'"{sys.executable}" -c "{WINDOWS_SAVED_SIGNAL}"',
+        MARK_CHECK,
+    ):
+        ran = subprocess.run(  # noqa: S603  a literal above, in a temporary folder
+            ["/bin/sh", "-c", command.replace("check-in.mark", mark)],
+            cwd=tmp_path,
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert ran.returncode == 0
+        assert ran.stdout.endswith(f"{mark}\n" if goes_on and command == MARK_CHECK else "\n")
+
+    assert name_goes_on(name) is goes_on
+    assert (os.listdir(tmp_path) == [mark]) is goes_on
+
+
+def test_the_restores_fourth_step_goes_on_only_once_the_signal_is_said_to_be_saved() -> None:
+    assert procedure(ROLLBACK, "Stop Blossom, and keep")[3].endswith(FOURTH_STEP)
+
+
+class ClosesBadly(io.BufferedWriter):
+    """A file whose first close fails once it is closed, as a late write error does."""
+
+    def close(self) -> None:
+        last = not self.closed
+        super().close()
+        if last:
+            raise OSError(5, "made up")
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("system", "fails_at"),
+    [
+        *itertools.product(
+            ("macOS", "Linux"),
+            ("nothing", "file flush", "file close", "folder flush", "folder close"),
+        ),
+        ("macOS", "no full flush"),
+        *itertools.product(("Windows",), ("nothing", "file flush", "file close")),
+    ],
+)
+def test_the_signal_is_said_to_be_saved_only_after_every_flush_and_close_has_succeeded(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    system: str,
+    fails_at: str,
+) -> None:
+    """The systems are modeled, and the files are real. The whole signal is in the file at
+    its flush, macOS uses the full flush and never the ordinary one, and any failure says
+    nothing, so the backup is not put in place. A macOS without the full flush stops with
+    the old mark as it was."""
+    mark = tmp_path / "check-in.mark"
+    mark.write_bytes(b"5\n")
+    done: list[str] = []
+    real_close = os.close
+
+    def did(step: str) -> None:
+        done.append(step)
+        assert mark.read_bytes() == b"restored\n"
+        assert capsys.readouterr().out == ""
+        if step == fails_at:
+            raise OSError(5, "made up")
+
+    def flush(what: int | BinaryIO) -> None:
+        number = what if isinstance(what, int) else what.fileno()
+        did("folder flush" if stat.S_ISDIR(os.fstat(number).st_mode) else "file flush")
+
+    def ordinary(what: int | BinaryIO) -> None:
+        assert system != "macOS"
+        flush(what)
+
+    def full(what: int | BinaryIO, asked: int) -> None:
+        assert (system, asked) == ("macOS", FULL_FLUSH)
+        flush(what)
+
+    def opened(name: str, mode: str) -> BinaryIO:
+        kind = ClosesBadly if fails_at == "file close" else io.BufferedWriter
+        return kind(io.FileIO(name, mode))
+
+    def closed(number: int) -> None:
+        real_close(number)
+        did("folder close")
+
+    monkeypatch.chdir(tmp_path)
+    fails = fails_at != "nothing"
+    with monkeypatch.context() as modeled:
+        modeled.setattr(sys, "platform", {"macOS": "darwin", "Linux": "linux"}.get(system, "win32"))
+        modeled.setattr("fcntl.F_FULLFSYNC", FULL_FLUSH, raising=False)
+        if fails_at == "no full flush":
+            modeled.delattr("fcntl.F_FULLFSYNC")
+        modeled.setattr("fcntl.fcntl", full)
+        modeled.setattr(os, "fsync", ordinary)
+        modeled.setattr(os, "close", closed)
+        with pytest.raises((OSError, AttributeError)) if fails else contextlib.nullcontext():
+            exec(  # noqa: S102  a literal above, not the guide's text
+                WINDOWS_SAVED_SIGNAL if system == "Windows" else SAVED_SIGNAL, {"open": opened}
+            )
+
+    steps = ["file flush", "folder flush", "folder close"][: 1 if system == "Windows" else 3]
+    reached = {"no full flush": 0, "file flush": 1, "file close": 1, "folder flush": 2}
+    assert done == steps[: reached.get(fails_at, len(steps))]
+    assert capsys.readouterr().out == ("" if fails else f"{os.path.realpath(tmp_path)}\nsaved\n")
+    assert mark.read_bytes() == (b"5\n" if fails_at == "no full flush" else b"restored\n")
+
+
 @posix_only
 @pytest.mark.parametrize(("there", "goes_on"), MARK_PATHS)
 def test_the_restores_own_commands_never_write_through_a_link_at_the_mark_path(
@@ -279,8 +469,7 @@ def test_the_restores_own_commands_never_write_through_a_link_at_the_mark_path(
     """The check and the signal are run in order, by the guide's rule for going on. A link
     of any kind stops the restore with the other file as it was and nothing made; a missing
     mark and a plain one end as the signal."""
-    signal = SHELL_SIGNAL + "check-in.mark"
-    assert f"```bash {signal} ```" in procedure(ROLLBACK, "Stop Blossom, and keep")[3]
+    signal = f'"{sys.executable}" -c "{SAVED_SIGNAL}"'
     put_at_the_mark(tmp_path, there)
     before = sorted(os.listdir(tmp_path))
 
@@ -297,7 +486,9 @@ def test_the_restores_own_commands_never_write_through_a_link_at_the_mark_path(
     looked = run(MARK_CHECK)
     passed = shell_goes_on(looked.stdout, looked.stderr)
     if passed:
-        assert run(signal).returncode == 0
+        written = run(signal)
+        assert written.returncode == 0
+        assert written.stdout == f"{os.path.realpath(tmp_path)}\nsaved\n"
 
     assert passed is goes_on
     assert (tmp_path / "notes").read_bytes() == b"made-up notes\n"
@@ -430,9 +621,11 @@ def test_the_signal_step_is_in_three_procedures_and_nowhere_else() -> None:
     )
 
     assert all(signals(step) for step in three)
-    assert text.count(SHELL_SIGNAL) == len(three)
-    assert len(POWERSHELL_SIGNAL.findall(text)) == len(three)
-    assert text.count("restored`n") == len(three)
+    assert text.count(SAVED_SIGNAL) == text.count(WINDOWS_SAVED_SIGNAL) == 1
+    assert text.count(r"b'restored\n'") == len((SAVED_SIGNAL, WINDOWS_SAVED_SIGNAL))
+    assert text.count(SHELL_SIGNAL) == len(three) - 1
+    assert len(POWERSHELL_SIGNAL.findall(text)) == len(three) - 1
+    assert text.count("restored`n") == len(three) - 1
     assert "restored`n" not in EXAMPLE.read_text(encoding="utf-8")
     assert "printf" not in EXAMPLE.read_text(encoding="utf-8")
     assert "The signal step belongs to three procedures and no other" in flat(part(MARK))

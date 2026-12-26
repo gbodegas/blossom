@@ -351,8 +351,8 @@ def refuse_a_mark_without_its_database(database: Path, sentence: str) -> None:
 def report_recovery(check_in: CheckInStore, started: StartState) -> None:
     """Write the one line a start with the check-in on says about its recovery: the
     suspension it committed, or the one on record, or that none is; and one more when a
-    mark behind its database could not be written. A report that fails is not tried
-    again and stops nothing."""
+    mark behind its database could not be written. A report that fails, a log that
+    cannot be written included, is not tried again and stops nothing."""
     try:
         if started.kind == SUSPENDED_START:
             logger.warning(recovery_line(SUSPENDED, started.day, started.event))
@@ -364,7 +364,7 @@ def report_recovery(check_in: CheckInStore, started: StartState) -> None:
                 logger.warning(recovery_line(ON_RECORD, on_record.day, on_record.event))
         if started.mark_fault is not None:
             logger.warning(recovery_line(MARK_NOT_REPAIRED, None, started.mark_fault))
-    except (sqlite3.Error, ValueError):
+    except (OSError, sqlite3.Error, ValueError):
         return
 
 

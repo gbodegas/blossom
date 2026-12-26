@@ -677,19 +677,34 @@ from a backup in the order below, for a rollback or for any other reason.
 The order matters: the signal of step 4 is what tells the next start with
 the check-in on that the database beside it came from a backup.
 
+Before step 1, look at the database's file name. Use the database's actual
+file name throughout. In steps 2 and 5, `blossom.sqlite3` stands for that
+name. In steps 1 and 4, use the corresponding mark name from the table. On
+macOS, Linux and Windows alike, the commands below are only for a name that
+begins with a letter from A to Z or a digit and holds nothing but those
+letters, large or small, digits, `.`, `_` and `-`, as `blossom.sqlite3` does.
+With any other character in it, such as a space, a quotation mark or the
+dollar sign in `family$SEMESTER.sqlite3`, a command could act on another file
+and still say `saved`. If the name has one, or you are not sure, stop here:
+run none of the commands, and leave every file as it is. Do not rename the
+database or leave characters out of its name to go on. What comes next is a
+separate decision.
+
 1. Stop Blossom, and keep anything that restarts it on its own from doing so
    until the last step. Make the check at the start of this part, and go on
    only if it finds nothing. Then check the mark path of step 4: if a link is
    there, the signal would be written into another file. From the database's
    folder, with the mark's own name if the database is not called
-   `blossom.sqlite3`, on macOS or Linux:
+   `blossom.sqlite3`, and the name only, with no folder in front of it, on
+   macOS or Linux:
 
    ```bash
    find check-in.mark -prune -type f -links 1
    ```
 
    Go on only if it prints the name and nothing else, or says that there is
-   no such file. In Windows PowerShell, with Blossom's own folder in place of
+   no such file. In Windows PowerShell, again with the mark's name only and no
+   folder in front of it, and with Blossom's own folder in place of
    `C:\blossom`:
 
    ```powershell
@@ -706,19 +721,26 @@ the check-in on that the database beside it came from a backup.
 4. Write the restore signal at the mark path of the database about to be put
    in place. For `blossom.sqlite3` that path is `check-in.mark` in the
    database's folder; [The check-in's restore mark](#the-check-ins-restore-mark)
-   gives the name for a database called anything else. From that folder, in
-   Windows PowerShell:
+   gives the name for a database called anything else. From that folder, with
+   the same name as in step 1 and Blossom's own folder in place of
+   `C:\blossom` or `$HOME/blossom`, in Windows PowerShell:
 
    ```powershell
-   [System.IO.File]::WriteAllText("$PWD\check-in.mark", "restored`n")
+   & "C:\blossom\.venv\Scripts\python.exe" -c "import os; n = 'check-in.mark'; f = open(n, 'wb'); f.write(b'restored\n'); f.flush(); os.fsync(f); f.close(); print(os.getcwd()); print('saved')"
    ```
 
    On macOS or Linux:
 
    ```bash
-   printf 'restored\n' > check-in.mark
+   "$HOME/blossom/.venv/bin/python" -c "import fcntl, os, sys; n = 'check-in.mark'; full = fcntl.F_FULLFSYNC if sys.platform == 'darwin' else None; save = lambda x: os.fsync(x) if full is None else fcntl.fcntl(x, full); f = open(n, 'wb'); f.write(b'restored\n'); f.flush(); save(f); f.close(); d = os.open('.', os.O_RDONLY); save(d); os.close(d); print(os.getcwd()); print('saved')"
    ```
 
+   Go on only if it prints the database's folder and then `saved`, which it
+   says only once the system has confirmed that the signal is on the disk.
+   Without that, a power cut could bring back the old mark beside the restored
+   database. With no answer, an error or anything else, or if you are not
+   sure, stop there: do not put the backup in place, do not start Blossom, and
+   leave every file as it is.
 5. Put the staged backup in place as `blossom.sqlite3`.
 6. Verify the replacement: the file in place is the staged one, whole.
 7. Start Blossom.
