@@ -5,8 +5,12 @@ check-in: its settings, its schedule, the lines a server logs, and the procedure
 restore mark. They check order and place, not mention: each procedure is read as numbered
 steps under its own heading. No test here builds an application."""
 
+import os
 import pathlib
 import re
+import stat
+import subprocess
+import types
 from typing import Final
 
 import pytest
@@ -165,7 +169,7 @@ def restore_is_in_order(steps: list[str]) -> bool:
 def test_a_restore_by_hand_writes_the_signal_before_the_backup_is_put_in_place() -> None:
     """Stop, preserve, stage and verify, signal, replace, verify, start: a guide that moved
     the signal step after the replacement would be refused here. So would one whose restore,
-    resumed after Blossom ran in between, did not repeat the check before the new signal."""
+    resumed after Blossom ran in between, did not repeat both checks before the new signal."""
     steps = procedure(ROLLBACK, "Stop Blossom, and keep")
     moved = [*steps[:3], steps[4].replace("5.", "4."), steps[3].replace("4.", "5."), *steps[5:]]
 
@@ -176,12 +180,185 @@ def test_a_restore_by_hand_writes_the_signal_before_the_backup_is_put_in_place()
         flat(part(ROLLBACK)),
         "7. Start Blossom.",
         "If Blossom ran during an interrupted restore, stop it, prevent automatic restarts and "
-        "repeat the full check in step 1 before resuming.",
-        "If the check passes and the backup still needs to be put in place, write the signal "
+        "repeat both checks in step 1 before resuming.",
+        "If anyone may have saved homework while it ran, stop before replacing the database: "
+        "preserve that newer work separately before deciding how to continue, and keep the "
+        "copy from step 2 as it is.",
+        "If both checks pass and the backup still needs to be put in place, write the signal "
         "again at step 4 because that start may have used the first one.",
         "the enrolled device is removed, one evening has no reminder",
         "She turns reminders on again herself",
     )
+
+
+MARK_CHECK: Final = "find check-in.mark -prune -type f -links 1"
+"""What the restore's first step runs on macOS or Linux to look at the mark path."""
+WINDOWS_MARK_CHECK: Final = (
+    "import os, stat; n = 'check-in.mark'; "
+    "s = os.lstat(n) if n.lower() in map(str.lower, os.listdir()) else None; "
+    "print(os.getcwd()); "
+    "print('absent' if s is None else 'plain' if stat.S_ISREG(s.st_mode) and s.st_nlink == 1 "
+    "and not s.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT else 'STOP')"
+)
+"""What it hands to Python on Windows."""
+FIRST_STEP: Final = (
+    "1. Stop Blossom, and keep anything that restarts it on its own from doing so until the "
+    "last step. Make the check at the start of this part, and go on only if it finds nothing. "
+    "Then check the mark path of step 4: if a link is there, the signal would be written into "
+    "another file. From the database's folder, with the mark's own name if the database is not "
+    f"called `blossom.sqlite3`, on macOS or Linux: ```bash {MARK_CHECK} ``` Go on only if it "
+    "prints the name and nothing else, or says that there is no such file. In Windows "
+    "PowerShell, with Blossom's own folder in place of `C:\\blossom`: ```powershell & "
+    f'"C:\\blossom\\.venv\\Scripts\\python.exe" -c "{WINDOWS_MARK_CHECK}" ``` Go on only if it '
+    "prints the database's folder and then `plain` or `absent`. With no answer, an error, "
+    "`STOP` or anything else, or if you are not sure, stop there and leave every file as it is."
+)
+"""The restore's first step whole: both commands and the rule each is read by."""
+REPARSE_POINT: Final = 0x400
+"""The attribute Windows reports for a link, dangling or not."""
+MARK_PATHS: Final = [
+    ("nothing", True),
+    ("plain file", True),
+    ("symbolic link", False),
+    ("hard link", False),
+    ("dangling link", False),
+]
+"""What can be at the mark path, and whether the restore may go on."""
+posix_only = pytest.mark.skipif(os.name == "nt", reason="links are made as POSIX makes them")
+
+
+def put_at_the_mark(folder: pathlib.Path, there: str) -> None:
+    """Another file with made-up notes in ``folder``, and ``there`` at the mark path."""
+    mark, notes = folder / "check-in.mark", folder / "notes"
+    notes.write_bytes(b"made-up notes\n")
+    if there == "plain file":
+        mark.write_bytes(b"5\n")
+    elif there == "symbolic link":
+        mark.symlink_to(notes)
+    elif there == "hard link":
+        os.link(notes, mark)
+    elif there == "dangling link":
+        mark.symlink_to(folder / "nowhere")
+
+
+def shell_goes_on(said: str, error: str) -> bool:
+    """The guide's rule for what the check prints on macOS or Linux. Linux puts the name in
+    quotes when it says that there is no such file."""
+    if error:
+        missing = r"find: '?check-in\.mark'?: No such file or directory\n"
+        return not said and re.fullmatch(missing, error) is not None
+    return said == "check-in.mark\n"
+
+
+def windows_goes_on(folder: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> bool:
+    """The guide's rule for what the Windows check prints, run here in ``folder``, which is
+    the working folder. An error stops the restore."""
+    try:
+        exec(WINDOWS_MARK_CHECK, {})  # noqa: S102  the literal above, not the guide's text
+    except (OSError, AttributeError):
+        return False
+    return capsys.readouterr().out in {f"{folder}\n{word}\n" for word in ("plain", "absent")}
+
+
+def test_the_restores_first_step_is_the_two_checks_and_their_rules_word_for_word() -> None:
+    """The commands the tests below run are the guide's, whole, with nothing added."""
+    assert procedure(ROLLBACK, "Stop Blossom, and keep")[0] == FIRST_STEP
+    for said, error in (
+        ("", ""),
+        ("", "find: check-in.mark: Permission denied\n"),
+        ("check-in.mark\n", "find: made up\n"),
+    ):
+        assert not shell_goes_on(said, error)
+
+
+@posix_only
+@pytest.mark.parametrize(("there", "goes_on"), MARK_PATHS)
+def test_the_restores_own_commands_never_write_through_a_link_at_the_mark_path(
+    tmp_path: pathlib.Path, there: str, *, goes_on: bool
+) -> None:
+    """The check and the signal are run in order, by the guide's rule for going on. A link
+    of any kind stops the restore with the other file as it was and nothing made; a missing
+    mark and a plain one end as the signal."""
+    signal = SHELL_SIGNAL + "check-in.mark"
+    assert f"```bash {signal} ```" in procedure(ROLLBACK, "Stop Blossom, and keep")[3]
+    put_at_the_mark(tmp_path, there)
+    before = sorted(os.listdir(tmp_path))
+
+    def run(command: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603  a literal above, in a temporary folder
+            ["/bin/sh", "-c", command],
+            cwd=tmp_path,
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    looked = run(MARK_CHECK)
+    passed = shell_goes_on(looked.stdout, looked.stderr)
+    if passed:
+        assert run(signal).returncode == 0
+
+    assert passed is goes_on
+    assert (tmp_path / "notes").read_bytes() == b"made-up notes\n"
+    if goes_on:
+        assert (tmp_path / "check-in.mark").read_bytes() == b"restored\n"
+    else:
+        assert sorted(os.listdir(tmp_path)) == before
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("there", "goes_on"),
+    [
+        *MARK_PATHS,
+        ("no link count", False),
+        ("a link count of zero", False),
+        ("a reparse point", False),
+        ("no attributes", False),
+        ("an error", False),
+    ],
+)
+def test_the_windows_check_goes_on_only_with_proof_of_one_plain_file_or_of_none(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    there: str,
+    *,
+    goes_on: bool,
+) -> None:
+    """Windows is modeled: the files are real, and the attributes only it reports are added.
+    A link, a count that is missing or not one, a reparse point, missing attributes and a
+    failed look each stop the restore, and the check itself changes nothing."""
+    real = pathlib.Path(os.path.realpath(tmp_path))
+    put_at_the_mark(real, there if (there, goes_on) in MARK_PATHS else "plain file")
+    before = sorted(os.listdir(real))
+    real_lstat = os.lstat
+
+    def looked(path: str) -> types.SimpleNamespace:
+        if there == "an error":
+            raise PermissionError(13, "made up")
+        status = real_lstat(path)
+        linked = stat.S_ISLNK(status.st_mode) or there == "a reparse point"
+        found = types.SimpleNamespace(
+            st_mode=status.st_mode,
+            st_nlink=0 if there == "a link count of zero" else status.st_nlink,
+            st_file_attributes=REPARSE_POINT if linked else 0,
+        )
+        if there == "no link count":
+            del found.st_nlink
+        if there == "no attributes":
+            del found.st_file_attributes
+        return found
+
+    monkeypatch.chdir(real)
+    with monkeypatch.context() as windows:
+        windows.setattr(os, "lstat", looked)
+        passed = windows_goes_on(real, capsys)
+
+    assert passed is goes_on
+    assert sorted(os.listdir(real)) == before
+    assert (real / "notes").read_bytes() == b"made-up notes\n"
 
 
 def test_the_import_records_part_sends_the_reader_to_the_restore_in_its_order() -> None:

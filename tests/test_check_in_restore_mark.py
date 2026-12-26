@@ -476,6 +476,58 @@ def test_a_settled_start_with_nothing_since_changes_no_row_and_repairs_a_mark_be
     assert not (tmp_path / TEMPORARY).exists()
 
 
+@pytest.mark.parametrize(("mark", "stays"), [(b"5\r\n", False), (b"5\n", True)], ids=["CRLF", "LF"])
+def test_a_mark_is_judged_by_its_exact_bytes_where_files_open_as_text(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, mark: bytes, *, stays: bool
+) -> None:
+    """Windows gives a file opened without ``O_BINARY`` with each CRLF as LF. That is
+    modeled where the system has no such flag, and left to the system where it has one. A
+    counter that ends in CRLF is no mark there either and suspends once; the same counter
+    with its own line end keeps the device."""
+    household(tmp_path, "settled", 5, 3)
+    (tmp_path / MARK_NAME).write_bytes(mark)
+    if not hasattr(os, "O_BINARY"):
+        opens_files_as_text(monkeypatch)
+    counter = 5 if stays else 6
+
+    store, state, _ = checked(tmp_path)
+
+    suspended = check_in.StartState(check_in.SUSPENDED_START, DAY, DRAWN)
+    quiet = check_in.StartState(check_in.QUIET_START)
+    assert state == (quiet if stays else suspended)
+    assert (store.device() is not None) is stays
+    assert store.counter() == counter
+    store.close()
+
+    again, state, _ = checked(tmp_path, event=no_draw)
+    assert state == quiet
+    assert (again.device() is not None) is stays
+    assert again.counter() == counter
+    again.close()
+
+
+def opens_files_as_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give this system an ``O_BINARY``, and read a file opened without it as Windows does."""
+    binary = 1 << 30
+    as_text: set[int] = set()
+    real_open, real_read = os.open, os.read
+
+    def opening(path: str | pathlib.Path, flags: int, mode: int = 0o777) -> int:
+        descriptor = real_open(path, flags & ~binary, mode)
+        as_text.discard(descriptor)
+        if not flags & binary:
+            as_text.add(descriptor)
+        return descriptor
+
+    def reading(descriptor: int, length: int) -> bytes:
+        found = real_read(descriptor, length)
+        return found.replace(b"\r\n", b"\n") if descriptor in as_text else found
+
+    monkeypatch.setattr(os, "O_BINARY", binary, raising=False)
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(os, "read", reading)
+
+
 REFUSING: Final[list[tuple[str, str, object, bytes | None, str]]] = [
     ("2 text", "settled", "five", None, "counter-unreadable"),
     ("2 real", "settled", 5.5, number(5), "counter-unreadable"),

@@ -303,7 +303,8 @@ def check_in_mark_paths(database: Path) -> tuple[Path, Path]:
 
 def classify_mark(path: Path) -> MarkClass:
     """The class of what is at ``path``, a check-in mark's path. Nothing is written, no
-    link is followed, and at most ``MARK_READ_LIMIT`` bytes and one more are read."""
+    link is followed, and at most ``MARK_READ_LIMIT`` bytes and one more are read, as they
+    are on the disk on every system."""
     try:
         status = os.lstat(path)
     except FileNotFoundError:
@@ -317,7 +318,9 @@ def classify_mark(path: Path) -> MarkClass:
     if not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
         return MarkClass(MarkKind.NOT_PLAIN)
     try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        descriptor = os.open(
+            path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        )
     except OSError:
         return MarkClass(MarkKind.UNINSPECTABLE)
     try:

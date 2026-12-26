@@ -679,7 +679,26 @@ the check-in on that the database beside it came from a backup.
 
 1. Stop Blossom, and keep anything that restarts it on its own from doing so
    until the last step. Make the check at the start of this part, and go on
-   only if it finds nothing.
+   only if it finds nothing. Then check the mark path of step 4: if a link is
+   there, the signal would be written into another file. From the database's
+   folder, with the mark's own name if the database is not called
+   `blossom.sqlite3`, on macOS or Linux:
+
+   ```bash
+   find check-in.mark -prune -type f -links 1
+   ```
+
+   Go on only if it prints the name and nothing else, or says that there is
+   no such file. In Windows PowerShell, with Blossom's own folder in place of
+   `C:\blossom`:
+
+   ```powershell
+   & "C:\blossom\.venv\Scripts\python.exe" -c "import os, stat; n = 'check-in.mark'; s = os.lstat(n) if n.lower() in map(str.lower, os.listdir()) else None; print(os.getcwd()); print('absent' if s is None else 'plain' if stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and not s.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT else 'STOP')"
+   ```
+
+   Go on only if it prints the database's folder and then `plain` or
+   `absent`. With no answer, an error, `STOP` or anything else, or if you are
+   not sure, stop there and leave every file as it is.
 2. Preserve the current `blossom.sqlite3` under another name in the same
    folder.
 3. Stage the complete backup beside it, under a name of its own, and verify
@@ -705,9 +724,12 @@ the check-in on that the database beside it came from a backup.
 7. Start Blossom.
 
 If Blossom ran during an interrupted restore, stop it, prevent automatic
-restarts and repeat the full check in step 1 before resuming. If the check
-passes and the backup still needs to be put in place, write the signal again
-at step 4 because that start may have used the first one.
+restarts and repeat both checks in step 1 before resuming. If anyone may have
+saved homework while it ran, stop before replacing the database: preserve
+that newer work separately before deciding how to continue, and keep the copy
+from step 2 as it is. If both checks pass and the backup still needs to be put
+in place, write the signal again at step 4 because that start may have used
+the first one.
 
 The first start with the check-in on after that finds the signal and suspends
 reminders once: the enrolled device is removed, one evening has no reminder,
