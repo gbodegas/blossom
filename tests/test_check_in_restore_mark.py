@@ -1328,6 +1328,51 @@ def test_an_event_whose_mark_write_fails_stands_and_the_next_start_writes_the_ma
     store.close()
 
 
+def test_a_suspension_is_flushed_to_the_disk_after_its_commit_and_a_quiet_start_flushes_nothing(
+    tmp_path: pathlib.Path,
+) -> None:
+    household(tmp_path, "settled", 5)
+    (tmp_path / MARK_NAME).write_bytes(SIGNAL)
+    before = dump(tmp_path)
+    seen: list[tuple[pathlib.Path, bool]] = []
+
+    def flushed(folder: pathlib.Path) -> None:
+        seen.append((folder, dump(tmp_path) != before))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(check_in, "sync_folder", flushed)
+        store, state, _ = checked(tmp_path, event=no_draw)
+        store.close()
+        assert state == check_in.StartState(check_in.SUSPENDED_START, DAY, SIGNALED)
+        assert seen == [(tmp_path, True)]
+        store, state, _ = checked(tmp_path, event=no_draw)
+        store.close()
+    assert state == check_in.StartState(check_in.QUIET_START)
+    assert len(seen) == 1
+
+
+def test_a_suspension_whose_flush_fails_stands_is_reported_and_is_not_repeated(
+    tmp_path: pathlib.Path,
+) -> None:
+    household(tmp_path, "settled", 5)
+    (tmp_path / MARK_NAME).write_bytes(SIGNAL)
+
+    def fails(folder: pathlib.Path) -> None:
+        raise OSError(5, ERROR_WORDS)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(check_in, "sync_folder", fails)
+        store, state, _ = checked(tmp_path, event=no_draw)
+        store.close()
+    assert state == check_in.StartState(
+        check_in.SUSPENDED_START, DAY, SIGNALED, flush_fault="OSError"
+    )
+    store, state = started_on_tuesday(tmp_path)
+    assert state == check_in.StartState(check_in.QUIET_START)
+    assert store.day(TUESDAY).reminded_at is None
+    store.close()
+
+
 FULL_FLUSH: Final = 51
 """What macOS calls ``F_FULLFSYNC``."""
 needs_folder_flush = pytest.mark.skipif(os.name == "nt", reason="Windows flushes no folder")

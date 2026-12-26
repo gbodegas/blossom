@@ -981,6 +981,10 @@ nothing either way. The line is one of:
 
 One more line can stand beside `on record` or `none on record`:
 `check-in recovery: mark not repaired: <label>`. The start goes on.
+Beside `suspended` it can be
+`check-in recovery: suspension not flushed: <label>`: the suspension stands
+and the start goes on, but a power cut soon after could undo it, and the next
+start would then hold one more evening.
 `<event>` is 32 hexadecimal digits that name one suspension and mean nothing
 else. `<label>` is the kind of error, one of a short fixed list, never its
 message. No recovery line says anything about an evening's reminder.

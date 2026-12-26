@@ -73,6 +73,7 @@ RECOVERY_LINES: Final = (
     "check-in recovery YYYY-MM-DD: outcome unknown: <label>",
     "check-in recovery YYYY-MM-DD: start refused: <word>",
     "check-in recovery: mark not repaired: <label>",
+    "check-in recovery: suspension not flushed: <label>",
 )
 """The forms of the recovery lines, as both documents write them."""
 TOUCHES: Final = re.compile(

@@ -554,6 +554,8 @@ START_REFUSED: Final = "start refused"
 """The recovery kind of a start refused before any recovery began."""
 MARK_NOT_REPAIRED: Final = "mark not repaired"
 """The recovery kind of a start that went on with its mark file behind the database."""
+SUSPENSION_NOT_FLUSHED: Final = "suspension not flushed"
+"""The recovery kind of a start that went on with a suspension the disk may not hold yet."""
 RECOVERY_KINDS: Final = frozenset(
     {
         SUSPENDED,
@@ -563,6 +565,7 @@ RECOVERY_KINDS: Final = frozenset(
         OUTCOME_UNKNOWN,
         START_REFUSED,
         MARK_NOT_REPAIRED,
+        SUSPENSION_NOT_FLUSHED,
     }
 )
 """Every kind of recovery line, a closed list."""
@@ -605,8 +608,8 @@ def recovery_line(kind: str, day: date | None = None, detail: str | None = None)
     lowercase hexadecimal digits. ``none on record`` takes neither. ``not completed`` and
     ``outcome unknown`` take a label from ``RECOVERY_LABELS`` and ``start refused`` a
     word from ``REFUSAL_WORDS``, each with the day when one was read and without it
-    otherwise. ``mark not repaired`` takes a label and no day. Anything else raises
-    ``ValueError`` in words that repeat nothing it was given.
+    otherwise. ``mark not repaired`` and ``suspension not flushed`` take a label and no
+    day. Anything else raises ``ValueError`` in words that repeat nothing it was given.
     """
     if kind in (SUSPENDED, ON_RECORD):
         fits = day is not None and detail is not None and _EVENT.fullmatch(detail) is not None
@@ -621,7 +624,8 @@ def recovery_line(kind: str, day: date | None = None, detail: str | None = None)
         fits = detail in REFUSAL_WORDS
         joined = ": "
     else:
-        fits = kind == MARK_NOT_REPAIRED and day is None and detail in RECOVERY_LABELS
+        without_day = kind in (MARK_NOT_REPAIRED, SUSPENSION_NOT_FLUSHED) and day is None
+        fits = without_day and detail in RECOVERY_LABELS
         joined = ": "
     if not fits:
         msg = "a recovery line takes a kind, a day and words from its closed lists"

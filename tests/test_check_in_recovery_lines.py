@@ -65,7 +65,8 @@ DATE: Final = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
 FAMILY: Final = re.compile(
     rf"check-in recovery(?: {DATE}: (?:suspended|on record) [0-9a-f]{{32}}"
     rf"|: none on record|(?: {DATE})?: (?:not completed|outcome unknown): {LABEL}"
-    rf"|(?: {DATE})?: start refused: {WORD}|: mark not repaired: {LABEL})"
+    rf"|(?: {DATE})?: start refused: {WORD}"
+    rf"|: (?:mark not repaired|suspension not flushed): {LABEL})"
 )
 """Every whole line of the recovery family."""
 NOTHING_CREATED: Final = "Blossom did not start. No file was created or opened for the check-in."
@@ -305,6 +306,26 @@ def test_a_mark_behind_that_cannot_be_written_adds_one_line_and_the_start_goes_o
         "check-in recovery: mark not repaired: PermissionError",
     ]
     assert (tmp_path / MARK).read_bytes() == b"0\n"
+
+
+def test_a_suspension_that_cannot_be_flushed_adds_one_line_and_homework_is_served(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with started(tmp_path):
+        pass
+    (tmp_path / MARK).write_bytes(SIGNAL)
+    caplog.clear()
+
+    def unflushed(folder: pathlib.Path) -> None:
+        raise OSError(5, "made-up words")
+
+    monkeypatch.setattr(check_in_store, "sync_folder", unflushed)
+    with started(tmp_path) as client:
+        assert client.get("/sign-in").status_code == 200
+    assert said(caplog, tmp_path) == [
+        f"check-in recovery 2026-12-14: suspended {EVENT}",
+        "check-in recovery: suspension not flushed: OSError",
+    ]
 
 
 class ALogThatCannotBeWritten(logging.Handler):

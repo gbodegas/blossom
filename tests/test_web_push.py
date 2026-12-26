@@ -1108,6 +1108,29 @@ def test_a_forgotten_sender_token_is_made_again_at_the_next_message() -> None:
     web_push.SenderTokens().forget()
 
 
+def test_a_message_taking_the_token_while_it_is_forgotten_gets_a_whole_one() -> None:
+    """Apple refuses one message while another is taking the kept token. The second goes out
+    with the token it was taking, never an empty one, and the next is signed afresh."""
+    tokens = web_push.SenderTokens()
+    first = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW)
+
+    class ForgottenMeanwhile(int):
+        """A time whose reading is when the other message's refusal arrives."""
+
+        def __sub__(self, other: int) -> int:
+            tokens.forget()
+            return int(self) - other
+
+    during = tokens.authorization(
+        SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=ForgottenMeanwhile(NOW + 1)
+    )
+    after = tokens.authorization(SIGNING_KEY, audience=AUDIENCE, subject=SUBJECT, now=NOW + 1)
+
+    assert during == first
+    assert after != first
+    assert web_push.verified_token(after) is not None
+
+
 @pytest.mark.parametrize(
     ("status", "kept"),
     [(201, True), (400, True), (401, True), (403, False), (404, True), (410, True), (429, True)],

@@ -69,6 +69,7 @@ from blossom.stores.paths import (
     not_plain,
     refuse_unsafe_path,
     said_mark,
+    sync_folder,
     write_mark_durably,
 )
 
@@ -433,6 +434,9 @@ class StartState:
     mark_fault: str | None = None
     """The label of the failure that kept a mark behind its database from being written,
     or ``None``. The start goes on either way."""
+    flush_fault: str | None = None
+    """The label of the failure that kept a committed suspension from being flushed to the
+    disk, or ``None``. The start goes on either way."""
 
 
 @dataclass(frozen=True)
@@ -773,8 +777,8 @@ class CheckInStore:
         no owner, the counter is set to the row's target, and the day and the event are
         kept as the receipt, the mark written durably before the commit. Equal counters
         change nothing. A database ahead of its mark has the mark written after the
-        transaction ended, and a failure of that write is reported in the result and
-        stops nothing.
+        transaction ended, and a suspension has the database's folder flushed to the disk
+        after its commit; a failure of either is reported in the result and stops nothing.
 
         A start that cannot go on safely raises ``UnsafeCheckInStart`` and leaves the
         connection closed. Whether the file was blank when the start began is the
@@ -814,6 +818,13 @@ class CheckInStore:
                 write_mark_durably(mark, repair)
             except OSError as error:
                 state = replace(state, mark_fault=label_of(error))
+        if state.kind == SUSPENDED_START:
+            # SQLite's own flush can leave the commit in the drive's memory, and a power cut
+            # would then keep the new mark and lose the suspension it stands for.
+            try:
+                sync_folder(mark.parent)
+            except OSError as error:
+                state = replace(state, flush_fault=label_of(error))
         return store, state
 
     def recovery_on_record(self) -> RecoveryReceipt | None:
