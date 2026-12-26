@@ -19,7 +19,7 @@ from blossom.app import create_app
 from blossom.routes import check_in as routes
 from blossom.routes import check_in_parent as parents
 from blossom.settings import Settings
-from blossom.stores.check_in import CheckInStore, device_id_of
+from blossom.stores.check_in import FULL, CheckInStore, device_id_of
 from blossom.stores.paths import TEST_COPY_MARKER
 from blossom.stores.project_state import Assignment
 from blossom.web_push import StandInTransport
@@ -136,6 +136,12 @@ def all_but_the_device(settings: Settings) -> dict[str, list[tuple[object, ...]]
         }
 
 
+def restore_row(settings: Settings, columns: str) -> list[tuple[object, ...]]:
+    """The named columns of the restore counter's one row."""
+    with sqlite3.connect(settings.database_path) as raw:
+        return raw.execute(f"SELECT {columns} FROM check_in_restore").fetchall()  # noqa: S608
+
+
 @pytest.mark.parametrize("test_copy", [False, True], ids=["household", "test copy"])
 def test_the_household_configuration_refuses_another_phone_and_a_parent_turns_off(
     tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture, *, test_copy: bool
@@ -199,17 +205,24 @@ def test_the_household_configuration_refuses_another_phone_and_a_parent_turns_of
             assert secret not in page.text, secret
 
         # A press from another origin is refused; a parent's own turns reminders off,
-        # and nothing else in the database changes.
+        # and nothing else in the database changes but the restore counter, by one.
         other = client.post(
             parents.TURN_OFF, headers={"Accept": "text/html", "Origin": "https://elsewhere.test"}
         )
         assert other.status_code == 403
         assert enrolled(client) == device_id_of(PHONE_A)
         before = all_but_the_device(settings)
+        counted = restore_row(settings, "slot, counter")
         turned = client.post(parents.TURN_OFF, headers=PAGE)
         assert (turned.status_code, turned.headers["location"]) == (303, parents.DONE)
         assert enrolled(client) is None
-        assert all_but_the_device(settings) == before
+        assert counted == [(1, 3)]
+        assert restore_row(settings, "slot, counter") == [(1, 4)]
+        after_it = all_but_the_device(settings)
+        assert {**after_it, "check_in_restore": []} == {**before, "check_in_restore": []}
+        assert restore_row(settings, "settled, suspended_day, suspended_event") == [
+            row[2:] for row in before["check_in_restore"]
+        ]
         after = client.get(parents.DONE, headers=PAGE)
         assert after.status_code == 200
         assert parents.TURNED_OFF in after.text
@@ -236,6 +249,15 @@ def test_the_household_configuration_refuses_another_phone_and_a_parent_turns_of
         stale = client.get(parents.DONE, headers=PAGE).text
         assert parents.ON_FOR_A_PHONE in stale
         assert parents.TURNED_OFF not in stale
+
+        # With no room left for the restore counter to grow, a parent's press still
+        # turns reminders off, and the counter takes the one more a removal takes.
+        with sqlite3.connect(settings.database_path) as raw:
+            raw.execute("UPDATE check_in_restore SET counter=?", (FULL,))
+        full = client.post(parents.TURN_OFF, headers=PAGE)
+        assert (full.status_code, full.headers["location"]) == (303, parents.DONE)
+        assert enrolled(client) is None
+        assert restore_row(settings, "slot, counter") == [(1, FULL + 1)]
     held = (PHONE_A, PHONE_B, device_id_of(PHONE_A), device_id_of(PHONE_B), P256DH, AUTH)
     ours = [record for record in caplog.records if record.name != TEST_CLIENT_LOGGER]
     assert any("refused" in record.getMessage() for record in ours)

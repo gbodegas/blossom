@@ -32,7 +32,7 @@ import base64
 import json
 import re
 import secrets
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Final, Literal, Protocol
 
@@ -88,6 +88,8 @@ LONGEST_ANSWER: Final = 65536
 """A refusal's body longer than this is not searched for a reason."""
 LONGEST_REASON: Final = 80
 """The most a refusal's reason holds."""
+TOKEN_REFUSED: Final = 403
+"""The status a push service answers with when it does not accept the sender token."""
 
 HTTPS: Final = "https://"
 """How every address this module accepts starts, in lowercase."""
@@ -338,7 +340,7 @@ def vapid_authorization(
     if read is None or read[1] or read[0] != audience:
         msg = "A token's audience is an https origin with nothing after it."
         raise ValueError(msg)
-    if not _a_contact(subject):
+    if not a_contact(subject):
         msg = "A token's subject is a mailto: or https: address."
         raise ValueError(msg)
     if expires <= 0:
@@ -382,10 +384,17 @@ class SenderTokens:
         self._made_for, self._made_at, self._value = wanted, now, value
         return value
 
+    def forget(self) -> None:
+        """Drop the token kept, if there is one, so the next message is signed afresh. For a
+        push service that answered that it does not accept the token."""
+        self._made_for, self._made_at, self._value = None, 0, ""
 
-def _a_contact(subject: str) -> bool:
-    """Whether ``subject`` is a short ``mailto:`` or ``https:`` address with something after
-    the scheme, written in the characters an address is written in."""
+
+def a_contact(subject: str) -> bool:
+    """Whether ``subject`` is a contact a sender token can carry: a ``mailto:`` or ``https:``
+    address of at most ``LONGEST_SUBJECT`` characters, with something after the scheme,
+    written in the characters an address is written in. The one rule for a contact: the
+    settings refuse at the start what a token would be refused for when it is signed."""
     return (
         len(subject) <= LONGEST_SUBJECT
         and any(
@@ -504,6 +513,24 @@ def push_request(
     )
 
 
+def held_for(request: PushRequest, seconds: int) -> PushRequest:
+    """``request`` with its one ``TTL`` header saying ``seconds``, and nothing else changed.
+
+    Raises ``ValueError``, in words that hold none of the request's values, for seconds
+    below zero and for a request that does not carry exactly one ``TTL`` header.
+    """
+    if seconds < 0:
+        msg = "A TTL is zero or more seconds."
+        raise ValueError(msg)
+    if [name for name, _ in request.headers].count("TTL") != 1:
+        msg = "A request is held with exactly one TTL header."
+        raise ValueError(msg)
+    headers = tuple(
+        (name, str(seconds) if name == "TTL" else value) for name, value in request.headers
+    )
+    return PushRequest(endpoint=request.endpoint, headers=headers, body=request.body)
+
+
 def _a_path(rest: str) -> bool:
     """Whether what follows an origin is a path of more than the one slash, with no
     fragment. A push endpoint names its subscription there."""
@@ -583,8 +610,10 @@ class PushTransport(Protocol):
         """``apple`` for a transport that reaches Apple, ``simulated`` for one that sends
         nothing: kept with each send, so an answer is never read as the other's."""
 
-    def send(self, request: PushRequest) -> PushAnswer:
-        """Hand one request over, once, and say what came of it."""
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
+        """Hand one request over, once, and say what came of it. Calling ``begun`` is the
+        first thing it does, before any network work: from then on the send counts as
+        under way, and what held it back until then is let go."""
 
 
 class StandInTransport:
@@ -602,8 +631,9 @@ class StandInTransport:
         self.sent: list[PushRequest] = []
         self._script = list(script)
 
-    def send(self, request: PushRequest) -> PushAnswer:
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
         """Keep the request and give the next scripted answer."""
+        begun()
         self.sent.append(request)
         if self._script:
             return self._script.pop(0)
@@ -618,18 +648,29 @@ class ApplePushTransport:
     after it; it reads no proxy from the environment, follows no redirect,
     and gives each step of the exchange ten seconds. A timeout, a broken
     connection, or any other failure to get a response is the unknown answer:
-    the message may have arrived, so it is not sent again.
+    the message may have arrived, so it is not sent again. A response with
+    status 403 says the sender token was not accepted: when the transport was
+    given the tokens its messages are signed from, it has them forget the one
+    kept, so the next message carries a fresh one.
     """
 
     via: str = APPLE
 
-    def __init__(self, *, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        tokens: SenderTokens | None = None,
+    ) -> None:
         """``transport`` replaces the network under the client; the tests hand one in, and
-        the application hands in nothing."""
+        the application hands in nothing. ``tokens`` are the sender tokens to have forget
+        theirs on a 403; with none given, a 403 is answered like any other refusal."""
         self._transport = transport
+        self._tokens = tokens
 
-    def send(self, request: PushRequest) -> PushAnswer:
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
         """Send one request to Apple's push service and read its answer."""
+        begun()
         if not apple_push_endpoint(request.endpoint):
             return PushAnswer("refused", NOT_A_PUSH_ADDRESS, gone=False)
         try:
@@ -645,4 +686,6 @@ class ApplePushTransport:
                 )
         except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError):
             return PushAnswer("unknown", None, gone=False)
+        if response.status_code == TOKEN_REFUSED and self._tokens is not None:
+            self._tokens.forget()
         return answer_from(response.status_code, response.content)

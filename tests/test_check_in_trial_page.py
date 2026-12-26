@@ -515,7 +515,7 @@ def test_a_send_press_applies_the_rule_and_says_what_came_of_it(parent: TestClie
     reminder = section(page, "Reminder")
     assert "Last send: reminder, Wednesday, August 19 at 4:00 PM, simulated," in reminder
     assert "accepted" not in reminder
-    assert "expires Wednesday, August 19 at 9:00 PM." in reminder
+    assert "expires Wednesday, August 19 at 7:00 PM." in reminder
     read = section(page, "Today's list")
     assert "Reminded today, Wednesday, August 19 at 4:00 PM." in read
     assert "Badge by the rule: 1." in read

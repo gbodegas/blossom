@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Gerardo Bodegas Martinez
 """Tests that a Stop press removes only the enrollment it was made against: the store keeps
 an enrollment version that every enrollment that keeps a device raises, the same device
-with the same keys included, and that no stop lowers, so no version is used twice; the
+with the same keys included, and that no stop changes; the
 status answer names it for this device alone; and a Stop that names no version, or one
 that is not the current one, removes nothing and is answered that reminders are on, 409.
 What the page's script does with the version in a browser is shown by browser journeys,
@@ -171,13 +171,13 @@ class Recorded:
 def test_the_version_is_read_and_raised_inside_the_transaction_that_writes(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Stop's read of the version and its removal stand between one BEGIN IMMEDIATE and its
-    COMMIT, and so does the raise of the version in an enrollment that enrolls and in one
-    that keeps the same device with the same keys."""
+    """Stop's read of the version, its removal and the raise of the restore counter stand
+    between one BEGIN IMMEDIATE and its COMMIT, and so does the raise of the version in an
+    enrollment that enrolls and in one that keeps the same device with the same keys."""
     store = opened(tmp_path)
     log: list[str] = []
     monkeypatch.setattr(store, "_connection", Recorded(store._connection, log))
-    read = "SELECT version FROM"
+    read = "SELECT typeof(version) AS"
     raised = "INSERT INTO check_in_enrollment"
     store.enroll(PHONE_A, "point", "secret", NOW, replace=False)
     assert log[0] == "BEGIN IMMEDIATE"
@@ -194,7 +194,14 @@ def test_the_version_is_read_and_raised_inside_the_transaction_that_writes(
     )
     log.clear()
     assert store.stop_at(device_id_of(PHONE_A), 2) is True
-    assert log == ["BEGIN IMMEDIATE", read, "DELETE FROM check_in_device", "COMMIT"]
+    assert log == [
+        "BEGIN IMMEDIATE",
+        read,
+        "DELETE FROM check_in_device",
+        "INSERT INTO check_in_restore",
+        "SELECT counter FROM",
+        "COMMIT",
+    ]
     store.close()
 
 
@@ -275,7 +282,9 @@ def test_a_stop_naming_the_current_version_stops(hers: TestClient) -> None:
 
 def test_a_stop_naming_an_older_version_removes_nothing(hers: TestClient) -> None:
     before = kept(hers).device()
-    stop = hers.post(STOP, headers=named(PHONE_A, kept(hers).enrollment() - 1))
+    current = kept(hers).enrollment()
+    assert current is not None
+    stop = hers.post(STOP, headers=named(PHONE_A, current - 1))
     assert (stop.status_code, stop.json()) == (409, {"said": routes.ON})
     assert kept(hers).device() == before
     assert before is not None
@@ -292,6 +301,7 @@ def test_a_stop_naming_no_version_removes_nothing(hers: TestClient, value: str |
 
 def test_with_none_enrolled_a_stop_is_off_whatever_it_names(hers: TestClient) -> None:
     current = kept(hers).enrollment()
+    assert current is not None
     kept(hers).stop()
     for version in (current, current - 1, None, "abc"):
         stop = hers.post(STOP, headers=named(PHONE_A, version))

@@ -55,6 +55,7 @@ from tests.support import (
     HERS,
     THEIRS,
     SetClock,
+    fixture_clock,
     signed_in,
     state_of,
     store_of,
@@ -90,10 +91,12 @@ TABLES = (
     "check_in_keys",
     "check_in_switches",
     "check_in_enrollment",
+    "check_in_restore",
     "student_reports",
     "hand_in_events",
 )
-"""Every check-in table and her two chains."""
+"""Every check-in table and her two chains. The restore counter's one row is among them:
+no sweep and no retention rule removes or changes it."""
 NEW_KEY = re.compile(r'(<input type="hidden" name="key" value=")[A-Za-z0-9_-]{43}(")')
 """A card's key as its form carries it."""
 FUTURE_DUE = date(2026, 12, 31)
@@ -619,20 +622,27 @@ def test_a_check_in_sweep_failing_with_anything_but_a_store_error_is_not_caught(
 class HeldSweep:
     """A check-in store's own sweep, held inside its transaction, with the store's lock taken,
     from when it starts until ``release`` is set, or five seconds at most; ``ended`` is set once
-    it has returned."""
+    it has returned. With ``inside`` false it is held just before it takes the lock."""
 
-    def __init__(self, store: check_in_store.CheckInStore, release: threading.Event) -> None:
+    def __init__(
+        self, store: check_in_store.CheckInStore, release: threading.Event, *, inside: bool = True
+    ) -> None:
         self.store = store
         self.release = release
+        self.inside = inside
         self.started = threading.Event()
         self.ended = threading.Event()
 
     def __call__(self, today: date) -> None:
         def work() -> None:
-            self.started.set()
-            self.release.wait(5)
+            if self.inside:
+                self.started.set()
+                self.release.wait(5)
             self.store._sweep(today)
 
+        if not self.inside:
+            self.started.set()
+            self.release.wait(5)
         self.store._write(work)
         self.ended.set()
 
@@ -683,14 +693,17 @@ def test_a_canceled_cleanup_holds_the_lock_until_the_check_in_sweep_ends(
     }
 
 
+@pytest.mark.parametrize("inside", [False, True], ids=["before-the-lock", "with-the-lock"])
 def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, inside: bool
 ) -> None:
     """A server stopped while its hourly check-in sweep is writing closes the check-in's store
     only once that sweep's worker has ended. The interval is shortened to show it. When the
     shutdown cancels the schedule, the schedule is still running one turn of the loop later,
-    with the held sweep not ended; only then is the sweep let go. The store's sweep at startup
-    runs before the patch, as it always does."""
+    with the held sweep not ended; only then is the sweep let go. A sweep that already has the
+    store's lock is waited for sooner: the shutdown's first act, which lets no more messages
+    begin, takes that lock, so there the sweep is let go from outside once the shutdown asks.
+    The store's sweep at startup runs before the patch, as it always does."""
     monkeypatch.setattr(dependencies, "SWEEP_INTERVAL_SECONDS", 0.01)
     settings = Settings.from_environment(
         {
@@ -710,6 +723,9 @@ def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
     pending: list[bool] = []
     closes: list[bool] = []
     real_close = check_in_store.CheckInStore.close
+    real_close_admission = check_in_store.CheckInStore.close_admission
+    shutting_down = threading.Event()
+    waited: list[bool] = []
     real_repeat = dependencies.repeat
 
     async def schedule(interval: float, tick: Callable[[], Awaitable[None]]) -> None:
@@ -726,8 +742,17 @@ def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
             await asyncio.wait([running])
 
     def sweep(store: check_in_store.CheckInStore, today: date) -> None:
-        sweeps.append(HeldSweep(store, release))
+        sweeps.append(HeldSweep(store, release, inside=inside))
         sweeps[-1](today)
+
+    def close_admission(store: check_in_store.CheckInStore) -> None:
+        waited.append(store._lock.locked())
+        shutting_down.set()
+        real_close_admission(store)
+
+    def let_go() -> None:
+        if shutting_down.wait(5):
+            release.set()
 
     def close(store: check_in_store.CheckInStore) -> None:
         closes.append(all(held.ended.is_set() for held in sweeps))
@@ -737,6 +762,9 @@ def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
     with TestClient(create_app(settings), base_url=SECURE_ORIGIN):
         monkeypatch.setattr(check_in_store.CheckInStore, "sweep", sweep)
         monkeypatch.setattr(check_in_store.CheckInStore, "close", close)
+        monkeypatch.setattr(check_in_store.CheckInStore, "close_admission", close_admission)
+        if inside:
+            threading.Thread(target=let_go, daemon=True).start()
         for _ in range(1000):
             if sweeps and sweeps[0].started.is_set():
                 break
@@ -744,7 +772,8 @@ def test_shutdown_during_a_check_in_sweep_closes_the_store_after_it(
 
     assert len(sweeps) == 1
     assert sweeps[0].started.is_set()
-    assert pending == [True]
+    assert waited == [inside]
+    assert inside or pending == [True]
     assert closes == [True]
 
 
@@ -790,3 +819,69 @@ def test_a_list_pressed_for_another_day_answers_the_same_before_and_after_the_cl
     assert (saved_then in said) is (days_ago == 7)
     assert checked_in in said
     assert kept_before == kept_after == CheckInRecord(TODAY, TODAY_CHECKED_IN, check_in_store.LIST)
+
+
+def test_the_receipt_of_a_suspension_outlives_every_ordinary_write_and_the_sweep(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The latest suspension's day and identifier are kept with no day limit: an
+    enrollment, a Stop, a second enrollment, a reminder kept and answered, a withdrawal, a
+    sweep a month later and a restart each leave them byte for byte, and the store's
+    retention policy says so. The same policy says how many sends are kept: at most
+    twenty of each kind."""
+    held = date(2026, 12, 14)
+    at = datetime(2026, 12, 14, 15, 0, tzinfo=UTC)
+    event = "0123456789abcdef0123456789abcdef"
+    path = tmp_path / "blossom.sqlite3"
+    (tmp_path / "check-in.mark").write_bytes(f"restored {event}\n".encode())
+
+    def started(day: date) -> check_in_store.CheckInStore:
+        store, _ = check_in_store.CheckInStore.open_checked(
+            path,
+            fixture_clock(at),
+            sample=lambda: (day, at),
+            draw=lambda: 2**40,
+            event_id=lambda: "f" * 32,
+        )
+        return store
+
+    def receipt() -> tuple[object, ...]:
+        raw = sqlite3.connect(path)
+        row: tuple[object, ...] = raw.execute(
+            "SELECT suspended_day, suspended_event FROM check_in_restore"
+        ).fetchone()
+        raw.close()
+        return row
+
+    started(held).close()
+    assert receipt() == (held.isoformat(), event)
+    later = held + timedelta(days=31)
+    store = started(later)
+    phone = "https://web.push.apple.com/MadeUpReceiptSentinel"
+    writes: list[Callable[[], object]] = [
+        lambda: store.enroll(phone, "key", "auth", at, replace=False),
+        lambda: store.stop(),
+        lambda: store.enroll(phone, "key", "auth", at, replace=False),
+        lambda: store.begin_send("reminder", "simulated", at, at, day=later),
+        lambda: store.keep_answer(1, "refused", "403", handed_at=at, unmark=later, gone=None),
+        lambda: store.withdraw_send(
+            store.begin_send("reminder", "simulated", at, at, day=later), later
+        ),
+        lambda: store.sweep(later),
+    ]
+    for write in writes:
+        write()
+        assert receipt() == (held.isoformat(), event)
+        assert store.recovery_on_record() == check_in_store.RecoveryReceipt(held, event)
+    assert store.day(held).reminded_at is None
+    store.close()
+    started(later).close()
+    assert receipt() == (held.isoformat(), event)
+    policy = check_in_store.CheckInStore.retention_policy
+    assert "latest suspension" in policy
+    assert "no day limit" in policy
+    assert "at most the newest twenty reminders and the newest twenty test messages" in policy
+    assert "twenty sends" not in policy
+    assert "in every backup made after that suspension" in policy
+    assert "A backup made before it holds what the database held then." in policy
+    assert "every backup made of it" not in policy

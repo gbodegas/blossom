@@ -31,6 +31,7 @@ import pytest
 
 from blossom import settings as settings_module
 from blossom.settings import enforce_local_only_tracing, get_settings
+from blossom.stores import paths
 from tests.state_guard import RUNTIME_PATH_VARIABLES, StateGuard
 from tests.support import (
     FIXTURE_TIMEZONE,
@@ -75,6 +76,19 @@ def state_guard() -> Iterator[StateGuard]:
             patch.delenv(variable, raising=False)
         with guard.installed():
             yield guard
+
+
+@pytest.fixture(scope="session", autouse=True)
+def ordinary_flush() -> Iterator[None]:
+    """Write every check-in mark with the system's ordinary flush.
+
+    macOS's full flush waits for the drive each time, and the suite writes thousands of
+    marks in temporary folders nobody needs after a power cut. The tests of the flush
+    itself put the application's own ``flush_to_disk`` back.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(paths, "flush_to_disk", lambda descriptor: os.fsync(descriptor))
+        yield
 
 
 @pytest.fixture
