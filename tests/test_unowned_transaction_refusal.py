@@ -12,6 +12,7 @@ one change.
 
 import ast
 import logging
+import os
 import pathlib
 import sqlite3
 import threading
@@ -21,17 +22,19 @@ from contextlib import AbstractContextManager, _GeneratorContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import TracebackType
-from typing import Final
+from typing import Final, NoReturn
 
 import pytest
 
 from blossom.grades.identity import name_form_key
 from blossom.reconciliation import SourceChannel
 from blossom.settings import REPOSITORY_ROOT
+from blossom.stores import check_in as check_in_store
 from blossom.stores.check_in import CheckInStore
 from blossom.stores.gradebook import NameFormAdded, NameFormNotSaved
 from blossom.stores.help_requests import HelpRequestsStore
 from blossom.stores.homework_saves import TransactionLeftOpen
+from blossom.stores.paths import classify_mark
 from blossom.stores.project_state import CouldNotSave, ProjectStateStore, Seed
 from blossom.stores.traces import TracedRun, TraceStore
 from blossom.stores.workload_signals import WorkloadSignalsStore
@@ -831,7 +834,7 @@ CONTEXTS: Final = ("self._connection", "connection")
 OTHER_USES: Final = ("all_or_none(self._connection)",)
 STATEMENTS: Final = ("BEGIN", "BEGIN DEFERRED", "BEGIN IMMEDIATE", "SAVEPOINT grade_save")
 PINNED: Final = {
-    "check_in.py": {"BEGIN IMMEDIATE": 2},
+    "check_in.py": {"BEGIN IMMEDIATE": 3},
     "drafts.py": {"BEGIN": 2, "BEGIN IMMEDIATE": 1},
     "gradebook.py": {"SAVEPOINT grade_save": 1},
     "help_requests.py": {"BEGIN IMMEDIATE": 3, "with self._connection": 2},
@@ -899,9 +902,53 @@ CHECK_IN_WRITES: Final[dict[str, Callable[[CheckInStore], object]]] = {
     "a reminder mark": lambda store: store.mark_reminded(SAID_ON, SAID_AT),
     "a cleared day": lambda store: store.clear_day(SAID_ON),
     "a sweep": lambda store: store.sweep(SAID_ON),
+    "a withdrawn send": lambda store: store.withdraw_send(1, SAID_ON),
 }
 """One call of each kind of write the check-in store makes. Every one begins by hand through
-the same site, and the store's other site runs once, as a file is opened."""
+the same site. Of the store's two other sites one runs once as a file is opened, and one
+is a start's transition, on a connection nothing else holds yet."""
+
+
+def test_a_starts_transition_begins_its_own_transaction_and_leaves_a_callers_open(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Handed a connection with a transaction open, the transition's begin fails, the
+    start is refused as one that could not begin, with no date, and the open transaction
+    stays open with its rows: nothing of it is rolled back, committed or closed."""
+    path = tmp_path / "check-in.sqlite3"
+    CheckInStore.open(path, fixture_clock(SAID_AT)).close()
+    before = every_row(path)
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute("BEGIN")
+    connection.execute("INSERT INTO check_in_switches (name, value) VALUES ('made-up', ?)", (HELD,))
+    held = rows_through(connection)
+
+    def never() -> NoReturn:
+        raise AssertionError
+
+    with pytest.raises(check_in_store.UnsafeCheckInStart) as refused:
+        check_in_store.transition(
+            connection,
+            path,
+            tmp_path / "check-in.sqlite3.check-in.mark",
+            classify_mark(tmp_path / "check-in.sqlite3.check-in.mark"),
+            never,
+            never,
+            never,
+        )
+
+    assert (refused.value.kind, refused.value.day, refused.value.detail) == (
+        "not completed",
+        None,
+        "OperationalError",
+    )
+    assert "could not begin" in str(refused.value)
+    assert connection.in_transaction
+    assert rows_through(connection) == held
+    assert every_row(path) == before
+    assert not [name for name in os.listdir(tmp_path) if "mark" in name]
+    connection.rollback()
+    connection.close()
 
 
 @pytest.mark.parametrize("write", list(CHECK_IN_WRITES))

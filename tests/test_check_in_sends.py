@@ -10,7 +10,7 @@ import json
 import logging
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -65,7 +65,8 @@ reach it by, so a test that finds it in a message knows where it came from."""
 TODAY = date(2026, 8, 19)
 """A Wednesday: a school day, and the day the fixtures are pinned to."""
 FOUR_O_CLOCK = datetime(2026, 8, 19, 20, 0, tzinfo=UTC)
-"""Four in the afternoon in the fixtures' zone: five hours before nine at night."""
+"""Four in the afternoon in the fixtures' zone: three hours before seven in the evening,
+when a reminder expires."""
 ENDPOINT = "https://web.push.apple.com/MadeUpSubscriptionSentinel4"
 """A made-up address on the one push host the trial accepts. Nothing is ever sent to it."""
 OTHER_ENDPOINT = "https://web.push.apple.com/AnotherSubscriptionSentinel5"
@@ -260,7 +261,7 @@ def test_the_reminder_is_the_declarative_message_with_a_badge_sent_once(
     assert headers == {
         "Content-Encoding": "aes128gcm",
         "Content-Type": "application/octet-stream",
-        "TTL": "18000",
+        "TTL": "10800",
         "Urgency": "normal",
         "Authorization": headers["Authorization"],
     }
@@ -275,7 +276,7 @@ def test_the_reminder_is_the_declarative_message_with_a_badge_sent_once(
         "accepted",
         None,
     )
-    assert (row.expires_at - row.sent_at).total_seconds() == 18000
+    assert (row.expires_at - row.sent_at).total_seconds() == 10800
     named = {routes.DEVICE_HEADER: device_id_of(ENDPOINT)}
     assert hers.get("/student/check-in/status", headers=named).json()["badge"] == 1
     second = reminder(hers)
@@ -406,7 +407,8 @@ class Breaks:
     def __init__(self) -> None:
         self.asked = 0
 
-    def send(self, request: PushRequest) -> PushAnswer:
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
+        begun()
         self.asked += 1
         msg = "the connection broke"
         raise RuntimeError(msg)
@@ -640,7 +642,7 @@ def test_both_messages_leave_this_machine_in_a_form_apple_documents_with_one_tok
 
     assert test.json() == {"said": "Apple accepted the test. It should arrive within a minute."}
     assert sent.said == "Apple accepted the reminder."
-    assert [request.headers["ttl"] for request in left] == ["60", "17700"]
+    assert [request.headers["ttl"] for request in left] == ["60", "10500"]
     for request in left:
         assert set(request.headers.keys()) == OURS_ON_THE_WIRE | CLIENTS_ON_THE_WIRE
     assert len({request.headers["authorization"] for request in left}) == 1
@@ -811,7 +813,8 @@ class Held:
         made = routes.prepared(state_of(self.client), self.transport.via, test=False)
         if isinstance(made, routes.Sent):
             return made.decision
-        self.transport.send(made.request)
+        assert isinstance(made, routes.Ready)
+        self.transport.send(made.request, lambda: None)
         handed = Handed(made, self.cycle)
         self.handed.append(handed)
         return handed

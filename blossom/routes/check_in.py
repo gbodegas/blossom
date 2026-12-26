@@ -77,12 +77,12 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from hmac import compare_digest
 from pathlib import Path
-from typing import Annotated, Final
+from typing import Annotated, Final, overload
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -137,7 +137,22 @@ from blossom.check_in import (
     todays_check_in,
     unreadable_named,
 )
-from blossom.clock import spoken_time
+from blossom.check_in_schedule import (
+    EXPIRES,
+    Evaluated,
+    HandOver,
+    Reading,
+    Reminders,
+    Scheduled,
+    Step,
+    Unhanded,
+    Window,
+    at_the_call,
+    at_the_lock,
+    held_seconds,
+    reading_at,
+)
+from blossom.clock import day_at, spoken_time
 from blossom.dependencies import ApplicationState, get_application_state
 from blossom.hand_in import NEEDS_HAND_IN, NOT_REQUIRED, TURNED_IN, UNKNOWN
 from blossom.household import role_for, wants_a_page
@@ -155,10 +170,14 @@ from blossom.routes.navigation import WEEK_PAGE, address, segment
 from blossom.routes.student import HersAlone
 from blossom.stores.check_in import (
     CheckInStore,
+    CounterExhausted,
     DayRecord,
     Device,
     Enrolled,
+    NotBegun,
+    Send,
     StoredValueUnreadable,
+    Subscription,
     kept_from,
 )
 from blossom.stores.check_in_saves import (
@@ -187,9 +206,11 @@ from blossom.web_push import (
     APPLE,
     PushAnswer,
     PushRequest,
+    PushTransport,
     apple_push_endpoint,
     check_in_address,
     device_keys,
+    held_for,
     key_from_text,
     public_key_text,
     push_request,
@@ -333,8 +354,9 @@ TEST_SECONDS: Final = 60
 """How long the push service may hold a test message."""
 LEAST_SECONDS: Final = 60
 """The least time the push service is asked to hold a reminder."""
-REMINDERS_END: Final = time(21, 0)
-"""When a day's undelivered reminder stops being worth showing, in the household's zone."""
+REMINDERS_END: Final = EXPIRES
+"""When a day's undelivered reminder stops being worth showing, in the household's zone:
+the schedule's own expiry, seven in the evening."""
 STAND_IN_CONTACT: Final = "mailto:stand-in@blossom.invalid"
 """Who a message says it is from when no contact is set, which only the stand-in transport
 allows: a reserved name nothing can be written to, in a message that is never sent."""
@@ -543,6 +565,8 @@ class Sent:
     arrived."""
     said: str
     """One sentence about it, for the page that asked."""
+    reason: str | None = None
+    """The push service's reason for a refusal, when it gave one: its status code first."""
 
 
 @dataclass(frozen=True)
@@ -553,6 +577,28 @@ class Ready:
     send_id: int
     device_id: str
     today: date
+    made_for: Subscription
+    """The enrollment the message was made for, asked about again as the send begins."""
+    scheduled: Scheduled | None = None
+    """The schedule's attempt the send was kept for; ``None`` for a press."""
+
+
+@dataclass(frozen=True)
+class Handed:
+    """What the last step before the transport came to."""
+
+    answer: PushAnswer | None
+    """What the transport answered, ``unknown`` when it raised; ``None`` when the
+    transport was not called."""
+    at: datetime | None = None
+    """The instant read immediately before the transport was called for a scheduled
+    reminder; ``None`` for a press."""
+    why: Step | None = None
+    """Why the transport was not called, when the last reading says so."""
+    error: Exception | None = None
+    """What kept the call from being reached, when it was anything else."""
+    closed: bool = False
+    """Whether the application was shutting down, so the store is not to be asked again."""
 
 
 @dataclass(frozen=True)
@@ -2183,19 +2229,24 @@ async def remind(request: Request, state: State) -> JSONResponse:
     not say ``"replace": true`` is answered that reminders are on for another device, 409,
     and nothing is written. A subscription that is not whole, or not on Apple's push
     service, or a body with any other key or any other value of ``replace``, is refused,
-    422, and nothing is changed."""
+    422, and nothing is changed. An enrollment the store has no room to count is answered
+    the same sentence, 503, with nothing changed, and logged by its kind alone."""
     read = await subscription_of(request)
     if read is None:
         return JSONResponse(
             {"said": NOT_ENROLLED}, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT
         )
     endpoint, p256dh, auth, replacing = read
-    async with state.decision_lock:
-        came_to = await worker_to_the_end(
-            lambda: kept(state).enroll(
-                endpoint, p256dh, auth, state.real_clock.now(), replace=replacing
+    try:
+        async with state.decision_lock:
+            came_to = await worker_to_the_end(
+                lambda: kept(state).enroll(
+                    endpoint, p256dh, auth, state.real_clock.now(), replace=replacing
+                )
             )
-        )
+    except CounterExhausted:
+        logger.warning("a check-in enrollment was refused: CounterExhausted")
+        return JSONResponse({"said": NOT_ENROLLED}, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
     if came_to.result is Enrolled.OTHER:
         return JSONResponse({"said": OTHER_DEVICE}, status_code=status.HTTP_409_CONFLICT)
     return JSONResponse({"said": ON})
@@ -2291,16 +2342,39 @@ async def send_test(request: Request, state: State) -> JSONResponse:
 
 
 def seconds_left(now: datetime, zone: ZoneInfo) -> int:
-    """How long the push service may hold today's reminder: the seconds from ``now`` to nine
-    at night in the household's zone, and never less than a minute."""
+    """How long the push service may hold today's reminder: the seconds from ``now`` to
+    seven in the evening in the household's zone, and never less than a minute."""
     local = now.astimezone(zone)
     end = datetime.combine(local.date(), REMINDERS_END, tzinfo=zone)
     return max(LEAST_SECONDS, int((end - local).total_seconds()))
 
 
+def hand_overs_for(state: ApplicationState, day: date, instant: datetime) -> list[HandOver]:
+    """The reminders kept that count for the household ``day``, newest first, as the
+    schedule reads them. One kept without a day counts when it was kept on ``day`` or on
+    the real local date of ``instant``. One kept with the instants its evening opens and
+    closes at carries that evening; any other carries none."""
+    zone = state.clock.zone
+    sends = kept(state).reminders_for(day, instant.astimezone(zone).date(), zone=zone)
+    return [hand_over_of(send) for send in reversed(sends)]
+
+
+def hand_over_of(send: Send) -> HandOver:
+    """One kept reminder as the schedule reads it."""
+    window = None
+    if send.opens_at is not None and send.closes_at is not None:
+        window = Window(send.opens_at, send.closes_at, send.expires_at)
+    return HandOver(send.sent_at, send.answer, window, send.handed_at)
+
+
 def prepared(
-    state: ApplicationState, via: str, *, test: bool, asking: str | None = None
-) -> Ready | Sent:
+    state: ApplicationState,
+    via: str,
+    *,
+    test: bool,
+    asking: str | None = None,
+    scheduled: Scheduled | None = None,
+) -> Ready | Sent | Unhanded:
     """The first step of a send, under the decision lock: apply the rule, and when it sends,
     make the message, keep the send with what carries it and its answer unknown, and for a
     reminder mark the day reminded, for a test keep its minute, in one transaction with the
@@ -2309,10 +2383,29 @@ def prepared(
 
     A test is her own device's alone: ``asking`` is the device its press named, compared
     here with the same reading of the enrolled device the message is made from, before the
-    minute between tests is looked at and before anything is kept."""
+    minute between tests is looked at and before anything is kept.
+
+    An attempt of the schedule, ``scheduled``, is asked about first, on one fresh reading
+    of the clock and the reminders kept for its day read again: unless both still say the
+    same attempt in the same evening, nothing is kept and the answer that ended it is
+    returned. A read that fails there ends it as a wait that names the error's class.
+    Its send is kept with the attempt's day and the three instants of its evening.
+
+    A reminder the store has no room to count raises ``CounterExhausted`` for an attempt
+    of the schedule, and for a press is answered that the message could not be made."""
     store = kept(state)
-    today = state.clock.today()
     now = state.real_clock.now()
+    if scheduled is None:
+        today = state.clock.today()
+    else:
+        today = scheduled.day
+        try:
+            rows = hand_overs_for(state, today, now)
+        except STORE_FAILED as error:
+            return Unhanded(Step.WAIT, type(error).__name__)
+        ended = at_the_lock(scheduled, now, day_at(state.clock, now), rows)
+        if ended is not None:
+            return Unhanded(ended)
     device = store.device()
     if test:
         if device is None:
@@ -2334,7 +2427,15 @@ def prepared(
             return Sent(decision, None, NOT_SENT[decision])
     if device is None or state.push_key is None:
         return Sent(NO_DEVICE, None, NOT_SENT[NO_DEVICE])
-    ttl = TEST_SECONDS if test else seconds_left(now, state.clock.zone)
+    if test:
+        ttl = TEST_SECONDS
+    elif scheduled is None:
+        ttl = seconds_left(now, state.clock.zone)
+    else:
+        # Set again from the last reading before the transport is called.
+        ttl = held_seconds(scheduled.window, now)
+    # A contact the settings do not read is not looked at here either, whatever it holds.
+    contact = state.settings.check_in_contact if state.settings.check_in_contact_read else None
     try:
         # The settings refuse a start without an address a reminder can open.
         opens = check_in_address(state.settings.check_in_address or "")
@@ -2346,36 +2447,125 @@ def prepared(
             auth_secret=secret,
             message=message,
             key=key_from_text(state.push_key),
-            subject=state.settings.check_in_contact or STAND_IN_CONTACT,
+            subject=contact or STAND_IN_CONTACT,
             ttl=ttl,
             tokens=state.push_tokens,
             now=int(now.timestamp()),
         )
     except ValueError:
         return Sent(NOT_MADE, None, CANNOT_BE_MADE)
+    made_for = device.subscription(store.enrollment())
     # One transaction: a send is on record only with what holds off a second one.
-    send_id = store.begin_send(
-        TEST if test else REMINDER,
-        via,
-        now,
-        now + timedelta(seconds=ttl),
-        day=None if test else today,
+    if scheduled is not None:
+        window = scheduled.window
+        send_id = store.begin_send(
+            REMINDER,
+            via,
+            now,
+            window.expires_at,
+            day=today,
+            closes_at=window.closes_at,
+            opens_at=window.opens_at,
+        )
+    else:
+        try:
+            send_id = store.begin_send(
+                TEST if test else REMINDER,
+                via,
+                now,
+                now + timedelta(seconds=ttl),
+                day=None if test else today,
+            )
+        except CounterExhausted:
+            return Sent(NOT_MADE, None, CANNOT_BE_MADE)
+    return Ready(
+        request=request,
+        send_id=send_id,
+        device_id=device.device_id,
+        today=today,
+        made_for=made_for,
+        scheduled=scheduled,
     )
-    return Ready(request=request, send_id=send_id, device_id=device.device_id, today=today)
 
 
-def answer_kept(state: ApplicationState, ready: Ready, answer: PushAnswer, *, test: bool) -> None:
+def answer_kept(
+    state: ApplicationState,
+    ready: Ready,
+    answer: PushAnswer,
+    *,
+    test: bool,
+    handed_at: datetime | None = None,
+) -> None:
     """The last step of a send, under the decision lock, in one transaction: keep the
-    answer; take back the day's reminder mark when a reminder was refused; and remove the
-    device when the push service says its subscription is gone, if it is still the one
-    enrolled. A store that fails keeps none of the three and is raised."""
+    answer, with ``handed_at``, the instant read immediately before the transport was
+    called, for a reminder of the schedule; take back the day's reminder mark when a
+    reminder was refused; and remove the device when the push service says its
+    subscription is gone, if it is still the one enrolled. A store that fails keeps none
+    of them and is raised."""
     kept(state).keep_answer(
         ready.send_id,
         answer.outcome,
         answer.reason,
+        handed_at=handed_at,
         unmark=ready.today if not test and answer.outcome == "refused" else None,
         gone=ready.device_id if answer.gone else None,
     )
+
+
+def handed(state: ApplicationState, transport: PushTransport, ready: Ready) -> Handed:
+    """The step of a send that calls the transport, run on a worker thread without the
+    decision lock. Whether the enrollment the message was made for is still the current one
+    and the call are one step, which no Stop, Turn off, replacement or shutdown comes
+    between: where one of them was first, the transport is not called. What holds them off
+    is let go as the transport begins, before the network is reached.
+
+    For a scheduled reminder the real clock is read once, inside that step. Unless the
+    reading is on the attempt's day, inside its evening and, for a retry, late enough after
+    the refusal, the transport is not called and the answer says why. Otherwise the
+    request is held for the whole seconds left to the evening's expiry at that reading and
+    handed over, once, with nothing between the reading and the call. A press keeps the
+    lifetime it was made with.
+
+    A transport that raises is an answer that is not known. Anything else that keeps the
+    call from being reached is returned as the error it was, with the transport not
+    called."""
+    scheduled = ready.scheduled
+
+    def call(begun: Callable[[], None]) -> Handed:
+        request, at = ready.request, None
+        if scheduled is not None:
+            at = state.real_clock.now()
+            why = at_the_call(scheduled, at, day_at(state.clock, at))
+            if why is not None:
+                return Handed(None, why=why)
+            request = held_for(request, held_seconds(scheduled.window, at))
+        try:
+            answer = transport.send(request, begun)
+        except Exception as error:
+            # Logged by its kind alone: an error's words can hold the address it was sent to.
+            logger.warning("a check-in message got no answer: %s", type(error).__name__)
+            answer = PushAnswer("unknown", None, gone=False)
+        return Handed(answer, at)
+
+    try:
+        came = kept(state).begin_send_for(ready.made_for, call)
+    except Exception as error:
+        return Handed(None, error=error)
+    if came is NotBegun.CLOSED:
+        return Handed(None, closed=True)
+    return Handed(None, why=Step.WAIT) if came is NotBegun.REVOKED else came
+
+
+def taken_back(state: ApplicationState, ready: Ready, *, test: bool) -> Sent:
+    """Take back a kept send the step that calls said it did not begin, under the decision
+    lock, and say so to a press: reminders are off when no device is enrolled by now, and
+    otherwise the message could not be made. The schedule asks nothing more: a later tick
+    decides again."""
+    store = kept(state)
+    store.withdraw_send(ready.send_id, None if test else ready.today)
+    if ready.scheduled is None and store.device() is None:
+        return Sent(NO_DEVICE, None, OFF if test else NOT_SENT[NO_DEVICE])
+    return Sent(NOT_MADE, None, CANNOT_BE_MADE)
 
 
 def said_of(kind: str, via: str, outcome: str, reason: str | None) -> str:
@@ -2392,10 +2582,48 @@ def said_of(kind: str, via: str, outcome: str, reason: str | None) -> str:
     return (APPLE_UNKNOWN if apples else SIMULATED_UNKNOWN).format(kind=kind)
 
 
-async def send_reminder(state: ApplicationState, *, test: bool, asking: str | None = None) -> Sent:
+ANSWER_FAILED: Final = (*STORE_FAILED, CounterExhausted)
+"""What an answer that could not be kept raises: the send then stands as it was kept before
+the hand-over."""
+
+
+@overload
+async def send_reminder(
+    state: ApplicationState, *, test: bool, asking: str | None = None, scheduled: None = None
+) -> Sent: ...
+
+
+@overload
+async def send_reminder(
+    state: ApplicationState, *, test: bool, asking: str | None = None, scheduled: Scheduled
+) -> Sent | Unhanded: ...
+
+
+async def send_reminder(
+    state: ApplicationState,
+    *,
+    test: bool,
+    asking: str | None = None,
+    scheduled: Scheduled | None = None,
+) -> Sent | Unhanded:
     """Send today's reminder, or a test message, to the enrolled device, and say what came
     of it. A test is sent only when ``asking``, the device its press named, is the
     enrolled one.
+
+    An attempt of the schedule, ``scheduled``, is carried through the same three steps
+    with a reading of the real clock at each: one that does not find the same attempt in
+    the same evening under the lock keeps nothing and is returned as ``Unhanded``;
+    one whose last reading before the transport says not to call it has its kept send
+    taken back, under the lock, and is returned as ``Unhanded`` too, or raises what
+    kept the call from being reached. The answer is kept with the instant read
+    immediately before the call.
+
+    Any send, a press's too, is begun only while the enrollment it was made for is the
+    current one and the application is not shutting down, as ``handed`` says. Where a Stop,
+    a Turn off or a replacement was first, the kept send is taken back; where a shutdown
+    was, nothing more is asked of the store and the kept send stands with its answer
+    unknown. Only the step that would have called takes a kept send back: a call with no
+    result does not.
 
     A reminder is sent only when the rule says so: a device enrolled, a school day, a
     check-in pending with a row that can cause a reminder, and the day not reminded
@@ -2417,27 +2645,81 @@ async def send_reminder(state: ApplicationState, *, test: bool, asking: str | No
         raise RuntimeError(msg)
     async with state.decision_lock:
         ready = await worker_to_the_end(
-            lambda: prepared(state, transport.via, test=test, asking=asking)
+            lambda: prepared(state, transport.via, test=test, asking=asking, scheduled=scheduled)
         )
-    if isinstance(ready, Sent):
+    if not isinstance(ready, Ready):
         return ready
-    try:
-        answer = await asyncio.to_thread(transport.send, ready.request)
-    except Exception as error:
-        # Logged by its kind alone: an error's words can hold the address it was sent to.
-        logger.warning("a check-in message got no answer: %s", type(error).__name__)
-        answer = PushAnswer("unknown", None, gone=False)
+    came = await asyncio.to_thread(handed, state, transport, ready)
+    if came.answer is None:
+        undone = Sent(NOT_MADE, None, CANNOT_BE_MADE)
+        if not came.closed:
+            # The step that would have called says it did not: the kept send is taken back.
+            async with state.decision_lock:
+                undone = await worker_to_the_end(lambda: taken_back(state, ready, test=test))
+        if came.error is not None:
+            raise came.error
+        return undone if scheduled is None else Unhanded(came.why or Step.WAIT)
+    answer, handed_at = came.answer, came.at
     try:
         async with state.decision_lock:
-            await worker_to_the_end(lambda: answer_kept(state, ready, answer, test=test))
-    except STORE_FAILED as error:
+            await worker_to_the_end(
+                lambda: answer_kept(state, ready, answer, test=test, handed_at=handed_at)
+            )
+    except ANSWER_FAILED as error:
         # The message was handed over and its answer could not be kept, so the send stands
         # as it was kept before the hand-over, and that is what is said: the answer is not
         # known. Logged by its kind alone.
         logger.warning("a check-in answer could not be kept: %s", type(error).__name__)
         answer = PushAnswer("unknown", None, gone=False)
     said = said_of(TEST if test else REMINDER, transport.via, answer.outcome, answer.reason)
-    return Sent(SEND, answer.outcome, said)
+    return Sent(SEND, answer.outcome, said, answer.reason)
+
+
+def reminders_of(state: ApplicationState) -> Reminders:
+    """The evening schedule over one application's state, as a start makes it.
+
+    A reading is one read of the real clock: its instant, the household day at that
+    instant, which is a pinned clock's own day, and the evening of the instant's real
+    date in the household's zone. The reminders kept for a reading's day are read from
+    the store at each tick of a school day, so what a stopped process handed over or was
+    refused, and the evening it kept that with, are known to the one after it. They are
+    read by their kind, which the store keeps apart from the test messages, so no number
+    of test messages hides a reminder of the day and none counts as one. An attempt is
+    ``send_reminder`` for the day's reminder, handed the attempt: its rule and its lock
+    are as they are for any other caller.
+    """
+    # Asked at once, so a state with no check-in store is refused before any tick.
+    kept(state)
+
+    def read() -> Reading:
+        instant = state.real_clock.now()
+        return reading_at(instant, state.clock.zone, day=day_at(state.clock, instant))
+
+    async def rows(reading: Reading) -> list[HandOver]:
+        return await asyncio.to_thread(hand_overs_for, state, reading.day, reading.instant)
+
+    async def evaluate(scheduled: Scheduled) -> Evaluated | Unhanded:
+        transport = state.push_transport
+        sent = await send_reminder(state, test=False, scheduled=scheduled)
+        if isinstance(sent, Unhanded):
+            return sent
+        via = "" if transport is None else transport.via
+        return Evaluated(sent.decision, sent.outcome, via, sent.reason)
+
+    settings = state.settings
+    return Reminders(
+        feature_on=settings.check_in and not settings.check_in_trial,
+        launch=settings.check_in_launch,
+        days_off=settings.check_in_days_off,
+        read=read,
+        rows=rows,
+        evaluate=evaluate,
+    )
+
+
+async def keep_reminding(state: ApplicationState) -> None:
+    """Run the evening schedule over ``state`` until the task is stopped."""
+    await reminders_of(state).run()
 
 
 @router.post(SIGN_IN_ACTION, response_class=HTMLResponse, include_in_schema=False)

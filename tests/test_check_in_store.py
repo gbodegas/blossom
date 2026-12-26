@@ -6,8 +6,11 @@ change, and that it stays inside its own tables."""
 import hashlib
 import pathlib
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -22,6 +25,8 @@ from blossom.stores.check_in import (
     TEST_EVERY,
     CheckInStore,
     DayRecord,
+    NotBegun,
+    Subscription,
 )
 from blossom.stores.project_state import ProjectStateStore
 
@@ -219,6 +224,85 @@ def test_sends_keep_the_newest_twenty_and_their_answers(tmp_path: pathlib.Path) 
     store.close()
 
 
+def kept_rows(tmp_path: pathlib.Path) -> list[tuple[int, str]]:
+    """The id and the kind of every send row in the file, oldest first."""
+    with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as raw:
+        return raw.execute("SELECT send_id, kind FROM check_in_sends ORDER BY send_id").fetchall()
+
+
+@pytest.mark.parametrize("tests_after", [19, 40])
+def test_test_sends_never_push_a_reminder_out_of_the_kept_reminders(
+    tmp_path: pathlib.Path, tests_after: int
+) -> None:
+    """Two reminders, then more tests than are kept: the reading by kind still gives both
+    reminders with their answers, and the reading the pages use is the newest of any kind."""
+    store = opened(tmp_path)
+    first = store.record_send("reminder", "apple", NOW, NOW + timedelta(hours=1))
+    store.record_answer(first, "refused", "403 BadJwtToken")
+    again = NOW + timedelta(minutes=5)
+    second = store.record_send("reminder", "apple", again, again + timedelta(hours=1))
+    store.record_answer(second, "accepted", None)
+    tests = [
+        store.record_send("test", "simulated", NOW + timedelta(minutes=6 + count), NOW)
+        for count in range(tests_after)
+    ]
+    reminders = store.sends_of("reminder")
+    assert [(send.send_id, send.kind, send.answer) for send in reminders] == [
+        (second, "reminder", "accepted"),
+        (first, "reminder", "refused"),
+    ]
+    assert (reminders[0].sent_at, reminders[1].reason) == (again, "403 BadJwtToken")
+    newest = list(reversed([first, second, *tests]))[:SENDS_KEPT]
+    assert [send.send_id for send in store.sends()] == newest
+    assert [send.send_id for send in store.sends_of("test")] == list(reversed(tests))[:SENDS_KEPT]
+    assert store.sends_of("neither") == []
+    store.close()
+    # Kept in the file too: a store opened afresh reads the same two reminders.
+    store = opened(tmp_path)
+    assert [send.send_id for send in store.sends_of("reminder")] == [second, first]
+    store.close()
+
+
+def test_each_kind_keeps_its_newest_twenty_and_no_more(tmp_path: pathlib.Path) -> None:
+    """The file never holds more than ``SENDS_KEPT`` rows of a kind: the oldest reminder
+    leaves when a newer one is kept, and the oldest test when a newer test is."""
+    store = opened(tmp_path)
+    reminders = [
+        store.record_send("reminder", "apple", NOW + timedelta(minutes=count), NOW)
+        for count in range(SENDS_KEPT + 2)
+    ]
+    tests = [
+        store.record_send("test", "simulated", NOW + timedelta(hours=1, minutes=count), NOW)
+        for count in range(SENDS_KEPT + 5)
+    ]
+    assert [send.send_id for send in store.sends_of("reminder")] == list(reversed(reminders[2:]))
+    assert [send.send_id for send in store.sends_of("test")] == list(reversed(tests[5:]))
+    assert kept_rows(tmp_path) == [
+        *((send_id, "reminder") for send_id in reminders[2:]),
+        *((send_id, "test") for send_id in tests[5:]),
+    ]
+    # Twenty-three more of each, a reminder and a test in turn: exactly the newest twenty
+    # of each stay, and the reading of the two kinds together gives the newest twenty.
+    mixed = [
+        (store.record_send(kind, "simulated", NOW + timedelta(hours=2, minutes=count), NOW), kind)
+        for count in range(SENDS_KEPT + 3)
+        for kind in ("reminder", "test")
+    ]
+    newest = list(reversed(mixed[6:]))
+    assert [send.send_id for send in store.sends_of("reminder")] == [
+        send_id for send_id, kind in newest if kind == "reminder"
+    ]
+    assert [send.send_id for send in store.sends_of("test")] == [
+        send_id for send_id, kind in newest if kind == "test"
+    ]
+    assert len(store.sends_of("reminder")) == len(store.sends_of("test")) == SENDS_KEPT
+    assert [send.send_id for send in store.sends()] == [
+        send_id for send_id, _ in newest[:SENDS_KEPT]
+    ]
+    store.close()
+    assert kept_rows(tmp_path) == mixed[6:]
+
+
 def test_the_sweep_keeps_seven_days_and_removes_the_eighth(tmp_path: pathlib.Path) -> None:
     store = opened(tmp_path)
     path = tmp_path / "state.sqlite3"
@@ -323,6 +407,7 @@ def test_the_store_makes_and_writes_only_its_own_tables(tmp_path: pathlib.Path) 
         "check_in_sends",
         "check_in_switches",
         "check_in_enrollment",
+        "check_in_restore",
     }
     with sqlite3.connect(path) as raw:
         columns = {
@@ -434,8 +519,9 @@ def test_whose_mark_it_is_is_read_from_the_day_row_after_the_sends_are_pruned(
     b = begun(store, DAY)
     c = begun(store, after)
     for _ in range(SENDS_KEPT + 1):
-        store.record_send("test", "simulated", NOW, NOW + timedelta(minutes=1))
+        store.record_send("reminder", "simulated", NOW, NOW + timedelta(minutes=1))
     assert {a, b, c}.isdisjoint(send.send_id for send in store.sends())
+    assert {a, b, c}.isdisjoint(send.send_id for send in store.sends_of("reminder"))
 
     refused(store, a, DAY)
     assert mark_of(path, DAY) == (KEPT_NOW, b)
@@ -560,4 +646,304 @@ def test_clearing_a_day_and_the_sweep_take_the_owner_with_the_mark(
     assert mark_of(path, DAY) == (None, None)
     store.mark_reminded(DAY, later)
     assert mark_of(path, DAY) == (later.isoformat(), None)
+    store.close()
+
+
+OPENS = datetime(2026, 12, 11, 1, 30, tzinfo=UTC)
+CLOSES = OPENS + timedelta(hours=1)
+EXPIRES = OPENS + timedelta(minutes=90)
+HANDED = OPENS + timedelta(seconds=4, microseconds=600_000)
+"""An evening's three bounds as absolute instants, and a hand-over time with its fraction."""
+
+
+def scheduled(store: CheckInStore, day: date = DAY, at: datetime = OPENS) -> int:
+    """Keep one scheduled reminder for ``day`` with the evening's bounds; its id."""
+    return store.begin_send(
+        "reminder", "simulated", at, EXPIRES, day=day, opens_at=OPENS, closes_at=CLOSES
+    )
+
+
+def test_a_scheduled_reminder_keeps_its_day_and_bounds_and_its_answer_the_hand_over_time(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The day and the three bounds are kept with the reservation and read back across a
+    restart; the hand-over time is empty until an answer is kept and then holds its
+    fraction of a second. A manual reminder has its day and no bounds; a test has none of
+    them."""
+    store = opened(tmp_path)
+    first = scheduled(store)
+    manual = store.begin_send("reminder", "simulated", OPENS, EXPIRES, day=DAY)
+    test = store.begin_send("test", "simulated", OPENS, EXPIRES, day=None)
+    store.keep_answer(first, "refused", "403", handed_at=HANDED, unmark=DAY, gone=None)
+    store.close()
+
+    store = opened(tmp_path)
+    by_id = {send.send_id: send for send in store.sends()}
+    assert (
+        by_id[first].day,
+        by_id[first].opens_at,
+        by_id[first].closes_at,
+        by_id[first].expires_at,
+        by_id[first].handed_at,
+        by_id[first].answer,
+    ) == (DAY, OPENS, CLOSES, EXPIRES, HANDED, "refused")
+    assert (by_id[manual].day, by_id[manual].opens_at, by_id[manual].closes_at) == (
+        DAY,
+        None,
+        None,
+    )
+    assert by_id[manual].handed_at is None
+    assert (by_id[test].day, by_id[test].opens_at, by_id[test].closes_at) == (None, None, None)
+    store.close()
+
+
+def test_a_reservation_never_handed_over_is_withdrawn_with_its_own_mark_only(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The row leaves and the day's mark with it, since the row owned it. The counter is
+    neither lowered nor raised, and a test kept in between stays."""
+    store = opened(tmp_path)
+    reserved = scheduled(store)
+    test = store.begin_send("test", "simulated", OPENS, EXPIRES, day=None)
+    counter = store.counter()
+
+    assert store.withdraw_send(reserved, DAY) is True
+
+    assert [send.send_id for send in store.sends()] == [test]
+    assert store.day(DAY).reminded_at is None
+    assert store.counter() == counter
+    assert store.withdraw_send(reserved, DAY) is False
+    store.close()
+
+
+def test_a_withdrawal_keeps_a_mark_another_send_or_no_send_owns(tmp_path: pathlib.Path) -> None:
+    """A mark set before the reservation names no send or another one, and stays."""
+    store = opened(tmp_path)
+    store.mark_reminded(DAY, NOW)
+    reserved = scheduled(store)
+
+    assert store.withdraw_send(reserved, DAY) is True
+
+    assert store.day(DAY).reminded_at == NOW
+    assert store.sends() == []
+    store.close()
+
+
+@pytest.mark.parametrize(
+    "case", ["a wrong id", "an answered row", "a handed row", "another day", "a test row"]
+)
+def test_a_withdrawal_that_does_not_fit_changes_nothing_and_says_so(
+    tmp_path: pathlib.Path, case: str
+) -> None:
+    """Only a reminder for that day, unanswered and never handed over, is withdrawn."""
+    store = opened(tmp_path)
+    reserved = scheduled(store)
+    test = store.begin_send("test", "simulated", OPENS, EXPIRES, day=None)
+    named, day = reserved, DAY
+    if case == "a wrong id":
+        named = reserved + 100
+    elif case == "an answered row":
+        store.keep_answer(reserved, "accepted", None, unmark=None, gone=None)
+    elif case == "a handed row":
+        store.keep_answer(reserved, "unknown", None, handed_at=HANDED, unmark=None, gone=None)
+    elif case == "another day":
+        day = DAY + timedelta(days=1)
+    else:
+        named = test
+    before = (store.sends(), store.day(DAY), store.counter())
+
+    assert store.withdraw_send(named, day) is False
+
+    assert (store.sends(), store.day(DAY), store.counter()) == before
+    store.close()
+
+
+def test_the_reminders_that_count_for_a_day_are_its_own_and_undated_ones_sent_on_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Oldest first: each reminder kept for the day; and each kept with no day whose
+    time, in the zone handed in, falls on the day or on the real date of the reading. A
+    reminder of another day, an undated one of another date, and a test count for
+    nothing."""
+    path = tmp_path / "state.sqlite3"
+    store = opened(tmp_path)
+    eastern = ZoneInfo("America/New_York")
+    monday, tuesday, wednesday = date(2026, 12, 14), date(2026, 12, 15), date(2026, 12, 16)
+    late_monday = datetime(2026, 12, 15, 4, 30, tzinfo=UTC)
+    undated_monday = store.record_send("reminder", "simulated", late_monday, EXPIRES)
+    first = scheduled(store, monday, late_monday)
+    second = scheduled(store, monday, late_monday + timedelta(minutes=5))
+    other_day = scheduled(store, tuesday, late_monday)
+    store.begin_send("test", "simulated", late_monday, EXPIRES, day=None)
+    with closing(sqlite3.connect(path)) as raw:
+        assert raw.execute(
+            "SELECT day FROM check_in_sends WHERE send_id=?", (undated_monday,)
+        ).fetchone() == (None,)
+
+    def counted(day: date, real: date, zone: ZoneInfo = eastern) -> list[int]:
+        return [send.send_id for send in store.reminders_for(day, real, zone=zone)]
+
+    assert counted(monday, monday) == [undated_monday, first, second]
+    assert counted(monday, wednesday) == [undated_monday, first, second]
+    assert counted(wednesday, monday) == [undated_monday]
+    assert counted(tuesday, tuesday) == [other_day]
+    assert counted(tuesday, tuesday, ZoneInfo("UTC")) == [undated_monday, other_day]
+    assert counted(wednesday, wednesday) == []
+    store.close()
+
+
+def test_a_send_table_made_without_the_new_columns_gains_them_empty(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A store file whose sends and restore tables are the older shape: each added column
+    arrives empty, the rows stay, and a second open adds nothing."""
+    path = tmp_path / "state.sqlite3"
+    with closing(sqlite3.connect(path)) as raw, raw:
+        raw.execute(
+            "CREATE TABLE check_in_sends (send_id INTEGER PRIMARY KEY, sent_at TEXT NOT NULL, "
+            "kind TEXT NOT NULL, via TEXT NOT NULL, answer TEXT NOT NULL, reason TEXT, "
+            "expires_at TEXT NOT NULL)"
+        )
+        raw.execute(
+            "INSERT INTO check_in_sends VALUES (1, ?, 'reminder', 'simulated', 'refused', "
+            "'403', ?)",
+            (OPENS.isoformat(), EXPIRES.isoformat()),
+        )
+        raw.execute(
+            "CREATE TABLE check_in_restore (slot INTEGER PRIMARY KEY CHECK (slot = 1), "
+            "counter INTEGER NOT NULL)"
+        )
+        raw.execute("INSERT INTO check_in_restore VALUES (1, 4)")
+
+    def shape() -> tuple[list[str], list[tuple[object, ...]], list[tuple[object, ...]]]:
+        with closing(sqlite3.connect(path)) as raw:
+            return (
+                [str(row[1]) for row in raw.execute("PRAGMA table_info(check_in_sends)")]
+                + [str(row[1]) for row in raw.execute("PRAGMA table_info(check_in_restore)")],
+                raw.execute("SELECT * FROM check_in_sends").fetchall(),
+                raw.execute("SELECT * FROM check_in_restore").fetchall(),
+            )
+
+    store = opened(tmp_path)
+    (kept,) = store.sends()
+    assert (kept.day, kept.opens_at, kept.closes_at, kept.handed_at) == (None, None, None, None)
+    assert store.recovery_on_record() is None
+    assert store.counter() == 4
+    store.close()
+    once = shape()
+    assert once[0][7:11] == ["day", "opens_at", "closes_at", "handed_at"]
+    assert once[0][-3:] == ["settled", "suspended_day", "suspended_event"]
+    assert once[1] == [
+        (1, OPENS.isoformat(), "reminder", "simulated", "refused", "403", EXPIRES.isoformat())
+        + (None,) * 4
+    ]
+    assert once[2] == [(1, 4, None, None, None)]
+    opened(tmp_path).close()
+    assert shape() == once
+
+
+def enrolled_for(store: CheckInStore) -> Subscription:
+    """Enroll the made-up device; what a message made for it now is made for."""
+    device = store.enroll(ENDPOINT, "key", "auth", NOW, replace=False).device
+    return device.subscription(store.enrollment())
+
+
+@pytest.mark.parametrize("fails", ["before it began", "after it began", "not at all"])
+def test_a_send_lets_go_only_of_the_lock_it_still_has(tmp_path: pathlib.Path, fails: str) -> None:
+    """The call has the lock until it says the send began, and saying so again does nothing.
+    Another writer that has the lock by the time the call ends, or fails, keeps it. A call
+    that fails before the send began leaves the lock free."""
+    store = opened(tmp_path)
+    made_for = enrolled_for(store)
+    lock = store._lock
+
+    def call(begun: Callable[[], None]) -> str:
+        assert lock.locked()
+        if fails == "before it began":
+            raise RuntimeError
+        begun()
+        assert not lock.locked()
+        assert lock.acquire(blocking=False)
+        begun()
+        assert lock.locked()
+        if fails == "after it began":
+            raise RuntimeError
+        return "sent"
+
+    if fails == "not at all":
+        assert store.begin_send_for(made_for, call) == "sent"
+    else:
+        with pytest.raises(RuntimeError):
+            store.begin_send_for(made_for, call)
+
+    assert lock.locked() == (fails != "before it began")
+    if lock.locked():
+        lock.release()
+    store.close()
+
+
+def test_a_closed_store_begins_no_send_and_is_not_touched(tmp_path: pathlib.Path) -> None:
+    """Admission is closed and then the connection: the answer is that it is closed, where a
+    look at the connection would raise. The lock is free afterward."""
+    store = opened(tmp_path)
+    made_for = enrolled_for(store)
+    store.close_admission()
+    store.close()
+
+    assert store.begin_send_for(made_for, lambda _: pytest.fail("called")) is NotBegun.CLOSED
+
+    assert not store._lock.locked()
+
+
+@pytest.mark.parametrize("field", ["endpoint", "p256dh", "auth", "version"])
+def test_a_send_begins_only_for_the_whole_enrollment_it_was_made_for(
+    tmp_path: pathlib.Path, field: str
+) -> None:
+    """The address, each key and the version are each compared, and with none enrolled
+    nothing matches."""
+    store = opened(tmp_path)
+    made_for = enrolled_for(store)
+    other: dict[str, Any] = {field: 0 if field == "version" else "another"}
+
+    def refused(_: Callable[[], None]) -> None:
+        pytest.fail("called")
+
+    assert store.begin_send_for(replace(made_for, **other), refused) is NotBegun.REVOKED
+    assert store.begin_send_for(made_for, lambda _: "sent") == "sent"
+    store.stop()
+    assert store.begin_send_for(made_for, refused) is NotBegun.REVOKED
+    assert not store._lock.locked()
+    store.close()
+
+
+def test_what_a_message_was_made_for_shows_no_address_and_no_key(tmp_path: pathlib.Path) -> None:
+    store = opened(tmp_path)
+    made_for = enrolled_for(store)
+    assert repr(made_for) == f"Subscription(version={store.enrollment()})"
+    store.close()
+
+
+@pytest.mark.parametrize("case", ["its own", "a reminder", "an answered test", "another test"])
+def test_a_test_message_taken_back_leaves_everything_but_its_own_row(
+    tmp_path: pathlib.Path, case: str
+) -> None:
+    """With no day named only an unanswered test with that id is taken back. The minute
+    between tests, the counter, the day's mark and every other row stay."""
+    store = opened(tmp_path)
+    enrolled_for(store)
+    reserved = scheduled(store)
+    other = store.begin_send("test", "simulated", NOW, EXPIRES, day=None)
+    test = store.begin_send("test", "simulated", NOW, EXPIRES, day=None)
+    if case == "an answered test":
+        store.keep_answer(test, "accepted", None, unmark=None, gone=None)
+    named = {"a reminder": reserved, "another test": test + 100}.get(case, test)
+    before = (store.sends(), store.day(DAY), store.counter(), store.device())
+    assert not store.test_allowed(NOW)
+
+    assert store.withdraw_send(named, None) is (case == "its own")
+
+    left = [send for send in before[0] if case != "its own" or send.send_id != test]
+    assert (store.sends(), store.day(DAY), store.counter(), store.device()) == (left, *before[1:])
+    assert {reserved, other} <= {send.send_id for send in store.sends()}
+    assert not store.test_allowed(NOW)
     store.close()

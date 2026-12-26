@@ -10,7 +10,7 @@ import dataclasses
 import logging
 import pathlib
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
 from functools import partial
 
@@ -275,7 +275,8 @@ class ReplacedMeanwhile:
         self.store = store
         self.sent: list[PushRequest] = []
 
-    def send(self, request: PushRequest) -> PushAnswer:
+    def send(self, request: PushRequest, begun: Callable[[], None]) -> PushAnswer:
+        begun()
         self.sent.append(request)
         self.store.enroll(PHONE_B, P256DH, AUTH, FOUR_O_CLOCK, replace=True)
         return PushAnswer("refused", "410", gone=True)

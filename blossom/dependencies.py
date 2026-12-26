@@ -21,6 +21,7 @@ project state need not be.
 
 import asyncio
 import logging
+import os
 import secrets
 import sqlite3
 import time
@@ -28,6 +29,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import Path
 from typing import Any, Final, cast
 
 from fastapi import FastAPI, Request
@@ -38,6 +40,16 @@ from blossom.agent.runs import worker_to_the_end
 from blossom.agent.trace import LocalRunTracer
 from blossom.anthropic_client import quiet_the_model_client
 from blossom.check_in import already_has_key
+from blossom.check_in_schedule import (
+    HELD_LINE,
+    HOUSEHOLD,
+    MARK_NOT_REPAIRED,
+    NONE_ON_RECORD,
+    ON_RECORD,
+    PRIVATE_CHECK,
+    SUSPENDED,
+    recovery_line,
+)
 from blossom.clock import Clock, SystemClock, clock_from
 from blossom.grades.identity import name_form_key
 from blossom.household import SIGN_INS_END_ATTRIBUTE, SignInAttempts, keys_for, secret_beside
@@ -47,13 +59,32 @@ from blossom.screenshot_review import carry, piece_names
 from blossom.screenshots import homework_rows
 from blossom.settings import CHECK_IN_APPLE, Settings, enforce_local_only_tracing
 from blossom.sources import FixtureSource, read_whole
-from blossom.stores.check_in import CheckInStore
+from blossom.stores.check_in import (
+    BASE_BELOW,
+    BASE_FROM,
+    BOTH_OFF,
+    NOT_STARTED,
+    START_REFUSED,
+    SUSPENDED_START,
+    CheckInStore,
+    StartState,
+    UnsafeCheckInStart,
+    unsafe_start,
+)
 from blossom.stores.checkpoints import open_checkpointer
 from blossom.stores.drafts import DraftsStore
 from blossom.stores.help_requests import HelpRequestsStore
 from blossom.stores.household_claim import claim_household
 from blossom.stores.import_drafts import ImportDraftsStore
-from blossom.stores.paths import refuse_mismarked_state
+from blossom.stores.paths import (
+    MARK_UNREADABLE,
+    CheckInMarkRefusal,
+    MarkClass,
+    MarkKind,
+    check_in_mark_paths,
+    classify_mark,
+    refuse_mismarked_state,
+)
 from blossom.stores.project_state import ProjectStateStore
 from blossom.stores.reflections import ReflectionsStore
 from blossom.stores.support_rules import SupportRulesStore
@@ -90,6 +121,10 @@ end within the hour it ends, and rare enough to cost nothing."""
 Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
 
 STATE_ATTRIBUTE = "blossom_state"
+
+REMINDERS_ATTRIBUTE: Final = "check_in_reminders"
+"""Where an application carries the check-in's evening schedule for its lifespan to start:
+a function that takes the application's state and runs until it is stopped."""
 
 
 @dataclass(frozen=True)
@@ -161,15 +196,18 @@ class ApplicationState:
     ``BLOSSOM_DATABASE_PATH``. Opened only while ``BLOSSOM_CHECK_IN`` or
     ``BLOSSOM_CHECK_IN_TRIAL`` is on; ``None`` otherwise, and then no table of it is made."""
     push_transport: PushTransport | None = None
-    """What a check-in reminder is handed to: a stand-in that sends nothing, or, under the
-    trial alone, Apple's push service when ``BLOSSOM_CHECK_IN_PUSH`` says so. Made only
-    while the check-in or its trial is on."""
+    """What a check-in reminder is handed to: a stand-in that sends nothing, or Apple's push
+    service in the two cases ``reminders_reach_apple`` names, the trial whose
+    ``BLOSSOM_CHECK_IN_PUSH`` says so and the household's own start whose
+    ``BLOSSOM_CHECK_IN_SEND`` says so. Made only while the check-in or its trial is on."""
     push_key: str | None = None
     """The key reminders are signed with, as the check-in store keeps it. Read only while the
     check-in or its trial is on, and never shown or logged."""
     push_tokens: SenderTokens = field(default_factory=SenderTokens)
     """The sender token reminders go out with, made at the first message of a start and used
-    again for the next ones. Kept in memory alone, and never shown or logged."""
+    again for the next ones. Kept in memory alone, and never shown or logged. The transport
+    that reaches Apple holds the same object, and has it forget its token when Apple
+    answers 403, so the next message is signed afresh."""
 
     def close(self) -> None:
         """Release resources held for the lifetime of the application.
@@ -199,6 +237,135 @@ class ApplicationState:
                     first = error
         if first is not None:
             raise first
+
+
+def reminders_reach_apple(
+    *,
+    check_in: bool,
+    trial: bool,
+    send: str,
+    push: str,
+    launch: str | None,
+    sample: bool,
+    test_copy: bool,
+    pinned: bool,
+) -> bool:
+    """Whether a start's reminders are handed to Apple's push service and not the stand-in.
+
+    True in two cases and no other. Under the trial, when its push setting
+    names Apple: the trial reads nothing else here. With the check-in on, when
+    the send setting names Apple, the launch mode is the household's own, and
+    the start is not a sample, a test copy, or one with a pinned day. A private
+    deployment check, a launch mode that was not given, and any other word for
+    it get the stand-in, so a file of settings and a database carried to
+    another start cannot send by themselves.
+    """
+    if trial:
+        return push == CHECK_IN_APPLE
+    return (
+        check_in
+        and send == CHECK_IN_APPLE
+        and launch == HOUSEHOLD
+        and not (sample or test_copy or pinned)
+    )
+
+
+NOTHING_CREATED: Final = "Blossom did not start. No file was created or opened for the check-in."
+"""What a refusal says when the check before the claim found the mark unsafe."""
+ONLY_LOCKS: Final = (
+    "Blossom did not start. This start created or changed no file other than lock files; "
+    "lock files that already existed were left in place."
+)
+"""What a refusal says when the same check, repeated under the claim, found it unsafe."""
+NO_DATABASE: Final = (
+    "No check-in recovery was started. This start created and removed no database file. "
+    "The mark file is as it was."
+)
+"""What a refusal says for a mark beside no database, found before any store opened."""
+BLANK_REMOVED: Final = (
+    "No check-in recovery was started. The database file held no tables when this start "
+    "began, so this start removed it. The mark file is as it was."
+)
+"""What a refusal says for a mark beside a database file that held no table at all."""
+BLANK_NOT_REMOVED: Final = (
+    "No check-in recovery was started. The database file held no tables when this start "
+    "began and could not be removed. The mark file is as it was."
+)
+"""What the same refusal says where removing that file failed."""
+DATABASE_MISSING: Final = "database-missing"
+"""The word of a refusal for a mark, other than one at 0, beside no database."""
+
+
+def enrollment_base() -> int:
+    """An enrollment base from the system's random source."""
+    return BASE_FROM + secrets.randbelow(BASE_BELOW - BASE_FROM)
+
+
+def event_identifier() -> str:
+    """An event identifier from the system's random source: 32 lowercase hexadecimal
+    digits."""
+    return secrets.token_hex(16)
+
+
+def refuse_unsafe_check_in_marks(settings: Settings, sentence: str) -> None:
+    """Run the check of the state files with the check-in's mark among them. A mark that
+    cannot be judged safely is said in one recovery line with no date, and the start is
+    refused with ``sentence``, which says what this start has created so far."""
+    try:
+        refuse_mismarked_state(
+            settings.database_path,
+            settings.checkpoint_path,
+            settings.trace_path,
+            test_copy=settings.test_copy,
+            sample=settings.sample_state_path,
+            check_in_marks=True,
+        )
+    except CheckInMarkRefusal as refused:
+        logger.warning(recovery_line(START_REFUSED, None, refused.word))
+        established = NOT_STARTED if refused.word == MARK_UNREADABLE else sentence
+        msg = f"{refused} ({refused.word}). {established} {BOTH_OFF}"
+        raise CheckInMarkRefusal(refused.word, msg) from None
+
+
+def blank_at_start(database: Path) -> bool:
+    """Whether the database file is absent or empty, by its details alone."""
+    try:
+        return os.lstat(os.path.realpath(database)).st_size == 0
+    except FileNotFoundError:
+        return True
+
+
+def refuse_a_mark_without_its_database(database: Path, sentence: str) -> None:
+    """Refuse a start whose database is missing while its mark path holds a signal, a
+    counter other than 0, or anything else: a restore that did not finish, or a mark left
+    where a database is missing. A mark that cannot be read shows neither, so it is refused
+    as unreadable first. One recovery line, with no date, since no day was sampled."""
+    found = classify_mark(check_in_mark_paths(database)[0])
+    if found in (MarkClass(MarkKind.ABSENT), MarkClass(MarkKind.COUNTER, counter=0)):
+        return
+    word = MARK_UNREADABLE if found.kind is MarkKind.UNINSPECTABLE else DATABASE_MISSING
+    logger.warning(recovery_line(START_REFUSED, None, word))
+    raise unsafe_start(database, START_REFUSED, None, word, sentence)
+
+
+def report_recovery(check_in: CheckInStore, started: StartState) -> None:
+    """Write the one line a start with the check-in on says about its recovery: the
+    suspension it committed, or the one on record, or that none is; and one more when a
+    mark behind its database could not be written. A report that fails, a log that
+    cannot be written included, is not tried again and stops nothing."""
+    try:
+        if started.kind == SUSPENDED_START:
+            logger.warning(recovery_line(SUSPENDED, started.day, started.event))
+        else:
+            on_record = check_in.recovery_on_record()
+            if on_record is None:
+                logger.warning(recovery_line(NONE_ON_RECORD))
+            else:
+                logger.warning(recovery_line(ON_RECORD, on_record.day, on_record.event))
+        if started.mark_fault is not None:
+            logger.warning(recovery_line(MARK_NOT_REPAIRED, None, started.mark_fault))
+    except (OSError, sqlite3.Error, ValueError):
+        return
 
 
 def build_application_state(
@@ -246,6 +413,7 @@ def build_application_state(
     check_in: CheckInStore | None = None
     push_key: str | None = None
     push_transport: PushTransport | None = None
+    push_tokens = SenderTokens()
     # A later step can refuse its path or fail to open its file. Whatever was
     # opened before it is closed on the way out, so a startup that fails and is
     # retried leaves no connection behind.
@@ -296,25 +464,71 @@ def build_application_state(
         # the real clock's; which day a row is about, and so what the sweep keeps, is the
         # household's.
         if settings.check_in_served:
-            check_in = CheckInStore.open(settings.database_path, real)
+            if settings.check_in_trial:
+                # The trial keeps no mark and runs no recovery.
+                check_in = CheckInStore.open(settings.database_path, real)
+            else:
+                # Before anything else reads the store, and before anything is served or
+                # scheduled, whatever the launch mode: the start's one recovery
+                # transition, and one line saying what it did. A file that held no table
+                # when this start began is refused beside a mark first.
+                if project_state.created:
+                    refuse_a_mark_without_its_database(settings.database_path, BLANK_REMOVED)
+                try:
+                    check_in, started = CheckInStore.open_checked(
+                        settings.database_path,
+                        real,
+                        sample=lambda: (clock.today(), real.now()),
+                        draw=enrollment_base,
+                        event_id=event_identifier,
+                    )
+                except UnsafeCheckInStart as refused:
+                    logger.warning(recovery_line(refused.kind, refused.day, refused.detail))
+                    raise
+                report_recovery(check_in, started)
             opened.append(check_in)
             check_in.sweep(clock.today())
             # The signing key is made at the first start and kept in the store. The one
-            # transport that can reach a push service is made only when the trial is on and
-            # names it: the check-in on a household's server hands every reminder to the
-            # stand-in, whatever the push setting holds.
+            # transport that can reach a push service is made only in the two cases
+            # ``reminders_reach_apple`` names; every other start hands every reminder to the
+            # stand-in, whatever the settings and the file hold. That transport shares the
+            # sender tokens the messages are signed from, so a 403 drops the one kept.
             push_key = check_in.signing_key(lambda: key_text(vapid_keypair()))
             push_transport = (
-                ApplePushTransport()
-                if settings.check_in_trial and settings.check_in_push == CHECK_IN_APPLE
+                ApplePushTransport(tokens=push_tokens)
+                if reminders_reach_apple(
+                    check_in=settings.check_in,
+                    trial=settings.check_in_trial,
+                    send=settings.check_in_send,
+                    push=settings.check_in_push,
+                    launch=settings.check_in_launch,
+                    sample=settings.sample,
+                    test_copy=settings.test_copy,
+                    pinned=settings.today is not None,
+                )
                 else StandInTransport()
             )
-    except Exception:
+    except Exception as failed:
         for store in reversed(opened[1:]):
             store.close()
         # A file that was blank at this start is removed with it, so a start
         # that fails partway leaves nothing behind and the next start begins afresh.
-        project_state.discard_if_new()
+        try:
+            project_state.discard_if_new()
+        except OSError:
+            # A refusal of the check-in's stands, since the removal's own error names the
+            # file's path. The refusal of a mark beside such a file says that this start
+            # removed it; where the removal failed, it says that instead.
+            if not isinstance(failed, UnsafeCheckInStart):
+                raise
+            if failed.detail in (DATABASE_MISSING, MARK_UNREADABLE):
+                raise unsafe_start(
+                    settings.database_path,
+                    START_REFUSED,
+                    None,
+                    failed.detail,
+                    BLANK_NOT_REMOVED,
+                ) from None
         raise
     return ApplicationState(
         settings=settings,
@@ -334,6 +548,7 @@ def build_application_state(
         check_in=check_in,
         push_transport=push_transport,
         push_key=push_key,
+        push_tokens=push_tokens,
     )
 
 
@@ -391,7 +606,14 @@ def create_lifespan(
 ) -> Lifespan:
     """Build the lifespan handler that owns application state for one process, its runs
     timed on ``monotonic`` and its real time read from ``real_clock``, the system's unless
-    given."""
+    given.
+
+    The check-in's evening schedule, when the application carries one under
+    ``REMINDERS_ATTRIBUTE``, runs as a task beside the hourly cleanup and is stopped with
+    it. It is started only with the check-in on, never under its trial, and only on the
+    household's own start. A start made to check a deployment in private starts none and
+    says nothing; one whose launch mode was not given starts none and says so once, at
+    WARNING."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -419,18 +641,32 @@ def create_lifespan(
         # marked and its files are its own, never links, and a marked folder runs only as a
         # copy; a sample week runs only on state files that land in the sample's own folder.
         # Nothing is claimed or opened until this passes.
-        refuse_mismarked_state(
-            settings.database_path,
-            settings.checkpoint_path,
-            settings.trace_path,
-            test_copy=settings.test_copy,
-            sample=settings.sample_state_path,
-        )
+        # With the check-in on, the same check takes in the check-in's mark; off and under
+        # the trial no mark path is looked at.
+        marks = settings.check_in and not settings.check_in_trial
+        if marks:
+            refuse_unsafe_check_in_marks(settings, NOTHING_CREATED)
+        else:
+            refuse_mismarked_state(
+                settings.database_path,
+                settings.checkpoint_path,
+                settings.trace_path,
+                test_copy=settings.test_copy,
+                sample=settings.sample_state_path,
+            )
         claim = claim_household(settings.database_path, settings.checkpoint_path)
         try:
+            if marks:
+                # Again under the claim, since something can change between the first
+                # check and the claim; then a mark beside no database, before any store
+                # can create the file.
+                refuse_unsafe_check_in_marks(settings, ONLY_LOCKS)
+                if blank_at_start(settings.database_path):
+                    refuse_a_mark_without_its_database(settings.database_path, NO_DATABASE)
             async with open_checkpointer(settings.checkpoint_path) as checkpointer:
                 state = build_application_state(settings, checkpointer, monotonic, real_clock)
                 sweeper: asyncio.Task[None] | None = None
+                reminding: asyncio.Future[None] | None = None
                 try:
                     # A run the record holds as running belongs to a process that
                     # stopped, and its deadline was read on that process's clock: it
@@ -469,12 +705,29 @@ def create_lifespan(
                     sweeper = asyncio.create_task(
                         repeat(SWEEP_INTERVAL_SECONDS, lambda: sweep_aged(state))
                     )
+                    # The evening reminder's schedule, on the household's own start alone.
+                    # Any other start schedules nothing, and one that cannot show which
+                    # start it is says that its reminders are held.
+                    reminders: Callable[[ApplicationState], Awaitable[None]] | None = getattr(
+                        app.state, REMINDERS_ATTRIBUTE, None
+                    )
+                    if reminders is not None and settings.check_in and not settings.check_in_trial:
+                        if settings.check_in_launch == HOUSEHOLD:
+                            reminding = asyncio.ensure_future(reminders(state))
+                        elif settings.check_in_launch != PRIVATE_CHECK:
+                            logger.warning(HELD_LINE)
                     yield
                 finally:
-                    if sweeper is not None:
-                        # Wait for the task to end; what ended it is not raised here.
-                        sweeper.cancel()
-                        await asyncio.wait([sweeper])
+                    # Before anything is canceled or closed: from here no message begins
+                    # to be sent, a queued one included. Not on a worker thread, since a
+                    # full pool would hold it up.
+                    if state.check_in is not None:
+                        state.check_in.close_admission()
+                    for task in (reminding, sweeper):
+                        if task is not None:
+                            # Wait for the task to end; what ended it is not raised here.
+                            task.cancel()
+                            await asyncio.wait([task])
                     state.close()
         finally:
             claim.release()

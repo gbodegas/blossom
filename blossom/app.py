@@ -27,7 +27,7 @@ from fastapi.staticfiles import StaticFiles
 
 from blossom.captures import NotACaptureId, capture_id_from
 from blossom.clock import Clock
-from blossom.dependencies import create_lifespan
+from blossom.dependencies import REMINDERS_ATTRIBUTE, create_lifespan
 from blossom.household import HouseholdGate
 from blossom.routes import (
     captures,
@@ -301,6 +301,10 @@ def create_app(
         app.include_router(check_in.router)
         app.include_router(check_in_parent.router)
         setattr(app.state, student.CHECK_IN_PAGE, check_in.her_week)
+    # The evening reminder's schedule is the check-in's own, never its trial's. The lifespan
+    # starts it, and only on the household's own start.
+    if resolved.check_in and not resolved.check_in_trial:
+        setattr(app.state, REMINDERS_ATTRIBUTE, check_in.keep_reminding)
     if resolved.check_in_trial:
         app.include_router(check_in_trial_page.router)
     app.include_router(verifier.router)
