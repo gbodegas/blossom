@@ -2534,6 +2534,7 @@ def changes_for(
     identities: Mapping[int, IdentityAnswer] | None = None,
     picks: Mapping[int, Pick] | None = None,
     left_out: Collection[int] | None = None,
+    row_chosen: bool = False,
 ) -> list[Change]:
     """Compare each reading with the record: what is new, what is known, what a paste adds.
 
@@ -2601,6 +2602,11 @@ def changes_for(
     is. Said to be new work, here or beside a saved row, it makes a row whose
     id carries the note's first school day and a mark of its words, not its
     date, so two notes of one name that settle one date are two rows.
+
+    ``row_chosen`` says a parent already chose the one row ``store`` shows for these
+    readings, as a review of screenshots does. A teacher's note is then never set apart
+    from that row as another occurrence of its words: whether it is the same homework is
+    what the choice answered.
     """
     occurrences = occurrences or {}
     kinds = kinds or {}
@@ -2680,9 +2686,10 @@ def changes_for(
 
     def noted_elsewhen(item: Assignment, reading: Reading) -> bool:
         """Whether a row keeps a teacher's note's words under a school day other than the
-        one the note was first listed under: another occurrence of the same words."""
+        one the note was first listed under: another occurrence of the same words. Never
+        once a parent chose the row (``row_chosen``)."""
         note = reading.teacher_note
-        if note is None:
+        if note is None or row_chosen:
             return False
         words = " ".join(note.words.split())
         return any(
@@ -3591,6 +3598,7 @@ def keep(
     shown_tasks: Mapping[int, str] | None = None,
     shown_joins: Mapping[int, str] | None = None,
     joins_each: Mapping[int, Sequence[tuple[tuple[Reading, ...], str]]] | None = None,
+    row_chosen: bool = False,
 ) -> Kept | ChangedSinceShown | NotAsked | NotOffered | list[Change]:
     """Compare and write as one: save what the record lacks, and say what changed.
 
@@ -3655,6 +3663,8 @@ def keep(
     with more than one joined note's tick changed, each of those notes as the readings with
     that one tick changed and what the page said saving does with it; the card is checked
     once for each, compared as the save compares, in the same hold on the store.
+
+    ``row_chosen`` is passed to every comparison made here, as ``changes_for`` reads it.
     """
     picks = picks or {}
     crossed = picks.keys() & (identities or {}).keys()
@@ -3674,6 +3684,7 @@ def keep(
                     identities=identities,
                     picks=picks,
                     left_out=left_out,
+                    row_chosen=row_chosen,
                 ),
                 submitted_answers(instruction_answers or {}),
                 asked,
@@ -3689,6 +3700,7 @@ def keep(
             identities=identities,
             picks=picks,
             left_out=left_out,
+            row_chosen=row_chosen,
         )
         refused = frozenset(change.key for change in changes if change.pick_refused is not None)
         # A choice made against instructions that have changed is refused before any other
@@ -3737,6 +3749,7 @@ def keep(
                     identities=identities,
                     picks=picks,
                     left_out=left_out,
+                    row_chosen=row_chosen,
                 ),
                 {card: said},
             )

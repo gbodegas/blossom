@@ -345,7 +345,7 @@ def chosen_answers(
         return {}
     return {
         change.key: IdentityAnswer(target, change.identity_shown, change.identity_basis)
-        for change in changes_for(readings, view, kinds=kinds)
+        for change in changes_for(readings, view, kinds=kinds, row_chosen=True)
         if change.identity_asked and target in change.identity_shown
     }
 
@@ -442,7 +442,9 @@ def writes_nothing_test(
         view = _view(record, target)
         readings = (landing(record, piece.reading, target),)
         answers = chosen_answers(readings, view, target, chosen)
-        [change] = changes_for(readings, view, kinds=chosen, identities=answers or None)
+        [change] = changes_for(
+            readings, view, kinds=chosen, identities=answers or None, row_chosen=True
+        )
         return (
             change.on_record is not None
             and change.on_record.assignment_id == target
@@ -471,6 +473,7 @@ def instruction_question(
         view,
         occurrences=dict.fromkeys(range(len(readings)), UPDATE),
         identities=chosen_answers(readings, view, dest[1]) or None,
+        row_chosen=True,
     )
     return next((c for c in changes if c.instructions_asked), None)
 
@@ -2150,7 +2153,7 @@ def _keep(
     the save's transaction, with the parent's choice of ``target`` as the answer where the
     record asks which homework a card is about: as written, then with each card's occurrence
     answered ``update`` and the instruction choice when the record asks. Anything but a save
-    is a changed effect."""
+    is a changed effect, and so is a save that would add an assignment beside the chosen one."""
     view = _view(record, target)
     answers = chosen_answers(readings, view, target, kinds or None) or None
     kept = keep(
@@ -2162,11 +2165,17 @@ def _keep(
         imported_by="parent",
         now=now,
         today=today,
+        row_chosen=target is not None,
     )
     if not isinstance(kept, Kept):
         occurrences = dict.fromkeys(range(len(readings)), UPDATE)
         changes = changes_for(
-            readings, view, occurrences=occurrences, kinds=kinds or None, identities=answers
+            readings,
+            view,
+            occurrences=occurrences,
+            kinds=kinds or None,
+            identities=answers,
+            row_chosen=target is not None,
         )
         chosen: dict[int, InstructionChoice] = {}
         carrier = next((c for c in changes if c.instructions_asked), None)
@@ -2187,6 +2196,7 @@ def _keep(
             imported_by="parent",
             now=now,
             today=today,
+            row_chosen=target is not None,
         )
-    if not isinstance(kept, Kept):
+    if not isinstance(kept, Kept) or (target is not None and kept.added):
         raise _Changed

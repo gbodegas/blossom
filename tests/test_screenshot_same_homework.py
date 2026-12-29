@@ -26,14 +26,16 @@ from typing import Final
 import pytest
 from fastapi.testclient import TestClient
 
-from blossom import screenshot_page
+from blossom import screenshot_page, screenshot_save
+from blossom.intake import Kept, Reading, keep
 from blossom.routes import imports
 from blossom.screenshot_review import field_most
 from blossom.screenshot_save import SaveHooks, _Changed, _write, review_state
-from blossom.stores.project_state import Assignment
+from blossom.stores.project_state import Assignment, ProjectStateStore
 from tests import import_review_cases
 from tests.import_review_cases import raw_post, saved_with_corrections
 from tests.support import (
+    BLUE,
     OBSERVED_AT,
     PAGE_HEADERS,
     RED,
@@ -1150,6 +1152,110 @@ def test_find_onto_an_assignment_of_another_class_updates_it_and_leaves_the_essa
     assert essays == [essay]
 
 
+def dated_note_found(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, answer: dict[str, object]
+) -> tuple[str, str, str]:
+    """A later week's note, its due date the saved Essay's own, sent to that Essay through "Find
+    under another name": the review's id, its page and the note's field."""
+    draft_id, page = later_week(browser, monkeypatch, answer)
+    field = note_field(page)
+    results = results_of(found_for(browser, page, field, "Essay"))
+    [form] = [form for words, form in results.items() if words.startswith("English 8: Essay")]
+    return draft_id, chosen_from(browser, draft_id, form), field
+
+
+def test_find_onto_the_essay_of_an_earlier_week_s_dated_note_adds_no_second_essay(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Week 1's note, due November 20, saved as the Essay; the same note listed again in the later
+    week and sent to that Essay through "Find under another name". The page says it is already
+    saved, Save counts one assignment already up to date, and the one Essay keeps its id and
+    every field."""
+    with here(open_settings(tmp_path)) as browser:
+        week_saved(browser, monkeypatch, SHORT)
+        [essay] = of_class(browser, "English 8")
+        draft_id, returned, field = dated_note_found(
+            browser, monkeypatch, note_under(LATER_WEEK, SHORT)
+        )
+        before = dump(tmp_path)
+        saved = followed(
+            browser, send(browser, draft_id, page_post(returned, "save", tick=units_on(returned)))
+        )
+        after = dump(tmp_path)
+        essays = of_class(browser, "English 8")
+
+    assert json.loads(chosen_value(returned, field) or "") == {"found": essay.assignment_id}
+    assert says(returned, ALREADY_SAVED), import_review_cases.page_text(returned)
+    assert says_whole(saved, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(saved)
+    assert tables_changed(before, after) == FIND_SAVE_TABLES
+    assert essays == [essay]
+
+
+@pytest.mark.parametrize("slots", [(1, 1), (1, 2)], ids=["one_essay", "two_essays"])
+def test_two_weeks_of_one_dated_note_in_a_review_make_the_essays_chosen(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, slots: tuple[int, int]
+) -> None:
+    """Two weeks' screenshots of one dated note in one review. Both sent to "A new Essay (1)":
+    Save counts and adds one Essay. Sent to two new Essays: it counts and adds two."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(
+            browser,
+            monkeypatch,
+            (RED, note_under(FIRST_WEEK, SHORT)),
+            (BLUE, note_under(LATER_WEEK, SHORT)),
+        )
+        page = answered(browser, draft_id, page)
+        fields = sorted({field for field, _, _, _ in note_choices(page)})
+        choose = {
+            field: json.dumps({"new": slot}, separators=(",", ":"))
+            for field, slot in zip(fields, slots, strict=True)
+        }
+        page = followed(
+            browser,
+            send(browser, draft_id, page_post(page, "review", choose=choose, tick=units_on(page))),
+        )
+        saved = followed(
+            browser, send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        )
+        essays = of_class(browser, "English 8")
+
+    count = len(set(slots))
+    assert says(saved, imports.counted(count, 0, 0, 0)), import_review_cases.page_text(saved)
+    assert [str(item.due_date) for item in essays] == ["2026-11-20"] * count
+
+
+def test_a_save_that_would_add_beside_the_chosen_essay_is_refused_whole(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The later week's note sent to the saved Essay beside a ready Math card, and a record not
+    told of the choice, which adds an Essay beside the chosen one. Save is refused after that
+    write: no homework of either card stays, and only the review keeps its answers, as the page
+    says."""
+    added: dict[bool, int] = {}
+
+    def unaware(
+        items: tuple[Reading, ...], store: ProjectStateStore, *, row_chosen: bool, **named: object
+    ) -> object:
+        kept = keep(items, store, **named)  # type: ignore[arg-type]
+        assert isinstance(kept, Kept)
+        added[row_chosen] = kept.added
+        return kept
+
+    with here(open_settings(tmp_path)) as browser:
+        week_saved(browser, monkeypatch, SHORT)
+        draft_id, page, _ = dated_note_found(browser, monkeypatch, note_and_math(LATER_WEEK, SHORT))
+        monkeypatch.setattr(screenshot_save, "keep", unaware)
+        before = dump(tmp_path)
+        refused = send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        after = dump(tmp_path)
+
+    assert len(units_on(page)) == 2
+    assert added[True] == 1
+    assert refused.status_code == 409
+    assert says(refused.text, "The homework changes weren't saved.")
+    assert tables_changed(before, after) == {"import_draft_answers", "import_drafts"}
+
+
 @pytest.mark.parametrize("found", ["listed", "chosen"])
 def test_same_after_a_find_leaves_the_saved_essay_unchanged(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, found: str
@@ -1848,14 +1954,14 @@ OTHER_CARD_SAVED: Final = {
     "same": ("Saved: 0 new assignments. 1 updated. 1 already up to date.", ["assignments"], 1),
     "remembered_link": (
         "Saved: 0 new assignments. 1 updated.",
-        ["assignments", "date_claims", "school_instructions"],
-        2,
+        ["assignments"],
+        1,
     ),
 }
 """For each choice of the note beside another card choosing the Book essay: the count, the
 tables whose rows the Save changes, and the Book essay rows after it. Same is counted as Same
-beside an ordinary choice is; the remembered link as the main line's run of the same presses
-gives it, a second Book essay row with the note's words beside the one it updates."""
+beside an ordinary choice is; with the remembered link both cards go to the one Book essay,
+which takes the other card's assigned day and nothing more from the note."""
 
 
 def book_essay_linked(browser: TestClient, monkeypatch: pytest.MonkeyPatch) -> Assignment:
@@ -1888,9 +1994,9 @@ def test_the_book_essay_keeps_its_remembered_link_beside_same_and_find_leaves_it
     """The Book essay of the school's list, the next week's note sent there through "Find under
     another name" and saved; the same note read under a third week offers the Book essay as the
     same homework, "Saved before as Book essay" and new work, nothing chosen, under "Is this the
-    same homework?", and Find for "Book essay" lists nothing. The remembered link saved: the
-    count and the Book essay reopened as the same presses give on the main line. Same saved:
-    no homework table changes."""
+    same homework?", and Find for "Book essay" lists nothing. The remembered link, its words and
+    due date on the Book essay already, says so before the Save and is counted so after it, and
+    the one Book essay stands as it was. Same saved: no homework table changes."""
     with here(open_settings(tmp_path)) as browser:
         book = book_essay_linked(browser, monkeypatch)
         before_third = of_class(browser, "English 8")
@@ -1932,15 +2038,11 @@ def test_the_book_essay_keeps_its_remembered_link_beside_same_and_find_leaves_it
         assert tables_changed(before, after) <= REVIEW_TABLES | {PROGRESS}
         assert books == before_third
         return
-    # As the main line's run of these presses gives them: one updated, and beside the Book essay
-    # as it stood a second Book essay row with the note's words.
-    assert says_whole(saved, "Saved: 0 new assignments. 1 updated."), import_review_cases.page_text(
-        saved
-    )
-    assert book in books
-    assert [(item.title, str(item.due_date), str(item.assigned_on)) for item in books] == [
-        ("Book essay", "2026-11-20", "2026-11-09")
-    ] * 2
+    assert says(reviewed, ALREADY_SAVED), import_review_cases.page_text(reviewed)
+    assert says_whole(saved, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(saved)
+    assert tables_changed(before, after) <= REVIEW_TABLES | {PROGRESS}
+    assert books == before_third
+    assert [item.assignment_id for item in books] == [book.assignment_id]
     assert SHORT in book_page
 
 
