@@ -942,7 +942,8 @@ delivery modes:
 | Simulated | `BLOSSOM_CHECK_IN=1`, with `BLOSSOM_CHECK_IN_SEND` unset or `stand-in` | `BLOSSOM_CHECK_IN_TRIAL=1`, with `BLOSSOM_CHECK_IN_PUSH` unset or `stand-in` |
 | Apple | `BLOSSOM_CHECK_IN=1`, `BLOSSOM_CHECK_IN_SEND=apple`, a contact, and the launch mode `household` | `BLOSSOM_CHECK_IN_TRIAL=1`, `BLOSSOM_CHECK_IN_PUSH=apple` and a contact |
 
-- Disabled: nothing of the check-in is stored, sent or logged.
+- Disabled: nothing new of the check-in is stored, and nothing is sent or
+  logged. Check-in data already in the database stays as it is.
 - Simulated: the check-in's records are kept in the database, each send among
   them, marked simulated. No message leaves the computer. An evening's
   reminder is logged as `sent (simulated)`.
