@@ -559,17 +559,19 @@ shared state and both agents, such that neither can read a store directly and
 each receives only what the policy permits. What exists is the gate at the
 edge and a convention enforced at serialization time. Together they make an
 accidental leak hard; they would not stop a future route that reads a store
-and renders whatever it likes. Also not built: encryption on the wire, since
-the home network carries plain HTTP, and any account beyond the two
-passphrases.
+and renders whatever it likes. Also not built: any account beyond the two
+passphrases. Encryption on the wire is a choice made at the start: the usual
+start commands serve plain HTTP on the home network, and a server started with
+a certificate and its key ends TLS itself, which a phone needs before it can
+enroll for the check-in's reminders.
 
 **Not built:** if the system notifies a parent, she is meant to be able to see
 that the notification happened. Nothing implements that.
 
-## There is no sending path
+## No agent has a sending path
 
-Outbound work terminates in a draft that a human transmits by hand. This is
-enforced three ways rather than by instruction:
+An agent's outbound work terminates in a draft that a human transmits by hand.
+This is enforced three ways rather than by instruction:
 
 - `ToolCallable` in `blossom/tools.py` returns `Draft` and nothing else, so the
   registry structurally cannot hold a tool that returns the result of having
@@ -585,6 +587,16 @@ enforced three ways rather than by instruction:
 The claim is not that nothing reaches the network; calling a model
 necessarily would. It is that the ability lives in one named seam per
 dependency instead of anywhere a future route reaches for it.
+
+The homework check-in is the one part of Blossom that sends a message itself:
+an evening reminder, or a test she asks for, to the one device she enrolled. It
+is off by default, and on, it uses a stand-in that sends nothing unless Apple
+delivery is chosen too. The words are fixed in `blossom/web_push.py`, no model
+writes them and no tool in the registry reaches them. `ApplePushTransport` in
+that file is the only transport that reaches Apple, and `reminders_reach_apple`
+in `blossom/dependencies.py` names the only two cases in which a start makes
+one. The modes are in
+[The homework check-in](development.md#the-homework-check-in).
 
 The model framework brings its own tool abstraction, whose tools return
 anything, so the guarantee is carried across it in two layers rather than
@@ -608,7 +620,7 @@ trusted to convention:
   prebuilt agent's own tools. A test confines the middleware constructor to
   that file. Nothing attaches this middleware to an agent yet.
 
-Anything that would leave the family takes two human steps, review and
+A draft that would leave the family takes two human steps, review and
 dispatch. `blossom/agent/gates.py` is the node for the first: it pauses with a
 draft and resumes with a decision, recording it in the graph's saved state.
 For a draft meant to leave, a note to a teacher say, approval marks it for
@@ -796,7 +808,7 @@ confident match from the only candidate; the design calls for three to five.
 **Not wired:** no route or node constructs the router. `ProjectStateStore.lookup`
 still answers the structured side for one that would.
 
-## Seven stores, seven risk profiles
+## Separate stores, separate risk profiles
 
 | Store | Contents | State |
 |---|---|---|
@@ -807,6 +819,8 @@ still answers the structured side for one that would.
 | `TraceStore` | The framework's trace of each run: every node and model call with inputs, outputs, and errors, redacted on the way in | Wired and tested; a file at `BLOSSOM_TRACE_PATH`, swept after two weeks |
 | `WorkloadSignalsStore` | Her presses of the "too much" control: which evening, when, nothing about her | Wired and tested; in the drafts file, swept after a week, deletable by her; each press's id is kept with one time, the later of its handling and its issue, until a cleanup once more than seven days have passed since that time |
 | `HelpRequestsStore` | Her requests for help: when, her words if any, where each stands, a parent's updates, and the id of the homework note a request is about, never the note's words | Wired and tested; in the drafts file, kept until resolved and swept two weeks after; each request's id alone is kept for good |
+| `CheckInStore` | The homework check-in: the server's signing key, the enrolled device's push address and keys, each day's reminder mark and check-in, the saves made there by id, what came of each send, and the restore counter; never a title, a note or a message's words | Wired and tested; in the drafts file, opened only with the check-in or its trial on; days, check-ins and saves swept after a week, and the newest 20 reminders and 20 tests kept |
+| `ImportDraftsStore` | A homework screenshot review while it is open: the screenshots, what was read from them, the answers given and any progress saved for later; what a review saves goes into the family's record, not here | Wired and tested; in the drafts file, unavailable once the review finishes, is discarded or is 48 hours old, and its contents removed from the file then, or by the next hourly sweep or start; ids, times and a page key stay until the first sweep or start after the 48 hours |
 
 They are separate because their retention and access rules differ, not for
 tidiness. `ReflectionsStore.write` refuses any subject other than `SYSTEM`, so

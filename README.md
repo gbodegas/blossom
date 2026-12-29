@@ -189,8 +189,16 @@ when switching from this sample to a household's settings.
 ## What leaves the computer
 
 The week, homework notes, hand-in updates and School text review work
-locally. Blossom doesn't contact the school, read email, submit homework
-or send reminders.
+locally. Blossom doesn't contact the school, read email or submit homework.
+
+The homework check-in and its evening reminder start turned off. Turned on,
+they only record each reminder on this computer, unless the household also
+chooses Apple delivery. Then Blossom sends a short message through Apple's
+push service to the one device she enrolled. The message is encrypted for that
+device and names no homework. Apple also receives the device's push address
+and the contact the household set.
+[The homework check-in](docs/development.md#the-homework-check-in) lists the
+three delivery modes and their settings.
 
 Two optional features use a paid Anthropic API key:
 

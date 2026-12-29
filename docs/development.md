@@ -172,6 +172,11 @@ With the app running as the README describes:
   factual claim, the policy it was checked against, and the result. A
   placeholder: one fixed example of the shape, not a report on the latest
   run. JSON for now.
+- `/student/check-in` is her daily homework check-in, `/parent/check-in` says
+  whether reminders are on for a phone and lets a parent turn them off, and
+  `/parent/check-in-trial` is the tester's page. The first two answer only with
+  the check-in or its trial on, and the third only on the trial; see
+  [The homework check-in](#the-homework-check-in).
 - <http://127.0.0.1:8000/docs> is the interactive API page, where the
   parent's routes can be driven directly. The "too much" signal is sent by
   posting to `/student/workload-signals` with `signal_id`, a new id of 32
@@ -343,6 +348,18 @@ Three files under `.local/` outlive a restart:
   a deleted note included if the copy was made before she deleted it. A note
   saved before notes could be deleted can only be archived, since nothing
   shows it was never asked about.
+  Once the homework check-in or its trial has been on, ten more tables hold
+  what it keeps: `check_in_keys`, the server's signing key; `check_in_device`,
+  the one enrolled device's push address and keys; `check_in_days`, when each
+  day was reminded; `check_in_records`, when she checked in;
+  `check_in_saves` and `check_in_saved_rows`, the saves made there, by the ids
+  of the homework and of her updates; `check_in_sends`, each reminder or test
+  with its time, whether it went to Apple or was simulated, and the answer;
+  `check_in_switches`, when her sign-ins on a trial copy were ended;
+  `check_in_enrollment`, a version raised as the enrollment changes; and
+  `check_in_restore`, the restore counter and the latest suspension. None holds
+  a title, a note or a message's words. Days, check-ins and saves are swept
+  after a week, and the newest 20 reminders and 20 tests are kept.
 - `checkpoints.sqlite3` holds a graph's saved state, including a pause at the
   approval gate. It is cleared as soon as a run ends or a decision is made,
   and an expired draft's state goes with it, so it holds only what is
@@ -356,8 +373,21 @@ Three files under `.local/` outlive a restart:
   `blossom/agent/trace.py` is the place to keep names or dates out of it;
   the default keeps everything.
 
-Deleting the three files resets the demo, and with it every saved draft,
-decision, run, and trace.
+A household's check-in keeps one small file more, `check-in.mark`, beside
+`blossom.sqlite3`; see
+[The check-in's restore mark](#the-check-ins-restore-mark).
+
+On a household's computer these files are the family's own record. Never
+delete them there. The household's `.env` uses the same default paths under
+`.local/` as a demo does, so a folder's name alone doesn't say which it is.
+
+To start a demo of made-up data over, stop Blossom and point the three paths at
+a new, empty folder, which deletes nothing. The sample week starts over in a
+new checkout instead, as [The sample week](#the-sample-week) says. The files of
+one demo are a set: the three above and, where the check-in has been on,
+`check-in.mark`. A reset includes all of them, and with them every saved draft,
+decision, run, and trace. A mark left without its database can stop the next
+start with the check-in on, as `database-missing`.
 
 The test suite never opens them. Each test keeps its state in a temporary
 folder. A `BLOSSOM_DATABASE_PATH`, `BLOSSOM_CHECKPOINT_PATH`, or
@@ -615,13 +645,16 @@ networks; say yes for private only. On her tablet or computer, open
 what Windows shows under Settings, System, About, or the computer's address on
 the home network. Bookmark it.
 
-The connection is plain HTTP, which is fine on the home network and nowhere
-else: never forward the port through the router or put the server on the
-internet. The sign-in tells the two people apart on the family's own network;
-it is not a defense against the internet. Nothing goes in front of the
-server either: the origin check compares the scheme and address the server
-itself was reached by, and a proxy that ended TLS ahead of it would make
-every form read as from elsewhere.
+With the commands above the connection is plain HTTP, which is fine on the
+home network and nowhere else. The homework check-in's phone needs HTTPS: add
+`--ssl-certfile` and `--ssl-keyfile` to the same command, each with its file's
+path, and open the `https://` address instead; see
+[The homework check-in](#the-homework-check-in). Either way, never forward the
+port through the router or put the server on the internet. The sign-in tells
+the two people apart on the family's own network; it is not a defense against
+the internet. Nothing goes in front of the server either: the origin check
+compares the scheme and address the server itself was reached by, and a proxy
+that ended TLS ahead of it would make every form read as from elsewhere.
 
 ### Upgrading and rolling back
 
@@ -900,6 +933,34 @@ or started, no check-in table is made, no mark file is examined, read or
 written, and check-in data a database already holds stays exactly as it is,
 for any number of starts.
 
+A message, which is a reminder or a test she asks for, has one of three
+delivery modes:
+
+| Mode | On the household's server | In the trial, on a sample week |
+|---|---|---|
+| Disabled, the default | `BLOSSOM_CHECK_IN` unset | `BLOSSOM_CHECK_IN_TRIAL` unset |
+| Simulated | `BLOSSOM_CHECK_IN=1`, with `BLOSSOM_CHECK_IN_SEND` unset or `stand-in` | `BLOSSOM_CHECK_IN_TRIAL=1`, with `BLOSSOM_CHECK_IN_PUSH` unset or `stand-in` |
+| Apple | `BLOSSOM_CHECK_IN=1`, `BLOSSOM_CHECK_IN_SEND=apple`, a contact, and the launch mode `household` | `BLOSSOM_CHECK_IN_TRIAL=1`, `BLOSSOM_CHECK_IN_PUSH=apple` and a contact |
+
+- Disabled: nothing new of the check-in is stored, and nothing is sent or
+  logged. Check-in data already in the database stays as it is.
+- Simulated: the check-in's records are kept in the database, each send among
+  them, marked simulated. No message leaves the computer. An evening's
+  reminder is logged as `sent (simulated)`.
+- Apple: the same records are kept, with each send marked as Apple's. Apple's
+  push service receives the device's push address, the message encrypted for
+  that device, and a signed token that holds the contact. The message has fixed
+  words and the address to open, and names no homework. An evening's reminder
+  is logged as `sent (apple)` once Apple accepts it, which doesn't say that the
+  phone showed it.
+
+On the household's server, any other launch mode is simulated whatever the send
+setting says, and has no evening schedule. The household's settings and the
+trial's are separate: `BLOSSOM_CHECK_IN_PUSH` is read only in the trial, and
+`BLOSSOM_CHECK_IN_SEND` only with `BLOSSOM_CHECK_IN` on. The trial has no
+evening schedule either: it sends only when someone asks for it, and logs no
+`check-in reminder` line.
+
 Three settings are read only while `BLOSSOM_CHECK_IN` is on, or in the one
 case named for the contact:
 
@@ -989,10 +1050,13 @@ start would then hold one more evening.
 else. `<label>` is the kind of error, one of a short fixed list, never its
 message. No recovery line says anything about an evening's reminder.
 
-Each evening the server logs one line, and one more each time a restart has
-it work the day out again: `check-in reminder YYYY-MM-DD:` and the outcome,
-as `.env.example` lists them. No line of either kind holds a contact, a key,
-a device, a counter, a file name someone chose or an error's message.
+A household start logs a line for each day, `check-in reminder YYYY-MM-DD:` and
+the outcome, as `.env.example` lists them. A day can have more than one: a
+refused reminder and its retry each log a line, a restart can log another as it
+works the day out again, and so can an error. More lines don't mean more
+reminders: the outcome on each says whether anything was handed over. No line
+of either kind holds a contact, a key, a device, a counter, a file name someone
+chose or an error's message.
 
 The database keeps the date and the `<event>` of its latest suspension with
 no day limit, and every backup made after that suspension carries them,
