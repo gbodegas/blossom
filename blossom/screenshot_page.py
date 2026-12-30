@@ -2398,6 +2398,23 @@ def _split_question(
     )
 
 
+def _dates_chosen(
+    state: ReviewState, choices: Mapping[str, tuple[str, ...]]
+) -> dict[tuple[str, str], str]:
+    """Each due or assigned date a page giving a press's choices back shows chosen as posted, by
+    its question, where the answers held have another or none: the one date posted for the
+    question, among those it offers."""
+    chosen = {}
+    for unit in state.validation.units:
+        for q in unit.questions:
+            posted = choices.get(answer_field(q.kind, q.subject), ())
+            if len(posted) != 1 or posted[0] == state.values.get((q.kind, q.subject)):
+                continue
+            if posted[0] in {day.isoformat() for _, day in q.options}:
+                chosen[(q.kind, q.subject)] = posted[0]
+    return chosen
+
+
 def rows_shown(
     state: ReviewState,
     *,
@@ -2545,6 +2562,11 @@ def rows_shown(
             confirm_on.setdefault(asked, piece.name if apart else first_of_row[piece.key])
             asking.setdefault(asked, []).append(piece)
     previews = {e.dest: e for e in state.preview}
+    # A page that gives a press's choices back shows its dates chosen as posted (``_carried``),
+    # so what it says saving does is worked out with those. Which groups are ready, their ticks
+    # and what the page signs stay on the answers held.
+    dated = _dates_chosen(state, choices or {})
+    as_chosen = {e.dest: e for e in state.rework(state.mapping, dated)[1]} if dated else previews
     digests = unit_digests(state)
     asks_where = frozenset(
         name for unit in state.validation.units if retaken & set(unit.unit) for name in unit.unit
@@ -2677,7 +2699,7 @@ def rows_shown(
                 ),
                 helper=SAID["type_helper"],
                 about=about,
-                notes=_type_lines(state, row_pieces, labels, places, previews, asks_where),
+                notes=_type_lines(state, row_pieces, labels, places, as_chosen, asks_where),
             )
         same = "" if stored is None or not same_answer(stored) else value_json(stored)
         if same:
@@ -2736,12 +2758,14 @@ def rows_shown(
             still = _still_open(entry, members, values, waiting, corrections)
             still_any = still_any or bool(still)
             still_names.update(still)
+            shown_as = as_chosen[dest]
+            left = _still_open(shown_as, members, values, waiting, corrections)
             said_open = (
                 None
-                if not still
-                else "Still to answer: " + ", ".join(OPEN_NAMES[q] for q in still) + "."
+                if not left
+                else "Still to answer: " + ", ".join(OPEN_NAMES[q] for q in left) + "."
             )
-            label = _dest_label(state, entry, labels, members[0].title)
+            label = _dest_label(state, shown_as, labels, members[0].title)
             questions = tuple(_dest_questions(state, entry, label, values))
             placed |= set(entry.pieces)
             if unproposed & set(unit.unit):
@@ -2762,7 +2786,7 @@ def rows_shown(
                     for at, member in enumerate(members)
                 ]
                 continue
-            head = _card_head(state, entry, labels, until, last_open, said_open)
+            head = _card_head(state, shown_as, labels, until, last_open, said_open)
             blocks.append(
                 (
                     min(order[m.name] for m in members),
