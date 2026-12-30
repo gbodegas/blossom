@@ -157,6 +157,8 @@ SAID: Final = {
     "note_milestone_one": "The note gives a possible date for {words}: {day}.",
     "note_milestone_two": "The note gives two possible dates for {words}: {first} or {second}.",
     "note_milestone_many": "The note gives possible dates for {words}: {days} or {last}.",
+    "note_one_assignment": "Blossom read this as one assignment. Check its due date and add any "
+    "missing assignments separately.",
     "too_long": "Keep the {named} to {most:,} characters or fewer.",
     "nothing": "none",
     "lost_correction": "This card's corrections changed since you chose, so choose where it goes "
@@ -2063,8 +2065,10 @@ def note_lines(pieces: Iterable[Piece]) -> list[str]:
     and, where the note settles no due date, its dates as text and never as choices: one
     date it mentions, with no milestone, in one line saying the due date is unclear;
     otherwise that it doesn't settle one, with the dates it could mean, each milestone's
-    dates in one line for its words and the dates it names. A date in another year than the
-    school day's is said with its year."""
+    dates in one line for its words and the dates it names. After the milestones' lines, where
+    they are for two or more different words, one line says the note was read as one
+    assignment: it says how the note was read, whatever date the family then gives it. A date
+    in another year than the school day's is said with its year."""
     out: list[str] = []
     for piece in pieces:
         task = None if piece.reading is None else piece.reading.teacher_note
@@ -2083,6 +2087,8 @@ def note_lines(pieces: Iterable[Piece]) -> list[str]:
             days = " or ".join(_day_in(day, year) for day in task.choices)
             out.append(SAID["note_could_mean"].format(days=days))
         out += _milestone_lines(task.milestones, year)
+        if len({each.words for each in task.milestones}) > 1:
+            out.append(SAID["note_one_assignment"])
         if task.named:
             days = " and ".join(_day_in(day, year) for day in task.named)
             out.append(SAID["note_names"].format(days=days))
