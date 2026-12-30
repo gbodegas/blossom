@@ -3231,6 +3231,29 @@ def test_a_saved_note_read_under_a_later_week_is_new_work_not_already_saved(
     assert rows == [("Essay", None)] * 2
 
 
+def test_a_saved_dated_note_pasted_under_a_later_week_is_still_new_work(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A note that settles its own due date, saved from one Monday's text and pasted again under
+    the next Monday, where nobody has chosen a saved row for it: unselected and not already
+    saved, and ticked and saved it is added beside the first."""
+    dated = ESSAY_WEEK.replace(" Write an outline.", "")
+    with client_in(tmp_path, today="2026-11-16") as client:
+        first = client.post("/parent/inbox/read", data={"text": dated}).text
+        client.post("/parent/inbox/keep", data=ticked_form(first) | {"take-0": "1"})
+        later = client.post(
+            "/parent/inbox/read", data={"text": dated.replace("11/09/2026", "11/16/2026")}
+        ).text
+        kept = client.post("/parent/inbox/keep", data=ticked_form(later) | {"take-0": "1"})
+        rows = [(row.title, str(row.due_date)) for row in store_of(client).all_assignments()]
+
+    assert ALREADY_SAVED not in card(later, "Essay")
+    assert numbers(later, TICKED) == set()
+    assert kept.status_code == 303
+    assert kept.headers["location"].endswith("added=1&updated=0&unchanged=0")
+    assert rows == [("Essay", "2026-11-20")] * 2
+
+
 UNDATED_REPEATS = [
     pytest.param(ESSAY_WEEK, id="two-sentences"),
     pytest.param(

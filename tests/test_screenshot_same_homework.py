@@ -46,6 +46,7 @@ from tests.support import (
     here,
     homework_answer,
     homework_card,
+    homework_from_a_note,
     note_card,
     open_settings,
     opened_for_typing,
@@ -1224,6 +1225,50 @@ def test_two_weeks_of_one_dated_note_in_a_review_make_the_essays_chosen(
     assert [str(item.due_date) for item in essays] == ["2026-11-20"] * count
 
 
+def test_dated_notes_of_two_weeks_go_to_the_homework_of_her_own_note_chosen_for_them(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Homework made from the student's own note. The first week's dated note sent to it through
+    "Find under another name" and saved, then the later week's sent there through "Saved before
+    as": the second Save counts one assignment already up to date, and it is still the one
+    assignment, under its own id and title."""
+    with here(open_settings(tmp_path)) as browser:
+        hers = homework_from_a_note(
+            state_of(browser).project_state,
+            course="English 8",
+            title="Book paper",
+            due_date=date(2026, 11, 20),
+        )
+        draft_id, page = later_week(browser, monkeypatch, note_under(FIRST_WEEK, SHORT))
+        found = results_of(found_for(browser, page, note_field(page), "Book paper"))
+        [form] = [form for words, form in found.items() if words.startswith("English 8: Book")]
+        page = chosen_from(browser, draft_id, form)
+        first = send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        kept = of_class(browser, "English 8")
+        draft_id, page = later_week(browser, monkeypatch, note_under(LATER_WEEK, SHORT))
+        field = note_field(page)
+        linked = json.dumps({"linked": hers}, separators=(",", ":"))
+        assert linked in [value for name, value, _, _ in destinations_drawn(page) if name == field]
+        page = followed(
+            browser,
+            send(
+                browser,
+                draft_id,
+                page_post(page, "review", choose={field: linked}, tick=units_on(page)),
+            ),
+        )
+        answer = send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        saved = followed(browser, answer)
+        after = of_class(browser, "English 8")
+
+    assert first.status_code != 409
+    assert answer.status_code != 409
+    assert says(page, ALREADY_SAVED), import_review_cases.page_text(page)
+    assert says_whole(saved, imports.counted(0, 0, 1, 0)), import_review_cases.page_text(saved)
+    assert [(item.assignment_id, item.title) for item in kept] == [(hers, "Book paper")]
+    assert after == kept
+
+
 def test_a_save_that_would_add_beside_the_chosen_essay_is_refused_whole(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1957,11 +2002,17 @@ OTHER_CARD_SAVED: Final = {
         ["assignments"],
         1,
     ),
+    "remembered_link_and_instructions": (
+        "Saved: 0 new assignments. 1 updated.",
+        ["assignments", "school_instructions"],
+        1,
+    ),
 }
 """For each choice of the note beside another card choosing the Book essay: the count, the
 tables whose rows the Save changes, and the Book essay rows after it. Same is counted as Same
 beside an ordinary choice is; with the remembered link both cards go to the one Book essay,
-which takes the other card's assigned day and nothing more from the note."""
+which takes the other card's assigned day, and its instructions where it has any, and nothing
+more from the note."""
 
 
 def book_essay_linked(browser: TestClient, monkeypatch: pytest.MonkeyPatch) -> Assignment:
@@ -2090,26 +2141,28 @@ def test_a_school_instruction_kept_with_no_school_day_is_no_earlier_occurrence(
     assert "Which homework is this?" not in html.unescape(review_form(page))
 
 
-def note_and_book(day: str) -> dict[str, object]:
-    """The English 8 note beside the Book essay card of the school's list under one heading."""
+def note_and_book(day: str, instruction: str | None = None) -> dict[str, object]:
+    """The English 8 note beside the Book essay card of the school's list under one heading,
+    that card with these instructions."""
     heading = {"text": day, "y": 150, "uncertain": None}
-    book = {**BOOK, "y_top": 320, "y_bottom": 400}
+    book = {**BOOK, "instruction": instruction, "y_top": 320, "y_bottom": 400}
     return homework_answer(headings=[heading], cards=[note_card("English 8", SHORT, 200), book])
 
 
-@pytest.mark.parametrize("note_choice", ["same", "remembered_link"])
+@pytest.mark.parametrize("note_choice", list(OTHER_CARD_SAVED))
 def test_another_card_choosing_the_book_essay_beside_the_note(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, note_choice: str
 ) -> None:
     """The Book essay state with the third week's note read beside a Book essay card of the
     school's list. The note's Same or its remembered link chosen with the page's radio, the
     other card's Book essay chosen with its own, Review changes, the later week's assigned day
-    chosen for that card with its radio and Review changes, then Save: the count and the rows
-    the Save changes, as the same presses give them on the main line where it offers the
-    choice."""
+    chosen for that card with its radio and Review changes (and where the card has
+    instructions, those alone chosen the same way), then Save: the count and the rows the Save
+    changes, as the same presses give them on the main line where it offers the choice."""
     with here(open_settings(tmp_path)) as browser:
         book = book_essay_linked(browser, monkeypatch)
-        draft_id, page = later_week(browser, monkeypatch, note_and_book(THIRD_WEEK))
+        instruction = "Bring a draft." if note_choice.endswith("_and_instructions") else None
+        draft_id, page = later_week(browser, monkeypatch, note_and_book(THIRD_WEEK, instruction))
         [field] = {
             name
             for name, value, _, _ in destinations_drawn(page)
@@ -2120,7 +2173,7 @@ def test_another_card_choosing_the_book_essay_beside_the_note(
         [note_value] = [
             json.dumps(value, separators=(",", ":"))
             for value, _, words in offered
-            if (words.startswith(LINKED) if note_choice == "remembered_link" else value.get("same"))
+            if (value.get("same") if note_choice == "same" else words.startswith(LINKED))
         ]
         book_value = json.dumps({"existing": book.assignment_id}, separators=(",", ":"))
         assert book_value in [v for name, v, _, _ in destinations_drawn(page) if name == other]
@@ -2134,6 +2187,18 @@ def test_another_card_choosing_the_book_essay_beside_the_note(
             browser, draft_id, page_post(page, "review", choose=assigned, tick=units_on(page))
         )
         reviewed_page = followed(browser, reviewed)
+        if instruction:
+            [question] = import_review_cases.fields_of(reviewed_page, "answer:instructions:")
+            [applies] = [
+                value
+                for value, words in import_review_cases.worded_options(reviewed_page, question)
+                if words == instruction
+            ]
+            answer = page_post(
+                reviewed_page, "review", choose={question: applies}, tick=units_on(reviewed_page)
+            )
+            reviewed = send(browser, draft_id, answer)
+            reviewed_page = followed(browser, reviewed)
         before = dump(tmp_path)
         saved = followed(
             browser,
