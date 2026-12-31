@@ -855,6 +855,12 @@ class ReviewState:
     )
     """These pieces worked out with other corrections, from the tables this state was read from,
     with no further read of the record."""
+    redated: Callable[[Sequence[str], Mapping[tuple[str, str], str]], tuple[PreviewEntry, ...]] = (
+        dataclasses.field(default=lambda _unit, _dated: (), compare=False)
+    )
+    """The preview of the group with these pieces, other dates answering its own date questions,
+    against the same record. Every other group keeps the answers held, as saving this group
+    alone reads them (``checked_beside``)."""
 
     @property
     def by_name(self) -> dict[str, Piece]:
@@ -1235,6 +1241,13 @@ def _review_state(
         kept = {n for n in defaulted if n in other and other[n] == mapping.get(n)}
         return work(other, kept, {})
 
+    def redated(
+        unit: Sequence[str], dated: Mapping[tuple[str, str], str]
+    ) -> tuple[PreviewEntry, ...]:
+        beside = checked_beside(unit, pieces, validation, mapping, rows, saved)
+        _, shown_there = work(mapping, defaulted, {}, beside, dated)
+        return tuple(entry for entry in shown_there if set(entry.pieces) <= set(unit))
+
     proven = frozenset(
         (piece.name, tag)
         for piece in pieces
@@ -1272,6 +1285,7 @@ def _review_state(
         lambda typed: tuple(
             pieces_from(tables.readings, split, tables.discards, now, typed, due_read, joined)[0]
         ),
+        redated,
     )
 
 

@@ -19241,6 +19241,258 @@ def test_each_page_that_stores_nothing_keeps_answers_as_posted_and_defaults_as_d
     assert hidden_value(answer.text, "defaults") == hidden_value(review.page, "defaults")
 
 
+def lab_report_card(due: str, y_top: int = 200) -> dict[str, Any]:
+    """The Science 8 Lab report, due this day."""
+    return homework_card(
+        course="Science 8",
+        title="Lab report",
+        instruction="Write up the experiment.",
+        footer=f"Due ({due})",
+        y_top=y_top,
+        y_bottom=y_top + 80,
+    )
+
+
+def under_monday(day: str, *cards: dict[str, Any]) -> dict[str, Any]:
+    """These cards alone under one Monday's heading."""
+    return homework_answer(
+        headings=[{"text": f"Monday {day}", "y": 150, "uncertain": None}], cards=list(cards)
+    )
+
+
+def the_lab_report(browser: TestClient) -> tuple[date | None, date | None]:
+    """The due and assigned dates of the one Science 8 assignment on record."""
+    [lab] = [
+        a for a in state_of(browser).project_state.all_assignments() if a.course == "Science 8"
+    ]
+    return lab.due_date, lab.assigned_on
+
+
+def lab_report_read_again(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, str, str, str]:
+    """Lab report, due Thu 11/12, and a Reading card, saved from one week; then a later week's
+    review sending Lab report, due Thu 11/19, and Reading with other words to those two
+    assignments: the review's id, its page, and the fields asking Lab report's due and assigned
+    dates."""
+
+    def reading(words: str) -> dict[str, Any]:
+        return homework_card(
+            title="Reading",
+            instruction=words,
+            footer="Due (11/18/2026)",
+            y_top=320,
+            y_bottom=400,
+        )
+
+    first = under_monday("11/9/2026", lab_report_card("11/12/2026"), reading("Read chapter 1."))
+    earlier, page = read_review(browser, monkeypatch, (RED, first))
+    page = her_name_answered(browser, earlier, page)
+    assert send(browser, earlier, page_post(page, "save", tick=units_on(page))).status_code == 200
+    again = under_monday("11/16/2026", lab_report_card("11/19/2026"), reading("Read chapter 2."))
+    draft_id, page = read_review(browser, monkeypatch, (BLUE, again))
+    onto = {
+        field: value
+        for field in fields_of(page, "answer:destination:")
+        for value, _ in options_of(page, field)
+        if "existing" in value
+    }
+    assert len(onto) == 2
+    page = followed(browser, send(browser, draft_id, shown_post(page, "keep", choose=onto)))
+    [due] = fields_of(page, "answer:due:")
+    return draft_id, page, due, due.replace("answer:due:", "answer:assigned:")
+
+
+def lab_preview(page: str) -> tuple[str | None, list[str], str]:
+    """What the page says saving does to Lab report: its due line, the lines about its chosen
+    dates, and everything its preview says, read before its first card."""
+    [group] = [
+        part
+        for part in re.findall(r'<article class="assignment".*?</article>', page, re.S)
+        if "<h3>Lab report</h3>" in part
+    ]
+    head = html.unescape(group.partition("<fieldset")[0])
+    due = re.search(r'<p class="due">(.*?)</p>', head)
+    return due and due.group(1), re.findall(r'<p class="effect">(.*?)</p>', head), head
+
+
+def lab_dates_chosen(page: str, *fields: str) -> list[list[str]]:
+    """Each of these questions' chosen dates, every one marked "Not saved yet."."""
+    for field in fields:
+        block = fieldset_of(page, field)
+        assert block is not None
+        assert NOT_SAVED_YET in html.unescape(block)
+    return [[value for value, shown in options_of(page, field) if shown] for field in fields]
+
+
+def test_a_refused_save_previews_the_dates_its_page_shows_chosen(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lab report's older dates kept with both groups ticked, then its later ones chosen beside a
+    conflict on Reading. The page Save is refused on previews the dates it shows chosen, each
+    still "Not saved yet.", and nothing is written. With only the conflict corrected, the next
+    Save writes those dates."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page, due, assigned = lab_report_read_again(browser, monkeypatch)
+        older = {due: "2026-11-12"} | dict.fromkeys(
+            fields_of(page, "answer:assigned:"), "2026-11-09"
+        )
+        ticked = page_post(page, "keep", choose=older, tick=units_on(page))
+        kept = followed(browser, send(browser, draft_id, ticked))
+        [question] = fields_of(kept, "answer:instructions:")
+        before = (on_the_record(browser), the_lab_report(browser))
+        sent = shown_post(
+            kept,
+            "save",
+            choose={due: "2026-11-19", assigned: "2026-11-16"},
+            add=the_conflict_on(kept, question),
+        )
+        answer = send(browser, draft_id, sent)
+        after = (on_the_record(browser), the_lab_report(browser))
+        saved = send(browser, draft_id, conflict_corrected(answer.text, "save", question))
+        written = the_lab_report(browser)
+
+    assert lab_preview(kept)[0] == "Due Thursday, November 12"
+    assert answer.status_code == 422
+    assert CONFLICT_SAID in page_text(answer)
+    assert lab_dates_chosen(answer.text, due, assigned) == [["2026-11-19"], ["2026-11-16"]]
+    said_due, effects, head = lab_preview(answer.text)
+    assert said_due == "Due Thursday, November 19"
+    assert "Assigned Monday, November 16." in head
+    assert effects == [
+        "Due Thu 11/19, as you chose. The school's Thu 11/12 is kept beside it, and her page will "
+        "say the sources disagree.",
+        "Its assigned date becomes Mon 11/16, as you chose. The saved Mon 11/9 isn't kept.",
+    ]
+    assert after == before
+    assert before[1] == (date(2026, 11, 12), date(2026, 11, 9))
+    assert saved.status_code in (200, 303)
+    assert written == (date(2026, 11, 19), date(2026, 11, 16))
+
+
+def test_a_refused_save_with_a_date_first_chosen_on_it_doesn_t_ask_for_that_date(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No date kept for Lab report, only Reading's: its preview asks for both. Both chosen beside
+    a conflict on Reading, the page Save is refused on previews them and asks for neither."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page, due, assigned = lab_report_read_again(browser, monkeypatch)
+        [other] = [field for field in fields_of(page, "answer:assigned:") if field != assigned]
+        reading = shown_post(page, "keep", choose={other: "2026-11-09"})
+        page = followed(browser, send(browser, draft_id, reading))
+        [question] = fields_of(page, "answer:instructions:")
+        sent = shown_post(
+            page,
+            "save",
+            choose={due: "2026-11-19", assigned: "2026-11-16"},
+            add=the_conflict_on(page, question),
+        )
+        answer = send(browser, draft_id, sent)
+
+    assert "Still to answer: the due date, the assigned date." in lab_preview(page)[2]
+    assert answer.status_code == 422
+    assert lab_dates_chosen(answer.text, due, assigned) == [["2026-11-19"], ["2026-11-16"]]
+    said_due, effects, head = lab_preview(answer.text)
+    assert said_due == "Due Thursday, November 19"
+    assert effects[0].startswith("Due Thu 11/19, as you chose.")
+    assert "Still to answer" not in head
+
+
+def test_a_new_assignment_from_two_cards_is_named_by_the_date_a_refused_save_chose(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two Lab report cards with different due dates sent to one new assignment, the older date
+    kept. Save pressed with the later one chosen and nothing ticked: the page's preview and the
+    question about the date both name the later one."""
+    both = under_monday(
+        "11/16/2026", lab_report_card("11/12/2026"), lab_report_card("11/19/2026", 300)
+    )
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = read_review(browser, monkeypatch, (RED, both))
+        page = her_name_answered(browser, draft_id, page)
+        one = dict.fromkeys(fields_of(page, "answer:destination:"), '{"new":1}')
+        page = followed(browser, send(browser, draft_id, shown_post(page, "keep", choose=one)))
+        [due] = fields_of(page, "answer:due:")
+        older = shown_post(page, "keep", choose={due: "2026-11-12"})
+        kept = followed(browser, send(browser, draft_id, older))
+        answer = send(browser, draft_id, page_post(kept, "save", choose={due: "2026-11-19"}))
+
+    asked = "Due date for A new Lab report, due Thu {}"
+    assert lab_preview(kept)[0] == "Due Thursday, November 12"
+    assert asked.format("11/12") in str(fieldset_of(kept, due))
+    assert says(answer.text, imports.PRESS_SAID["none_chosen"])
+    assert lab_dates_chosen(answer.text, due) == [["2026-11-19"]]
+    assert lab_preview(answer.text)[0] == "Due Thursday, November 19"
+    assert asked.format("11/19") in str(fieldset_of(answer.text, due))
+
+
+@pytest.mark.parametrize(
+    ("kept_on", "chosen", "alone", "written"),
+    [
+        ("2026-10-15", "2026-10-08", True, [("Gamma", date(2026, 10, 8))]),
+        ("2026-10-08", "2026-10-15", True, [("Alpha", date(2026, 10, 8))]),
+        (
+            "2026-10-08",
+            "2026-10-15",
+            False,
+            [("Alpha", date(2026, 10, 8)), ("Gamma", date(2026, 10, 15))],
+        ),
+    ],
+    ids=["onto its dates, alone", "off its dates, alone", "off its dates, both"],
+)
+def test_a_rename_beside_a_new_assignment_s_unsaved_date_is_previewed_as_the_next_save_writes_it(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kept_on: str,
+    chosen: str,
+    alone: bool,
+    written: list[tuple[str, date]],
+) -> None:
+    """Saved Alpha, due 10/8, renamed "Gamma" beside two "Gamma" cards sent to one new assignment,
+    whose due date is kept. Save pressed with its other date chosen and nothing ticked writes
+    nothing, and the page says of Alpha's title what it said before, the same groups ready with the
+    same checks signed. The next Save, of Alpha alone or of both, does what that page said."""
+    one = card_beside(y_bottom=400)
+    two = card_beside(footer="Due (10/15/2026)", y_top=420, y_bottom=500)
+    with here(open_settings(tmp_path)) as browser:
+        earlier, page = read_review(
+            browser, monkeypatch, (RED, homework_answer(cards=[alpha_card()]))
+        )
+        page = answered(browser, earlier, page)
+        send(browser, earlier, page_post(page, "save", tick=units_on(page)))
+        cards = homework_answer(cards=[alpha_card(), one, two])
+        draft_id, page = read_review(browser, monkeypatch, (BLUE, cards))
+        page = answered(browser, draft_id, page)
+        page = titles_typed_and_reviewed(browser, draft_id, page, ["Gamma"])
+        first, *others = destination_fields(page)
+        onto = dict.fromkeys(others, '{"new":1}')
+        onto[first] = next(value for value, _ in options_of(page, first) if "existing" in value)
+        page = followed(browser, send(browser, draft_id, shown_post(page, "keep", choose=onto)))
+        [due] = fields_of(page, "answer:due:")
+        keep = shown_post(page, "keep", choose={due: kept_on})
+        kept = followed(browser, send(browser, draft_id, keep))
+        before = import_review_cases.every_row(browser)
+        refused = send(browser, draft_id, page_post(kept, "save", choose={due: chosen})).text
+        after = import_review_cases.every_row(browser)
+        ticks = units_on(refused)[:1] if alone else units_on(refused)
+        send(browser, draft_id, page_post(refused, "save", tick=ticks))
+        rows = english(browser)
+
+    pages = (kept, refused)
+    told = [import_review_cases.page_text(shown) for shown in pages]
+    ready, ready_after = [
+        (units_on(shown), [f for f in page_post(shown, "save") if f[0].startswith("digest:")])
+        for shown in pages
+    ]
+    assert after == before
+    assert lab_dates_chosen(refused, due) == [[chosen]]
+    assert ["Its title becomes “Gamma”." in said for said in told] == [kept_on == "2026-10-15"] * 2
+    assert [beside_new("Gamma") in said for said in told] == [kept_on == "2026-10-08"] * 2
+    assert ready_after == ready
+    assert len(ready[1]) == 2
+    assert sorted(rows) == written
+
+
 def under_an_unsure_heading(browser: TestClient, monkeypatch: pytest.MonkeyPatch) -> ChoicesReview:
     """That review, with another screenshot's card under a day heading the reader wasn't sure of."""
     unsure = homework_answer(
