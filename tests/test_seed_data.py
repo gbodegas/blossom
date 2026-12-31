@@ -160,7 +160,7 @@ def test_the_fixtures_span_two_school_weeks_with_every_state_named() -> None:
     assert '<span class="source">School portal</span>' in next_week, "the reading log"
     assert "the school portal\n          has a different one." in this_week, "the quiz"
     assert "Sources disagree" in this_week
-    assert "Entered by the family" in this_week
+    assert "Source not recorded" in this_week
     assert "<strong>Check this date.</strong> Sources disagree about it" in cover
     assert "school portal (day header): 2026-08-21" in cover_sources
     assert "school portal (title): 2026-08-22" in cover_sources

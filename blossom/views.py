@@ -328,7 +328,12 @@ class StudentAssignmentView(BaseModel):
     """The channels behind ``unreadable``, in the page's words."""
     source_label: str = ""
     """Where the date shown came from, when one short label can say it: the channels
-    that gave it, or the family. Empty in the states that need a sentence."""
+    that gave it, failing those the origin saved with the due date, or that no source is
+    recorded. Empty in the states that need a sentence, and for work with no due date."""
+    date_from: str = ""
+    """How the sentence about a date in doubt opens: the channels the date shown is
+    credited to, that no source is recorded for it, or, while a stored claim cannot be
+    read, that its origin can't be confirmed. Empty for work with no due date."""
     source_claims: list[str] = []
     """Every claim a source has made about the date, as ``SourceRecord.spoken`` renders
     it, in the order heard and each once, whether it agrees with the record, differs, or

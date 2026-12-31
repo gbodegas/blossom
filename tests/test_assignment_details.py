@@ -877,6 +877,6 @@ def test_sources_that_disagree_are_said_to_be_below_only_where_they_are_listed(
         card = words(card_of(main_of(page_of(client)), WEEK_DATE_IN_DOUBT))
         details = words(details_of(client, WEEK_DATE_IN_DOUBT))
 
-    assert "Date from the family's record; the sources give different ones." in card
+    assert "No source is recorded for this date; the sources give different ones." in card
     assert "sources below" not in card
-    assert "Date from the family's record; the sources below give different ones." in details
+    assert "No source is recorded for this date; the sources below give different ones." in details
