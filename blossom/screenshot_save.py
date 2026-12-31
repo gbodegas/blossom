@@ -1669,6 +1669,38 @@ def values_on_record(
     }
 
 
+def box_owners(state: ReviewState) -> Callable[[str, str], tuple[str, ...]]:
+    """Which pieces an Instructions box of a row with several pieces belongs to, by the box's own
+    row key and field, never by where its text is found. The box of a text the row read
+    (``instruction:N``) belongs to each piece of the row whose reading with no correction holds
+    the row's text at that index as read; a note that is a card of its own
+    (``note_on_its_own_card``) keeps its own words and owns none of them. The empty box of a card
+    read with no words belongs to the piece that card is one of. Any other field, and a box no
+    piece is found for, has no owner here. The readings with no correction come from the tables
+    this state was read from (``ReviewState.pieces_with``), worked out once, at the first box
+    that asks, with no further read of the record."""
+    rows: dict[str, list[Piece]] = {}
+    for piece in state.pieces:
+        rows.setdefault(piece.key, []).append(piece)
+    plain: list[dict[str, frozenset[str]]] = []
+
+    def owners(key: str, field: str) -> tuple[str, ...]:
+        pieces = rows.get(key, [])
+        card = wordless_card(field)
+        if card is not None:
+            return tuple(piece.name for piece in pieces if card in piece.cards)
+        index = instruction_index(field)
+        school = [piece for piece in pieces if not note_on_its_own_card(piece)]
+        read = next((piece.as_read for piece in school if piece.as_read is not None), None)
+        if index is None or read is None or index >= len(read.texts):
+            return ()
+        if not plain:
+            plain.append({piece.name: piece.words for piece in state.pieces_with({})})
+        return tuple(p.name for p in school if read.texts[index] in plain[0].get(p.name, ()))
+
+    return owners
+
+
 def stored_corrections(
     record: ProjectStateStore,
     state: ReviewState,
@@ -1686,10 +1718,12 @@ def stored_corrections(
     left as read (``texts_left_as_read``). A piece the save left as the same homework
     (``unwritten``) writes nothing, so it is not asked to hold a row's text: the row's written
     pieces speak for a correction, and a correction on a row with none written is not claimed.
-    A note that is a card of its own in a split row (``note_on_its_own_card``) keeps its own
-    words: it is not asked to hold a row's instruction correction or text left as read, which
-    are its school cards', and words typed in the empty box of one of its own cards are held by
-    it alone.
+    On a row with several pieces, an Instructions box speaks only for the pieces it belongs to
+    (``box_owners``): each of them this save wrote must hold its text, and with none of them
+    written, or none found, it is not claimed, whatever another piece of the row holds. So a note
+    that is a card of its own in a split row (``note_on_its_own_card``) keeps its own words: it is
+    not asked to hold an instruction correction or text left as read of its school cards, and
+    words typed in the empty box of one of its own cards are held by it alone.
     Nothing else is claimed, so what a choice left off, what
     an earlier press wrote and a field with no match aren't here. A failure of the file is raised,
     as any in this transaction is, since SQLite may have ended it: the save fails and rolls back.
@@ -1709,11 +1743,8 @@ def stored_corrections(
     row_pieces: dict[str, list[str]] = {}
     for piece in state.pieces:
         row_pieces.setdefault(piece.key, []).append(piece.name)
-    own_words = {
-        piece.name: {wordless_field(card) for card in piece.cards}
-        for piece in state.pieces
-        if note_on_its_own_card(piece)
-    }
+    notes = {piece.name for piece in state.pieces if note_on_its_own_card(piece)}
+    owners = box_owners(state)
     found = []
     for key, fields in corrections.items():
         names = [key.removeprefix("date:")] if key.startswith("date:") else row_pieces.get(key, [])
@@ -1724,16 +1755,15 @@ def stored_corrections(
             continue
         for field, text in fields.items():
             kind = field.partition(":")[0]
-            # A note that is a card of its own in a split row keeps its own words: the row's
-            # instruction corrections are its school cards'.
-            # Words typed in the empty box of one of its own cards are its alone.
-            # A note left as the same homework wrote none of them, so they are not claimed.
-            owners = [n for n in row_pieces.get(key, []) if field in own_words.get(n, ())]
-            asked = (
-                [name for name in owners if name in names]
-                if owners
-                else [name for name in names if kind != "instruction" or name not in own_words]
-            )
+            if len(row_pieces.get(key, [])) > 1 and instruction_field(field):
+                # The box of one text, or of one card read with no words, on a row with several
+                # pieces: only the pieces it belongs to speak for it. One of them left as the
+                # same homework wrote nothing, so with no other its typing is not claimed.
+                asked = [name for name in owners(key, field) if name in names]
+            else:
+                # A note that is a card of its own in a split row keeps its own words: an
+                # instruction correction of saved progress of shape 3 is its school cards'.
+                asked = [name for name in names if kind != "instruction" or name not in notes]
             if (
                 text is not None
                 and asked
@@ -1742,7 +1772,7 @@ def stored_corrections(
                 found.append((key, field, text))
     if as_read:
         found += dates_left_as_read(state, targets, corrections, held)
-        found += texts_left_as_read(state, targets, corrections, held, unwritten)
+        found += texts_left_as_read(state, targets, corrections, held, unwritten, owners)
     return tuple(found)
 
 
@@ -1774,6 +1804,7 @@ def texts_left_as_read(
     corrections: Corrections,
     held: Mapping[str, Mapping[str, Collection[str]]],
     unwritten: Collection[str] = (),
+    owners: Callable[[str, str], tuple[str, ...]] | None = None,
 ) -> list[tuple[str, str, str]]:
     """Each class, title and instruction text a row kept as read, with no correction posted for
     its box, where this save has a destination for every piece of the row (``targets``), every
@@ -1784,7 +1815,12 @@ def texts_left_as_read(
     so a box left as read on its row is nothing typed: only the row's other pieces need a
     destination and are asked to hold the text, and where the row has no other piece its boxes
     left as read are claimed as they stand, since nothing was typed in them and nothing was to
-    be written."""
+    be written. On a row with several pieces, an instruction text is asked only of the pieces its
+    box belongs to (``owners``, as ``box_owners`` gives them, worked out here when not given), so
+    each day of a row answered "These are different assignments" holds its own words: a box no
+    piece is found for is not claimed, and one whose pieces were all left as the same homework is
+    claimed as it stands."""
+    owners = owners or box_owners(state)
     rows: dict[str, list[Piece]] = {}
     for piece in state.pieces:
         rows.setdefault(piece.key, []).append(piece)
@@ -1812,6 +1848,12 @@ def texts_left_as_read(
             apart = kind == "instruction" and bool(school)
             readers = [boxes[n] for n in school] if apart else boxes
             holders = [p for p in writers if not (apart and note_on_its_own_card(p))]
+            if apart and len(pieces) > 1:
+                # Each piece of the row read its own cards: the text is its own pieces' alone.
+                mine = owners(key, field)
+                if not mine:
+                    continue
+                holders = [piece for piece in holders if piece.name in mine]
             if all(read.get(field) == text for read in readers) and all(
                 text in held.get(targets[piece.name], {}).get(kind, ()) for piece in holders
             ):

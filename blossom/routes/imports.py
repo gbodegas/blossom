@@ -61,6 +61,7 @@ from blossom.screenshot_page import (
     ShotOutcome,
     answer_field,
     aside_of,
+    box_key,
     cards_named,
     found_said,
     kept_ref,
@@ -1194,14 +1195,16 @@ def copy_label(
 ) -> str:
     """How a copy of a box is labeled: by its field, and with ``by_card`` for its card too, as the
     returned form names the card its box is drawn on (``drawn``), else as the review state its
-    press's post was read against names it (``cards_named``), where one was."""
+    press's post was read against names it (``cards_named``), where one was: by the one piece its
+    box belongs to where that state names the box itself, else by its row."""
     label = TYPED_LABELS[field.partition(":")[0]]
     cards: Mapping[str, str] = getattr(request.state, "typed_cards", None) or {}
     if not by_card:
         return label
     card = (drawn or {}).get(key)
     if card is None:
-        card = cards.get(key) or cards.get(key.removeprefix("date:").partition("|")[0])
+        card = cards.get(box_key(key, field)) or cards.get(key)
+        card = card or cards.get(key.removeprefix("date:").partition("|")[0])
     return label if card is None else f"{label} for {card}"
 
 
