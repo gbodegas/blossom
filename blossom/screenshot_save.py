@@ -25,7 +25,7 @@ import pathlib
 import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import date, datetime
-from typing import Any, Final, Protocol, cast
+from typing import Any, Final, cast
 
 from blossom import intake
 from blossom.candidates import readings_for
@@ -792,16 +792,8 @@ def piece_digest(piece: Piece, corrections: Corrections) -> str:
 # ------------------------------------------------------------------ the review's state
 
 
-class Rework(Protocol):
-    """Another mapping's checks and preview, against the same record and answers, with ``dated``
-    answering date questions in place of the answers held."""
-
-    def __call__(
-        self,
-        other: Mapping[str, Destination],
-        dated: Mapping[tuple[str, str], str] | None = None,
-        /,
-    ) -> tuple[Validation, tuple[PreviewEntry, ...]]: ...
+Rework = Callable[[Mapping[str, Destination]], tuple[Validation, tuple[PreviewEntry, ...]]]
+"""Another mapping's checks and preview, against the same record and answers."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -827,11 +819,9 @@ class ReviewState:
     asked: Mapping[tuple[str, ...], Change | None]
     held: Mapping[tuple[str, str], str]
     """The draft's kept answers by kind and subject, each as its tables store it."""
-    rework: Rework = dataclasses.field(
-        default=lambda _, _dated=None: (Validation((), {}), ()), compare=False
-    )
+    rework: "Rework" = dataclasses.field(default=lambda _: (Validation((), {}), ()), compare=False)
     """The checks and preview another mapping of these pieces would have, as an offer shows it,
-    or this one with other dates chosen, against the same record and answers."""
+    against the same record and answers."""
     every_row: tuple[ScreenshotRow, ...] = dataclasses.field(default=(), compare=False)
     """Every row of the review, those set aside included, read only to name what a press typed and
     to compare a box it sent with the row's text as read."""
@@ -865,6 +855,12 @@ class ReviewState:
     )
     """These pieces worked out with other corrections, from the tables this state was read from,
     with no further read of the record."""
+    redated: Callable[[Sequence[str], Mapping[tuple[str, str], str]], tuple[PreviewEntry, ...]] = (
+        dataclasses.field(default=lambda _unit, _dated: (), compare=False)
+    )
+    """The preview of the group with these pieces, other dates answering its own date questions,
+    against the same record. Every other group keeps the answers held, as saving this group
+    alone reads them (``checked_beside``)."""
 
     @property
     def by_name(self) -> dict[str, Piece]:
@@ -1241,11 +1237,16 @@ def _review_state(
         name for name in asking_units if name in every_way[0] and every_way[0][name][1]
     )
 
-    def rework(
-        other: Mapping[str, Destination], dated: Mapping[tuple[str, str], str] | None = None, /
-    ) -> tuple[Validation, tuple[PreviewEntry, ...]]:
+    def rework(other: Mapping[str, Destination]) -> tuple[Validation, tuple[PreviewEntry, ...]]:
         kept = {n for n in defaulted if n in other and other[n] == mapping.get(n)}
-        return work(other, kept, {}, dated=dated)
+        return work(other, kept, {})
+
+    def redated(
+        unit: Sequence[str], dated: Mapping[tuple[str, str], str]
+    ) -> tuple[PreviewEntry, ...]:
+        beside = checked_beside(unit, pieces, validation, mapping, rows, saved)
+        _, shown_there = work(mapping, defaulted, {}, beside, dated)
+        return tuple(entry for entry in shown_there if set(entry.pieces) <= set(unit))
 
     proven = frozenset(
         (piece.name, tag)
@@ -1284,6 +1285,7 @@ def _review_state(
         lambda typed: tuple(
             pieces_from(tables.readings, split, tables.discards, now, typed, due_read, joined)[0]
         ),
+        redated,
     )
 
 

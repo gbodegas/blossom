@@ -2399,19 +2399,18 @@ def _split_question(
 
 
 def _dates_chosen(
-    state: ReviewState, choices: Mapping[str, tuple[str, ...]]
+    state: ReviewState, unit: UnitCheck, choices: Mapping[str, tuple[str, ...]]
 ) -> dict[tuple[str, str], str]:
-    """Each due or assigned date a page giving a press's choices back shows chosen as posted, by
-    its question, where the answers held have another or none: the one date posted for the
-    question, among those it offers."""
+    """Each due or assigned date of this group that a page giving a press's choices back shows
+    chosen as posted, by its question, where the answers held have another or none: the one date
+    posted for the question, among those it offers."""
     chosen = {}
-    for unit in state.validation.units:
-        for q in unit.questions:
-            posted = choices.get(answer_field(q.kind, q.subject), ())
-            if len(posted) != 1 or posted[0] == state.values.get((q.kind, q.subject)):
-                continue
-            if posted[0] in {day.isoformat() for _, day in q.options}:
-                chosen[(q.kind, q.subject)] = posted[0]
+    for q in unit.questions:
+        posted = choices.get(answer_field(q.kind, q.subject), ())
+        if len(posted) != 1 or posted[0] == state.values.get((q.kind, q.subject)):
+            continue
+        if posted[0] in {day.isoformat() for _, day in q.options}:
+            chosen[(q.kind, q.subject)] = posted[0]
     return chosen
 
 
@@ -2563,10 +2562,13 @@ def rows_shown(
             asking.setdefault(asked, []).append(piece)
     previews = {e.dest: e for e in state.preview}
     # A page that gives a press's choices back shows its dates chosen as posted (``_carried``),
-    # so what it says saving does is worked out with those. Which groups are ready, their ticks
-    # and what the page signs stay on the answers held.
-    dated = _dates_chosen(state, choices or {})
-    as_chosen = {e.dest: e for e in state.rework(state.mapping, dated)[1]} if dated else previews
+    # so what it says saving does is worked out with those, each group's with its own alone: a
+    # date not saved yet in another group changes nothing here until that group is saved. Which
+    # groups are ready, their ticks and what the page signs stay on the answers held.
+    as_chosen = dict(previews)
+    for unit in state.validation.units:
+        if dated := _dates_chosen(state, unit, choices or {}):
+            as_chosen.update((e.dest, e) for e in state.redated(unit.unit, dated))
     digests = unit_digests(state)
     asks_where = frozenset(
         name for unit in state.validation.units if retaken & set(unit.unit) for name in unit.unit
