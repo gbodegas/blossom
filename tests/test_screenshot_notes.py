@@ -909,6 +909,12 @@ def test_a_note_deadline_more_than_a_school_year_from_its_day_is_kept_for_review
 # ------------------------------------------------------------------ what the card says of dates
 
 OPEN = "The note doesn't settle a due date."
+ONE_ASSIGNMENT = (
+    "Blossom read this as one assignment. Check its due date and add any missing assignments "
+    "separately."
+)
+"""What a note's card says after its possible dates when they are given for two or more
+different things, as a literal value."""
 
 NOTE_DATE_LINES = [
     pytest.param(
@@ -937,6 +943,7 @@ NOTE_DATE_LINES = [
             "The note gives two possible dates for Draft: Wednesday, November 18 or Thursday, "
             "November 19.",
             "The note gives a possible date for final copy: Friday, November 20.",
+            ONE_ASSIGNMENT,
         ],
         id="milestones-two-and-one",
     ),
@@ -948,8 +955,40 @@ NOTE_DATE_LINES = [
             "The note gives possible dates for Draft: Wednesday, November 18, Thursday, "
             "November 19 or Friday, November 20.",
             "The note gives a possible date for final copy: Monday, November 30.",
+            ONE_ASSIGNMENT,
         ],
         id="milestones-three-and-one",
+    ),
+    pytest.param(
+        "Essay due Wednesday Poster due Friday",
+        MONDAY,
+        [
+            OPEN,
+            "The note gives a possible date for Essay: Wednesday, November 18.",
+            "The note gives a possible date for Poster: Friday, November 20.",
+            ONE_ASSIGNMENT,
+        ],
+        id="two-things-on-two-lines-read-as-one",
+    ),
+    pytest.param(
+        "Essay due Wednesday and Essay due Friday.",
+        MONDAY,
+        [
+            OPEN,
+            "The note gives two possible dates for Essay: Wednesday, November 18 or Friday, "
+            "November 20.",
+        ],
+        id="one-thing-with-two-dates",
+    ),
+    pytest.param(
+        "Essay due Wednesday and essay due Friday.",
+        MONDAY,
+        [
+            OPEN,
+            "The note gives a possible date for Essay: Wednesday, November 18.",
+            "The note gives a possible date for essay: Friday, November 20.",
+        ],
+        id="one-thing-in-two-capitalizations",
     ),
     pytest.param(
         "Essay due Wednesday or Thursday.",
@@ -1080,8 +1119,10 @@ def test_a_note_card_says_its_dates_as_text_in_the_words_for_how_many_it_gives(
 ) -> None:
     """A screenshot note's card says the dates of a note that settles no due date as text: one
     date the note mentions in one line saying the due date is unclear, with its year only when
-    it is not the school day's; each milestone's dates in one line for its words; several
-    dates with the note's existing lines; and nothing for a note that settles its date."""
+    it is not the school day's; each milestone's dates in one line for its words, and after
+    those lines, where they are for two or more different words, that the note was read as one
+    assignment; several dates with the note's existing lines; and nothing for a note that
+    settles its date."""
     piece = note_piece("dates", shot(note("Language Arts 8", title=words), day=day))
     task = piece.reading.teacher_note if piece.reading else None
     assert task is not None
@@ -1092,6 +1133,37 @@ def test_a_note_card_says_its_dates_as_text_in_the_words_for_how_many_it_gives(
         day=screenshot_page.long_day(task.first_day)
     )
     assert shown[1:] == lines
+
+
+def test_a_wrapped_sentence_that_settles_its_date_says_nothing_of_one_assignment() -> None:
+    """A deadline sentence wrapped across a card's title and instruction settles its date, and
+    its card says the school day it is listed under and nothing else."""
+    wrapped = note("Language Arts 8", title="Field trip reflection is due", instruction="Friday.")
+    piece = note_piece("wrapped", shot(wrapped))
+
+    assert piece.due == date(2026, 11, 20)
+    assert screenshot_page.note_lines([piece]) == [
+        "From the teacher's note for Monday, November 16."
+    ]
+
+
+def test_a_note_read_as_one_assignment_says_so_with_a_due_date_typed_on_the_review() -> None:
+    """The line says how the note was read, so it stays once the family types a due date for
+    the note: after the possible dates and before the dates the note names."""
+    words = "Essay due Wednesday and poster due Friday. Quiz on November 30."
+    images = stored("typed", shot(note("Language Arts 8", title=words)))
+    [read], _, _ = review.pieces_from(images, {}, frozenset(), NOW)
+    typed = {review.dates_key(read.name): {"due": "2026-11-18"}}
+    [piece], _, _ = review.pieces_from(images, {}, frozenset(), NOW, typed)
+
+    assert (read.due, piece.due) == (None, date(2026, 11, 18))
+    assert screenshot_page.note_lines([piece])[1:] == [
+        OPEN,
+        "The note gives a possible date for Essay: Wednesday, November 18.",
+        "The note gives a possible date for poster: Friday, November 20.",
+        ONE_ASSIGNMENT,
+        "It names Monday, November 30.",
+    ]
 
 
 JOINED_NOTE_LINES = [
