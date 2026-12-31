@@ -981,6 +981,16 @@ NOTE_DATE_LINES = [
         id="one-thing-with-two-dates",
     ),
     pytest.param(
+        "Essay due Wednesday and essay due Friday.",
+        MONDAY,
+        [
+            OPEN,
+            "The note gives a possible date for Essay: Wednesday, November 18.",
+            "The note gives a possible date for essay: Friday, November 20.",
+        ],
+        id="one-thing-in-two-capitalizations",
+    ),
+    pytest.param(
         "Essay due Wednesday or Thursday.",
         MONDAY,
         [OPEN, "It could mean Wednesday, November 18 or Thursday, November 19."],

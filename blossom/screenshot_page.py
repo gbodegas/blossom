@@ -2066,9 +2066,9 @@ def note_lines(pieces: Iterable[Piece]) -> list[str]:
     date it mentions, with no milestone, in one line saying the due date is unclear;
     otherwise that it doesn't settle one, with the dates it could mean, each milestone's
     dates in one line for its words and the dates it names. After the milestones' lines, where
-    they are for two or more different words, one line says the note was read as one
-    assignment: it says how the note was read, whatever date the family then gives it. A date
-    in another year than the school day's is said with its year."""
+    they are for two or more different words, whatever their capitalization, one line says the
+    note was read as one assignment: it says how the note was read, whatever date the family
+    then gives it. A date in another year than the school day's is said with its year."""
     out: list[str] = []
     for piece in pieces:
         task = None if piece.reading is None else piece.reading.teacher_note
@@ -2087,7 +2087,7 @@ def note_lines(pieces: Iterable[Piece]) -> list[str]:
             days = " or ".join(_day_in(day, year) for day in task.choices)
             out.append(SAID["note_could_mean"].format(days=days))
         out += _milestone_lines(task.milestones, year)
-        if len({each.words for each in task.milestones}) > 1:
+        if len({each.words.casefold() for each in task.milestones}) > 1:
             out.append(SAID["note_one_assignment"])
         if task.named:
             days = " and ".join(_day_in(day, year) for day in task.named)
