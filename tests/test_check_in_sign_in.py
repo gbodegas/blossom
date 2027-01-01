@@ -59,14 +59,14 @@ KEEPS = "/sign-in/check-in"
 MARK = "data-check-in-kept"
 """What the sign-in page's form is marked with when it keeps a check-in's fields."""
 SIGN_IN_PAGES_OFF = (
-    "492633a2b2e8886d46a6e70041ff59a007c22bbf39fa6e53e6349432be304828",
-    "d5c6a94cc2c4a9244a24839122124743001b3f8a3df1b74dbf6c074c47ffd6b6",
+    "f777c1329728c25c2242bd5448c798a40339b5b99bd5904b5c5461873fbacb00",
+    "a9d4145ee1d2f13286ff5ad6e1ab7c7080c5c5e4b0221af32171128493689860",
 )
 """With the flag off, the SHA-256 of the sign-in page as it is asked for and of the one
 that answers a wrong passphrase."""
 SIGN_IN_PAGES_ON = (
-    "59a96204ce53e63d907b5a770c86fc1a51316104aaafc5816449607c41afbda0",
-    "3c8ad114b221f91c87fa0a3205472652e44df461d41c8fc6ae96c7b564a3fbb7",
+    "6a1840c0ad68d48ed44c50bfa75650ab0e2b6f6b778b4e5ac0b9018a308c9bda",
+    "6bdc39298fd1b7aba864a7e1c8f1d4ca9630ff8ce0f42c2c0f615c7c29587402",
 )
 """The same two on a trial copy, at the sign-in's own address."""
 HOSTILE = 'the "blue" <folder> & pen'

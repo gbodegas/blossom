@@ -134,7 +134,7 @@ WRITTEN_HEADING: Final = "<h1>Check-in remind&shy;ers</h1>"
 SOFT_HYPHEN: Final = chr(0xAD)
 """The soft hyphen as a character, which no page here holds: the heading writes its name."""
 
-RELEASED: Final = "61735b971cbeaa94f99213b8cc42070333e1a389491fa3ec7620e99c007e48dc"
+RELEASED: Final = "35e5a808574321f1736154954f428335c72d261450a677ec094dae1a827541a4"
 """The SHA-256 of Blossom's own stylesheet as released, every byte of it pinned. The check-in's
 rules are in a stylesheet of its own."""
 STYLESHEET: Final = TEMPLATE_PATH.parent / "static" / "blossom.css"

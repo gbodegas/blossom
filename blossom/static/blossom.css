@@ -2583,9 +2583,11 @@ pre.example {
 /* What a press typed on a review that expired, given back to copy: each box under its label,
    as wide as the panel and as tall as its text, with a minimum height, where the browser sizes
    a field by its content. Elsewhere it is two lines tall, scrolls, and grows as a reader drags
-   it. */
+   it. A label names its assignment, and breaks a word of the title only where the word is
+   wider than its line, so the page never scrolls sideways. */
 .typed-back label {
   margin-top: 0.75rem;
+  overflow-wrap: anywhere;
 }
 
 .typed-back textarea {
