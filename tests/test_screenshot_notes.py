@@ -665,6 +665,44 @@ def test_a_split_row_s_joined_note_no_one_piece_takes_is_a_note_reading_of_its_o
     assert set(own.cards).isdisjoint(row.sources)
 
 
+def test_a_split_row_s_joined_note_stays_with_its_day_beside_a_due_card() -> None:
+    """Monday's screenshot lists the practice card, the teacher's note that names it and, under
+    Friday, the set's due card with words of its own; Tuesday's card is on another screenshot.
+    Split, with the joined note ticked under every piece, the note's words join Monday's piece
+    alone, and each piece holds its own card's words: Monday's none of the due card's, and the
+    due card's neither Monday's nor the note's."""
+    due_words = "Hand in the whole set."
+    due = formal("Math 8", "Practice set", 500) | {"instruction": due_words}
+    monday = homework_answer(
+        headings=[
+            {"text": MONDAY, "y": 150, "uncertain": None},
+            {"text": "Friday 11/20/2026", "y": 450, "uncertain": None},
+        ],
+        cards=[practice("Problems 1 to 10."), note("Math 8", title=PRACTICE_NOTE, y_top=300), due],
+    )
+    images = stored("beside", monday, shot(practice("Problems 11 to 20."), day=TUESDAY))
+    [row] = [r for r in homework_assembly(images, now=NOW).rows if r.assigned_dates_disagree]
+    answer = {row.key: "split"}
+    tags = {note_tag(task) for task in row.reading.joined_notes}
+    first, _, _ = review.pieces_from(images, answer, frozenset(), NOW)
+    ticked = {(piece.name, tag) for piece in first for tag in tags}
+    pieces, _, _ = review.pieces_from(images, answer, frozenset(), NOW, joined=ticked)
+    found = {
+        piece.name.rpartition("|")[2]: (
+            piece.words,
+            [task.words for task in piece.reading.joined_notes] if piece.reading else None,
+        )
+        for piece in pieces
+    }
+
+    assert [task.words for task in row.reading.joined_notes] == [PRACTICE_NOTE]
+    assert found == {
+        "2026-11-16": (frozenset({"Problems 1 to 10.", PRACTICE_NOTE}), [PRACTICE_NOTE]),
+        "2026-11-17": (frozenset({"Problems 11 to 20."}), []),
+        "due": (frozenset({due_words}), []),
+    }
+
+
 # ------------------------------------------------------------------ the text path's words
 
 

@@ -2096,7 +2096,8 @@ def pieces_from(
 
     def own(cards: Sequence[CardPlace], day: date | None) -> tuple[Reading, frozenset[str]]:
         mine = [r for r in readings if r.sha256 in {c.sha256 for c in cards}]
-        found = [r for r in homework_assembly(mine, now=now).rows if set(cards) & set(r.sources)]
+        alone = homework_assembly(mine, now=now, only=frozenset(cards))
+        found = [r for r in alone.rows if set(cards) & set(r.sources)]
         best = max(found, key=lambda r: len(set(cards) & set(r.sources)))
         return dataclasses.replace(best.reading, assigned_on=day, joined_notes=()), best.marks
 
