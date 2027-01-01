@@ -40081,6 +40081,334 @@ def test_a_split_row_s_title_copied_from_a_page_behind_is_named_by_its_first_dra
     ]
 
 
+# --------------------------------------------- a split row's Instructions boxes, day by day
+
+MONDAY_HEADING, TUESDAY_HEADING = "Monday 10/5/2026", "Tuesday 10/6/2026"
+MONDAY_WORDS, TUESDAY_WORDS = "Read chapter 1.", "Read chapter 2."
+TYPED_FOR_A_DAY: Final = "Read chapter 9."
+MONDAY_CARD: Final = "Sentence Composing (screenshot 1, card 1, assigned Mon 10/5)"
+TUESDAY_CARD: Final = "Sentence Composing (screenshot 2, card 1, assigned Tue 10/6)"
+NO_WORDS: Final = "a day read without any"
+
+
+def two_days_apart(
+    browser: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tuesday: dict[str, Any] | None = None,
+    *beside: dict[str, Any],
+) -> tuple[str, str]:
+    """A review of Sentence Composing read under Monday with one instruction and under Tuesday
+    with another, or with ``tuesday`` as Tuesday's card, ``beside`` read as further cards under
+    Monday: her name answered where it is asked, and a store call answering the row "These are
+    different assignments". Its id and the page loaded after."""
+    card = homework_card(instruction=TUESDAY_WORDS) if tuesday is None else tuesday
+    draft_id, page = read_review(
+        browser,
+        monkeypatch,
+        (RED, on_day(MONDAY_HEADING, homework_card(instruction=MONDAY_WORDS), *beside)),
+        (BLUE, on_day(TUESDAY_HEADING, card)),
+    )
+    if fields_named(review_form(page), "answer:name:"):
+        page = her_name_answered(browser, draft_id, page)
+    [row] = fields_named(review_form(page), "answer:split:")
+    keep(browser, draft_id, ("split", row, json.dumps("split")))
+    return draft_id, loaded(browser, draft_id)
+
+
+def day_destinations(page: str) -> list[str]:
+    """The destination subject of each day of the split row, Monday's first."""
+    form = review_form(page)
+    return sorted(name for name in fields_named(form, "answer:destination:") if "|" in name)
+
+
+def each_day_on_a_new_assignment(browser: TestClient, draft_id: str, page: str) -> str:
+    """A store call choosing a new assignment of its own for each day of the split row, and the
+    page loaded after."""
+    days = day_destinations(page)
+    keep(browser, draft_id, *(("destination", d, f'{{"new":{n}}}') for n, d in enumerate(days, 1)))
+    return loaded(browser, draft_id)
+
+
+def day_box(page: str, day: str) -> str:
+    """The posted name of an Instructions box of the split row: the box of the text Monday or
+    Tuesday read, or the empty box of the one card read with no words."""
+    if day == NO_WORDS:
+        [subject] = [
+            found
+            for found in fields_named(review_form(page), "correct:")
+            if screenshot_review.wordless_card(json.loads(found)[1]) is not None
+        ]
+        return "correct:" + subject
+    return "correct:" + box_subject(page, f"instruction:{0 if day == 'Monday' else 1}")
+
+
+@pytest.mark.parametrize(
+    ("typed_on", "kept"),
+    [
+        (None, [(MONDAY_WORDS,), (TUESDAY_WORDS,)]),
+        ("Monday", [(TYPED_FOR_A_DAY,), (TUESDAY_WORDS,)]),
+        ("Tuesday", [(MONDAY_WORDS,), (TYPED_FOR_A_DAY,)]),
+    ],
+    ids=["nothing typed", "Monday corrected", "Tuesday corrected"],
+)
+def test_a_split_row_s_days_saved_with_their_own_instructions_give_nothing_back(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typed_on: str | None,
+    kept: list[tuple[str, ...]],
+) -> None:
+    """Real presses on a row read under two days with different instructions, each day on a new
+    assignment: nothing typed, or one day's instructions corrected, then one Save that finishes
+    the review. Each assignment holds its own day's words, and the page gives nothing back to
+    copy: each day's box is its own, and the save read its text back from that day's
+    assignment."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = two_days_apart(browser, monkeypatch)
+        page = each_day_on_a_new_assignment(browser, draft_id, page)
+        typed = {} if typed_on is None else {day_box(page, typed_on): TYPED_FOR_A_DAY}
+        if typed:
+            page = opened_for_typing(browser, draft_id, page, typed)
+        answer = saved_with_corrections(
+            browser, draft_id, page_post(page, "save", tick=units_on(page), typed=typed)
+        )
+        texts = kept_texts(browser)
+
+    assert answer.status_code == 200
+    assert "Saved: 2 new assignments." in page_text(answer)
+    assert texts == kept
+    assert copies_with_labels(answer) == []
+    assert TYPED_BACK.findall(answer.text) == []
+    assert "What you typed" not in page_text(answer)
+
+
+@pytest.mark.parametrize(
+    ("typed_on", "left_open", "kept"),
+    [
+        (NO_WORDS, False, [(MONDAY_WORDS,), (TYPED_FOR_A_DAY,)]),
+        (NO_WORDS, True, [(MONDAY_WORDS,), (TYPED_FOR_A_DAY,)]),
+        ("Monday", True, [(TYPED_FOR_A_DAY,), (TUESDAY_WORDS,)]),
+    ],
+    ids=[
+        "words typed for a day read without any",
+        "the same with another card still open",
+        "a day corrected with another card still open",
+    ],
+)
+def test_a_split_row_s_typing_saved_on_its_own_day_is_not_given_back(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typed_on: str,
+    left_open: bool,
+    kept: list[tuple[str, ...]],
+) -> None:
+    """Real presses on a row read under two days: words typed in the empty box of Tuesday's
+    card, read with no instructions, or Monday's instructions corrected, then one Save of both
+    days, with nothing else on the review or with a Reading Log card left open. The typing is on
+    its own day's assignment, the other day keeps its own words, and no box comes back to copy,
+    whether the page says the review is finished or still draws the card left open."""
+    tuesday = None
+    if typed_on == NO_WORDS:
+        tuesday = homework_card(instruction=None, uncertain=UNSURE_WORDS)
+    log = homework_card(title="Reading Log", footer="Due (10/9/2026)", y_top=400, y_bottom=520)
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = two_days_apart(
+            browser, monkeypatch, tuesday, *([log] if left_open else [])
+        )
+        page = each_day_on_a_new_assignment(browser, draft_id, page)
+        [days] = [unit for unit in units_on(page) if "|" in unit]
+        typed = {day_box(page, typed_on): TYPED_FOR_A_DAY}
+        page = opened_for_typing(browser, draft_id, page, typed)
+        answer = saved_with_corrections(
+            browser, draft_id, page_post(page, "save", tick=[days], typed=typed)
+        )
+        texts = kept_texts(browser)
+        beside = kept_texts(browser, "Reading Log")
+
+    assert answer.status_code == 200
+    counts = "Saved: 2 new assignments." + (" 1 still needs checking." if left_open else "")
+    assert counts in page_text(answer)
+    assert recovery_of(answer).form == left_open
+    assert texts == kept
+    assert beside == []
+    assert copies_with_labels(answer) == []
+    assert TYPED_BACK.findall(answer.text) == []
+    assert "What you typed" not in page_text(answer)
+
+
+def test_words_typed_for_one_day_and_not_chosen_come_back_once_named_by_that_day(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tuesday's assignment is saved with older words. Then real presses on a row read under
+    Monday and Tuesday with different instructions, Monday on a new assignment and Tuesday on the
+    saved one: on Tuesday's box the parent types exactly the words Monday keeps, then chooses the
+    older saved words for Tuesday, and saves. Monday's assignment holds those words and Tuesday's
+    still holds the older ones, so what was typed for Tuesday was not kept. Matching words on
+    Monday's assignment prove nothing of Tuesday's box: the typing comes back to copy, once,
+    named by Tuesday's card."""
+    older = "Old words."
+    with here(open_settings(tmp_path)) as browser:
+        earlier, page = read_review(
+            browser, monkeypatch, (GREEN, on_day(TUESDAY_HEADING, homework_card(instruction=older)))
+        )
+        page = her_name_answered(browser, earlier, page)
+        saved = send(browser, earlier, page_post(page, "save", tick=units_on(page)))
+        assert saved.status_code == 200
+        assert kept_texts(browser) == [(older,)]
+        draft_id, page = two_days_apart(browser, monkeypatch)
+        monday, tuesday = day_destinations(page)
+        [existing] = {
+            html.unescape(value)
+            for value in re.findall(r'value="([^"]*existing[^"]*)"', review_form(page))
+        }
+        keep(
+            browser,
+            draft_id,
+            ("destination", monday, '{"new":1}'),
+            ("destination", tuesday, existing),
+        )
+        page = loaded(browser, draft_id)
+        typed = {day_box(page, "Tuesday"): MONDAY_WORDS}
+        asked = opened_then_asked_at_review_changes(browser, draft_id, page, typed)
+        [question] = fields_named(review_form(asked.text), "answer:instructions:")
+        choice = {f"answer:instructions:{question}": option_for(asked.text, question, older)}
+        chosen = followed(
+            browser, send(browser, draft_id, page_post(asked.text, "keep", choose=choice))
+        )
+        answer = send(browser, draft_id, page_post(chosen, "save", tick=units_on(chosen)))
+        texts = kept_texts(browser)
+
+    assert answer.status_code == 200
+    assert "Saved: 1 new assignment. 1 updated." in page_text(answer)
+    assert texts == [(older,), (MONDAY_WORDS,)]
+    assert copies_with_labels(answer) == [(f"Instructions for {TUESDAY_CARD}", MONDAY_WORDS)]
+    assert TYPED_BACK.findall(answer.text) == [MONDAY_WORDS]
+
+
+@pytest.mark.parametrize("typed_on", ["Tuesday", NO_WORDS], ids=["a text it read", NO_WORDS])
+def test_a_split_row_s_instructions_copied_from_a_page_behind_are_named_by_their_own_day(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, typed_on: str
+) -> None:
+    """A store call stands in for another page's Save for later, putting the page behind; then a
+    real Keep with Tuesday's instructions typed, in the box of the text it read or in the empty
+    box of its card read with none. The row's boxes come back to copy: its Class and Title named
+    by the first day's card, as the row's are, and each Instructions box by the day it belongs
+    to."""
+    tuesday = None
+    if typed_on == NO_WORDS:
+        tuesday = homework_card(instruction=None, uncertain=UNSURE_WORDS)
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = two_days_apart(browser, monkeypatch, tuesday)
+        typed = {day_box(page, typed_on): TYPED_FOR_A_DAY}
+        page = opened_for_typing(browser, draft_id, page, typed)
+        saved_progress(browser, draft_id, {"v": 4, "corrected": {}, "selected": []})
+        answer = send(browser, draft_id, page_post(page, "keep", typed=typed))
+
+    assert imports.OUT_OF_DATE in page_text(answer)
+    assert not recovery_of(answer).form
+    assert copies_with_labels(answer) == [
+        (f"Class for {MONDAY_CARD}", "English 8"),
+        (f"Title for {MONDAY_CARD}", "Sentence Composing"),
+        (f"Instructions for {MONDAY_CARD}", MONDAY_WORDS),
+        (f"Instructions for {TUESDAY_CARD}", TYPED_FOR_A_DAY),
+    ]
+
+
+def a_day_s_piece(day: date, words: Collection[str], texts: Sequence[str]) -> object:
+    """One day of the row "row" answered "These are different assignments": its own instruction
+    words, and the row's texts as read, which every day of the row carries alike."""
+    read = screenshot_review.AsRead("English 8", "Sentence Composing", tuple(texts), None, day)
+    return screenshot_review.Piece(
+        f"row|{day.isoformat()}",
+        "row",
+        "English 8",
+        "Sentence Composing",
+        None,
+        day,
+        frozenset(words),
+        True,
+        as_read=read,
+    )
+
+
+MON: Final = "row|2026-10-05"
+TUE: Final = "row|2026-10-06"
+
+
+@pytest.mark.parametrize(
+    ("typed", "read", "pairs", "unwritten", "held", "stored"),
+    [
+        ("T", ["A", "B"], {MON: "x", TUE: "y"}, [], {"x": {"A"}, "y": {"T"}}, [(1, "T"), (0, "A")]),
+        ("T", ["A", "B"], {MON: "x", TUE: "y"}, [], {"x": {"T"}, "y": {"B"}}, []),
+        ("T", ["A", "C"], {MON: "x", TUE: "y"}, [], {"x": {"T"}, "y": {"T"}}, []),
+        ("T", ["A", "B"], {MON: "x"}, [], {"x": {"T"}}, []),
+        ("T", ["A", "B"], {MON: "x"}, [TUE], {"x": {"T"}}, []),
+        (
+            None,
+            ["A", "B"],
+            {MON: "x", TUE: "y"},
+            [],
+            {"x": {"A"}, "y": {"B"}},
+            [(0, "A"), (1, "B")],
+        ),
+        (None, ["A", "B"], {MON: "x", TUE: "y"}, [], {"x": {"B"}, "y": {"A"}}, []),
+        (None, ["A", "C"], {MON: "x", TUE: "y"}, [], {"x": {"A", "B"}, "y": {"B"}}, [(0, "A")]),
+        (None, ["A", "B"], {MON: "x"}, [TUE], {"x": {"A"}}, [(0, "A"), (1, "B")]),
+    ],
+    ids=[
+        "typed: its day holds it",
+        "typed: only the other day holds matching words",
+        "typed: no day found for the box",
+        "typed: its day isn't this save's",
+        "typed: its day was left as the same homework",
+        "as read: each day holds its own",
+        "as read: each day holds the other's",
+        "as read: no day found for one box",
+        "as read: its day was left as the same homework",
+    ],
+)
+def test_an_instructions_box_of_a_split_row_is_proved_by_its_own_day_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    typed: str | None,
+    read: list[str],
+    pairs: dict[str, str],
+    unwritten: list[str],
+    held: dict[str, set[str]],
+    stored: list[tuple[int, str]],
+) -> None:
+    """The row read "A" under Monday and "B" under Tuesday, and its second box, Tuesday's, holds
+    ``typed`` or is left as read. ``read`` is what each day's reading holds with no correction,
+    ``pairs`` where this save sent each day, ``held`` the instructions each assignment holds when
+    read back. A box counts as stored only where a day that reading shows it belongs to was
+    written by this save and holds its exact text: words another day holds prove nothing, and
+    neither does a box no day can be found for. A day left as the same homework writes nothing, so
+    what was typed for it isn't claimed, and its box left as read holds nothing typed."""
+    monday, tuesday = date(2026, 10, 5), date(2026, 10, 6)
+    pieces = [
+        a_day_s_piece(monday, {"A"}, ["A", "B"]),
+        a_day_s_piece(tuesday, {"B"} if typed is None else {typed}, ["A", "B"]),
+    ]
+    plain = (
+        a_day_s_piece(monday, {read[0]}, ["A", "B"]),
+        a_day_s_piece(tuesday, {read[1]}, ["A", "B"]),
+    )
+    state = SimpleNamespace(pieces=pieces, pieces_with=lambda _: plain)
+    on_file = {target: {"instruction": words} for target, words in held.items()}
+    monkeypatch.setattr(screenshot_save, "values_on_record", lambda *_: on_file)
+
+    found = screenshot_save.stored_corrections(
+        cast("ProjectStateStore", object()),
+        cast("ReviewState", state),
+        list(pairs.items()),
+        {} if typed is None else {"row": {"instruction:1": typed}},
+        as_read=True,
+        unwritten=frozenset(unwritten),
+    )
+
+    assert [box for box in found if box[1].startswith("instruction")] == [
+        ("row", f"instruction:{index}", text) for index, text in stored
+    ]
+
+
 # --------------------------------------------- carried words on a form page before any save
 
 CARRIED_TOO_LONG: Final = "w" * (screenshot_review.field_most("assigned") + 1)

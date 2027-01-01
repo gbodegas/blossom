@@ -66,6 +66,7 @@ from blossom.screenshot_save import (
     PIECE_FIELDS,
     ReviewState,
     asked_as,
+    box_owners,
     confirm_fields,
     confirm_of,
     confirm_owner,
@@ -367,10 +368,19 @@ def piece_text(places: Mapping[str, int], piece: Piece) -> str:
     return f"{piece.title} ({where}{day})"
 
 
+def box_key(key: str, field: str) -> str:
+    """The key ``cards_named`` names one box of a row by, apart from its row's other boxes."""
+    return json.dumps([key, field], separators=(",", ":"))
+
+
 def cards_named(state: ReviewState, places: Mapping[str, int]) -> dict[str, str]:
     """Each key a post names a box by, with the card the form draws that box for: a piece's dates
     by the piece, a row's text by its first card on the page, a row set aside by its title and
-    places."""
+    places. On a row with several pieces, an Instructions box that belongs to one piece alone
+    (``screenshot_save.box_owners``), as each day's own words do on a row answered "These are
+    different assignments", is also named by that piece, under the key of the box itself
+    (``box_key``); one several pieces share, or that no piece is found for, has only its row's
+    name."""
 
     def drawn_first(piece: Piece) -> tuple[bool, int, int, str]:
         cards = [(places.get(c.sha256, 0), c.place) for c in piece.cards] or [(0, 0)]
@@ -382,8 +392,21 @@ def cards_named(state: ReviewState, places: Mapping[str, int]) -> dict[str, str]
         + ")"
         for row in state.every_row
     }
+    rows: dict[str, list[Piece]] = {}
     for piece in sorted(state.pieces, key=drawn_first, reverse=True):
         out[piece.key] = out[dates_key(piece.name)] = piece_text(places, piece)
+        rows.setdefault(piece.key, []).append(piece)
+    owners = box_owners(state)
+    for key, pieces in rows.items():
+        if len(pieces) < 2:
+            continue
+        texts = max((len(p.as_read.texts) for p in pieces if p.as_read is not None), default=0)
+        fields = [f"instruction:{index}" for index in range(texts)]
+        fields += [wordless_field(card) for piece in pieces for card in piece.cards]
+        for field in fields:
+            mine = owners(key, field)
+            if len(mine) == 1:
+                out[box_key(key, field)] = piece_text(places, state.by_name[mine[0]])
     return out
 
 
