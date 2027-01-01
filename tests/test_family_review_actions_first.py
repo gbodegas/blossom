@@ -1007,6 +1007,7 @@ NEEDS_ROW = re.compile(
 def test_the_entries_of_the_days_and_the_needs_you_rows_are_compact_rows_of_one_list_each() -> None:
     """Each row is a list item with its kind line, its link, and its words after them."""
     with browser(BLOSSOM_FIXTURE_PATH="") as client:
+        pinned_help(client)
         crowded(client)
         page = page_at(client)
 
