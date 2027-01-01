@@ -476,8 +476,13 @@ no conflict. At another version its choices don't carry, and it says so if they
 aren't what the record holds or aren't offered, or if an answer it cleared is still
 held. One narrow exception there: a question gone from the page whose posted choice
 the record still holds goes unsaid, since nothing tells it from one her own first
-copy took off the page. The hourly cleanup is promised only of a review read as
-finished, since it closes no other. Once a press is known to have committed, an
+copy took off the page. A press refused because its page is out of date says that
+choices unlike the kept ones weren't kept, form or no form; that they can't be shown
+is for a question the page doesn't show. A group another review saved since is said
+to be saved already, and a repeated Save says what was left as it stood then, and
+names a group held back only while it is still open. The hourly cleanup is promised
+only of a review read as finished, since it closes no other. Once a press is
+known to have committed, an
 unexpected error while making its page doesn't reach the server, since a plain error
 would hide a save that happened: it is logged at error level by its type and place
 alone, and the page says only that the review can't be shown.

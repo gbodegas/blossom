@@ -1439,7 +1439,22 @@ def boxes_as_sent(rows: RowsShown, items: Sequence[tuple[str, str]]) -> RowsShow
     )
 
 
-def choices_unlike(post: ReviewPost, rows: RowsShown, no_date_read: Collection[str] = ()) -> bool:
+class ChoicesUnlike(NamedTuple):
+    """Whether a post sent a choice unlike its question on the page (``shown``), one of those that
+    the answers read don't hold as posted either and that the press didn't store (``unkept``), and
+    one unlike the answer read whose question isn't on the page (``gone``)."""
+
+    shown: bool
+    unkept: bool
+    gone: bool
+
+
+def choices_unlike(
+    post: ReviewPost,
+    rows: RowsShown,
+    no_date_read: Collection[str] = (),
+    stored: Collection[str] = (),
+) -> ChoicesUnlike:
     """Whether a choice the post sent isn't what these rows show checked or, off the page, doesn't
     match the answer read for this response: that answer wins over the signed default, which counts
     only where the read holds none, and an empty choice counts only where it withdraws one. A "No
@@ -1488,7 +1503,14 @@ def choices_unlike(post: ReviewPost, rows: RowsShown, no_date_read: Collection[s
         piece = field.removeprefix(answer_field("destination", ""))
         return piece == field or values != (post.defaults.get(piece),)
 
-    return any(unlike(field, values) for field, values in post.choices.items())
+    lost = {field for field, values in post.choices.items() if unlike(field, values)}
+    here = lost & shown.keys()
+    unkept = any(
+        (answer := posted.get(field)) is None
+        or rows.held.get((answer.kind, answer.subject)) != answer.value
+        for field in here.difference(stored)
+    )
+    return ChoicesUnlike(bool(here), unkept, bool(lost - here))
 
 
 async def unshown_with_typing(
@@ -3119,6 +3141,8 @@ PRESS_SAID: Final = {
         "Saving an assignment you ticked would now do this instead. Check it and save again."
     ),
     "changed_beside_answers": f"{HOMEWORK_CHANGES_NOT_SAVED} Check the effects below, then save.",
+    "saved_already": "An assignment you ticked is already saved. Save again to finish it here.",
+    "choices_not_kept": "Some choices you sent don't match the review, and they weren't kept.",
     "busy": (
         "The homework wasn't saved because the household file was busy; nothing of it was "
         "written. Save again."
@@ -3131,6 +3155,8 @@ PRESS_SAID: Final = {
     ),
 }
 """What the review's presses say, all in one place."""
+CHANGED_SAID: Final = frozenset({PRESS_SAID["changed"], PRESS_SAID["changed_beside_answers"]})
+"""The lines a Save says of a group whose effect isn't the one its page showed."""
 NOT_SAVED_BECAUSE: Final = {
     "gate": "a screenshot isn't read yet",
     "open": "an assignment you ticked still has a question to answer",
@@ -3472,6 +3498,46 @@ def held_said(rows: RowsShown, post: ReviewPost, *, saved: bool) -> list[str]:
     if len(asking) < len(held) or not held:
         lines.append(PRESS_SAID["held_back"])
     return lines
+
+
+def changed_said(lines: Sequence[str], rows: RowsShown, ticked: Collection[str]) -> list[str]:
+    """A Save's lines with the changed line said as it stands on the page it returns: where every
+    group the press ticked and didn't write (``ticked``, their cards) is saved already with nothing
+    new to write (``UnitShown.already_saved``), that it is saved and that Save finishes it, in
+    place of the lines that say it wasn't saved or needs a check. Any other group leaves them."""
+    changed = [unit for unit in rows.units if set(ticked) & set(unit.unit.split("+"))]
+    if not changed or not all(unit.already_saved for unit in changed):
+        return list(lines)
+    out = [
+        PRESS_SAID["saved_already"] if line in CHANGED_SAID else line
+        for line in lines
+        if line != HOMEWORK_CHANGES_NOT_SAVED
+    ]
+    return out if PRESS_SAID["saved_already"] in out else list(lines)
+
+
+def said_since(
+    done: Sequence[str], rows: RowsShown, post: ReviewPost, own: frozenset[str]
+) -> list[str]:
+    """A repeated Save's result as the review stands now (``rows``). Where a card its page showed,
+    and that save didn't take (``own``), isn't open now, the counts say what was left as it
+    stood at that save (``counts_then``), and the line about a group held back is said only while
+    a card of one is still open."""
+    drawn = {name for unit in rows.units for name in unit.unit.split("+")}
+
+    def still_open(name: str) -> bool:
+        # A split answer given or taken back since names a row's cards by day or as one.
+        return any(
+            name == other or name.startswith(f"{other}|") or other.startswith(f"{name}|")
+            for other in drawn
+        )
+
+    units = (*post.digests, *post.units, *post.unchosen)
+    page = {name for unit in units for name in unit.split("+")} - own
+    if all(still_open(name) for name in page):
+        return list(done)
+    waiting = any(still_open(name) for name in post.held_back)
+    return [counts_then(line) for line in done if waiting or line != PRESS_SAID["held_back"]]
 
 
 def not_saved(outcome: NotSaved, own_write: AnswersKept) -> list[str]:
@@ -4205,7 +4271,9 @@ async def with_typing(
     what the record holds or aren't offered, with one exception (``choices_said_lost``). Any other
     press refused at its page's version and revision, by a too long or cleared box (422) or a busy
     write (503), comes back with its choices as posted too; at another version, it carries none and
-    says they can't be shown where one it posted isn't what the page shows (``choices_unlike``). An
+    says they weren't kept where a question on the page shows another answer, and that they can't be
+    shown where the question isn't there (``choices_unlike``); a page with no form, drawn for a
+    press that stored none of them, says that they weren't kept too. An
     offer's or a found row's destination the page doesn't select is named, out of date
     (``RowsShown.unselected``). What a receipt's press kept itself (``notes``) goes in the page's
     status block, ahead of "Not saved yet", where rows are
@@ -4254,7 +4322,9 @@ async def with_typing(
     on the record, and is never counted among the choices a page can't show. A save that committed
     says a choice can't be shown only where it is more than that save took with the rows it wrote
     (``RowsShown.beyond_its_save``), and a Save's line about the groups it held back is said by
-    what each waits on (``held_said``). A split answer that comes back unstored says where to keep
+    what each waits on (``held_said``), one about a group whose effect moved that is saved already
+    as that (``changed_said``), and a repeated Save's result by what is still open
+    (``said_since``). A split answer that comes back unstored says where to keep
     it (``with_split_waiting``). A destination chosen on a press whose choices come back selects
     its group, and a Save holds that group for Review changes; a form that posts no ticks selects
     the group it chose for too. A press refused whole holds each card whose destination it moved
@@ -4309,6 +4379,11 @@ async def with_typing(
         or (current and not behind and (as_posted or status in (422, 503)))
     )
     stale = found is not None and not post.ticked and not current
+    # A page that will draw no form and carries no choice reads its rows as a plain load does, so
+    # what the press chose can be compared with what the review holds. A Save whose line says
+    # already that its choices aren't kept has nothing to compare.
+    unkept_said = PRESS_SAID["choices_not_saved"] in said
+    holding = current and (carry or not behind or unkept_said)
     if refused_with_choices and not current:
         lines += [PAGE_SAID["not_carried"]] if done else [OUT_OF_DATE, PAGE_SAID["not_carried"]]
     answers_read: list[tuple[Mapping[tuple[str, str], str], Corrections] | None] = []
@@ -4341,9 +4416,9 @@ async def with_typing(
             signed_digests=signed_digests if current else None,
             shown_signed=None if reviewed else post.shown_signed,
             basis_signed=post.basis_signed if post.ticked else None,
-            posted=held_answers if current else None,
-            unchosen=post.unchosen if current else frozenset(),
-            retaken=post.retaken if current else frozenset(),
+            posted=held_answers if holding else None,
+            unchosen=post.unchosen if holding else frozenset(),
+            retaken=post.retaken if holding else frozenset(),
             chosen_here=(
                 post.chosen_here
                 if not post.ticked or (current and held_answers is not None)
@@ -4351,7 +4426,7 @@ async def with_typing(
             ),
             left_off=post.left_off if current else frozenset(),
             held_back=post.held_back - post.held_asking,
-            held_moved=held_moved if current else frozenset(),
+            held_moved=held_moved if holding else frozenset(),
         )
         said_lost = await choices_said_lost(
             state, draft_id, post, rows, own, current, behind, answers_read=answers_said_lost
@@ -4451,7 +4526,16 @@ async def with_typing(
         lines.append(PAGE_SAID["not_carried"])
     uncarried = with_choices or PAGE_SAID["not_carried"] in lines
     if rows is not None:
-        lines = after_answers(lines, beside_rows)
+        ticked_cards = {name for unit in post.units for name in unit.split("+")}
+        unwritten = ticked_cards - post.held_back - took
+        lines = after_answers(changed_said(lines, rows, unwritten), beside_rows)
+        done = done if own is None else said_since(done, rows, post, own)
+    reads = {name: value for name, value in sent if name.startswith("read:")}
+    no_date_read = {
+        name.removeprefix("read:") for name, value in reads.items() if value == read_digest("")
+    }
+    # An answer a Keep or a Save for later stored was kept, whatever another tab made of it since.
+    stores_none = saved is None and own is None and (own_write is None or post.press == "save")
     shown = fields_shown(rows)
     if any((key, field) in unsaved for key, field, _ in shown):
         lines.insert(len(said) + len(notes), PRESS_SAID["unsaved_typing"])
@@ -4460,6 +4544,13 @@ async def with_typing(
         latest = answers_said_lost[-1] if answers_said_lost else rows.held
         unlike = unlike or tick_beyond_progress(after, post, rows.progress, latest)
         carried = [PAGE_SAID["not_carried"]] if uncarried or unlike else []
+        if (
+            stores_none
+            and not carried
+            and not unkept_said
+            and choices_unlike(post, rows, no_date_read, stored_here).unkept
+        ):
+            carried = [PRESS_SAID["choices_not_kept"]]
         told = [*done, *stored]
         return await no_form_with_typing(
             request,
@@ -4473,17 +4564,13 @@ async def with_typing(
             saved_exactly=saved_exactly,
         )
     moved = not current and status in (409, 422, 503) and own is None
-    reads = {name: value for name, value in sent if name.startswith("read:")}
-    no_date_read = {
-        name.removeprefix("read:") for name, value in reads.items() if value == read_digest("")
-    }
-    if (
-        moved
-        and not refused_with_choices
-        and rows is not None
-        and choices_unlike(post, rows, no_date_read)
-    ):
-        lines += [] if PAGE_SAID["not_carried"] in lines else [PAGE_SAID["not_carried"]]
+    if moved and not refused_with_choices and rows is not None:
+        unlike_here = choices_unlike(post, rows, no_date_read, stored_here)
+        # A question on the page shows its kept answer, so only a choice with none can't be shown.
+        not_kept = stores_none and unlike_here.unkept
+        lines += [PRESS_SAID["choices_not_kept"]] if not_kept else []
+        if unlike_here.gone or (unlike_here.shown and not not_kept):
+            lines += [] if PAGE_SAID["not_carried"] in lines else [PAGE_SAID["not_carried"]]
     if rows is not None and PRESS_SAID["held_back"] in lines:
         at = lines.index(PRESS_SAID["held_back"])
         lines[at : at + 1] = held_said(rows, post, saved=bool(done))

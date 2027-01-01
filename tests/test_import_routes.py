@@ -2333,7 +2333,12 @@ def test_a_page_made_before_a_newer_answer_keeps_nothing_and_says_it_is_out_of_d
     for shown in (after, refused, later):
         assert says(shown, imports.OUT_OF_DATE)
         assert "another tab" not in shown
-        assert not says(shown, "weren't kept")
+    # Only the first changed a choice; the other two send the page as it was.
+    assert [says(shown, CHOICES_NOT_KEPT) for shown in (after, refused, later)] == [
+        True,
+        False,
+        False,
+    ]
 
 
 def test_a_post_that_doesnt_match_its_page_keeps_nothing(
@@ -18949,6 +18954,7 @@ def test_a_conflict_whose_rows_can_t_be_read_keeps_the_sentence_and_the_typing(
 NOT_CARRIED: Final = (
     "Some of your choices can't be shown on this page. Check the review before trying again."
 )
+CHOICES_NOT_KEPT: Final = "Some choices you sent don't match the review, and they weren't kept."
 NOT_SAVED_YET: Final = "Not saved yet."
 THE_PRESSES: Final = ["save", "keep", "later"]
 
@@ -34170,7 +34176,8 @@ def test_a_refused_save_says_answers_were_kept_only_when_it_kept_some(
     kept_one = answers == "the written row's Type answered"
     assert answer.status_code == 409
     assert page.kept == ([imports.PRESS_SAID["answers_kept"]] if kept_one else [])
-    assert page.said == [imports.NO_HOMEWORK, imports.OUT_OF_DATE]
+    lost = [CHOICES_NOT_KEPT] if answers == "a name answer changed" else []
+    assert page.said == [imports.NO_HOMEWORK, *lost, imports.OUT_OF_DATE]
     assert "nothing was kept" not in page_text(answer).lower()
     if kept_one:
         assert stored[answer_key(type_field)] == "HOMEWORK"
@@ -38593,12 +38600,12 @@ def test_a_refused_write_returns_its_choices_as_posted_and_not_saved_yet(
 
 
 @pytest.mark.parametrize("press", ["keep", "later", "save"])
-def test_a_press_after_another_page_s_keep_keeps_its_ticks_and_says_a_choice_can_t_be_shown(
+def test_a_press_after_another_page_s_keep_keeps_its_ticks_and_says_a_choice_wasn_t_kept(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
 ) -> None:
     """Real presses: another page's Keep from a fresh load, then this page's press with the name
     answered "misread" and the second tick cleared. The 409 form keeps the ticks as posted, the
-    name as stored, and says the not-carried line."""
+    name as stored, and says the choice wasn't kept."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, first, left, _, _ = two_groups(browser, monkeypatch)
         page = ticks_kept_in_progress(browser, draft_id, page)
@@ -38616,7 +38623,8 @@ def test_a_press_after_another_page_s_keep_keeps_its_ticks_and_says_a_choice_can
     assert next(iter(choose.items())) not in checked
     assert ("unit", first) in checked
     assert ("unit", left) not in checked
-    assert screenshot_page.SAID["not_carried"] in page_text(answer)
+    assert CHOICES_NOT_KEPT in page_text(answer)
+    assert screenshot_page.SAID["not_carried"] not in page_text(answer)
 
 
 @pytest.mark.parametrize("press", ["keep", "later"])
@@ -40025,8 +40033,9 @@ def test_a_main_form_keep_past_another_page_s_keep_names_no_choice_as_unselected
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, ticks: str
 ) -> None:
     """Real presses: a row chosen on the find page and kept, two fresh loads, a Keep from one, then
-    from the other a Keep choosing a new assignment for that card. The 409 says the choices can't
-    be shown and names no card's choice as unselected, a line only the small forms' page says."""
+    from the other a Keep choosing a new assignment for that card. The 409 says the choices
+    weren't kept and names no card's choice as unselected, a line only the small forms' page
+    says."""
     with here(open_settings(tmp_path)) as browser:
         state_of(browser).project_state.upsert_assignments([GRAMMAR_PRACTICE])
         draft_id, page, first, left, _, _ = two_groups(browser, monkeypatch)
@@ -40046,7 +40055,8 @@ def test_a_main_form_keep_past_another_page_s_keep_names_no_choice_as_unselected
     text = page_text(answer)
     assert answer.status_code == 409
     assert imports.OUT_OF_DATE in text
-    assert screenshot_page.SAID["not_carried"] in text
+    assert CHOICES_NOT_KEPT in text
+    assert screenshot_page.SAID["not_carried"] not in text
     assert "selected on this page" not in text
 
 
@@ -43245,6 +43255,14 @@ NO_DATE_TICK_SAID: Final = [
 beside it, is said."""
 
 
+def its_choice_is_said_lost(answer: Answer, case: str) -> None:
+    """One line, once: a tick on the row that left the page can't be shown, and a choice on a
+    question still on the page wasn't kept."""
+    on_the_page = case.endswith("the form doesn't show")
+    a_form_out_of_date_saying(answer, 0 if on_the_page else 1)
+    assert page_text(answer).count(CHOICES_NOT_KEPT) == on_the_page
+
+
 @pytest.mark.parametrize("case", NO_DATE_TICK_SAID)
 @pytest.mark.parametrize("press", THE_PRESSES)
 def test_a_no_date_tick_on_a_left_row_without_all_its_evidence_is_said_once(
@@ -43291,7 +43309,7 @@ def test_a_no_date_tick_on_a_left_row_without_all_its_evidence_is_said_once(
         assert reads == LEFT_ROW_READS[press]
         assert copies_with_labels(answer) == TEXT_ON_THE_TICKED_ROW
     assert states == ["discarded", "open", "open"]
-    a_form_out_of_date_saying(answer, 1)
+    its_choice_is_said_lost(answer, case)
 
 
 @pytest.mark.parametrize("press", THE_PRESSES)
@@ -43337,13 +43355,13 @@ def test_a_no_date_tick_compared_alone_without_its_confirmation_read_as_posted_c
         found = a_no_date_tick_on_a_row_another_page_left(
             browser, monkeypatch, opened_and_held=True, third=other, opened_for_the_tick=other
         )
-        real: Callable[..., bool] = imports.choices_unlike
+        real: Callable[..., imports.ChoicesUnlike] = imports.choices_unlike
         choose = no_date_tick(found.none) if other else {}
         opened = found.page
 
         def compared(
             post: screenshot_posts.ReviewPost, rows: screenshot_page.RowsShown, *more: object
-        ) -> bool:
+        ) -> imports.ChoicesUnlike:
             ticks = {field: sent for field, sent in post.choices.items() if field == found_tick}
             held = {key: text for key, text in rows.held.items() if key != found.confirmation}
             if case == "its own read with other text":
@@ -43351,7 +43369,7 @@ def test_a_no_date_tick_compared_alone_without_its_confirmation_read_as_posted_c
             confirmations = [a for a in post.answers if a.kind == "confirm"]
             others_held.append(sum(held.get((a.kind, a.subject)) == a.value for a in confirmations))
             forced = dataclasses.replace(rows, held=held)
-            alone.append(real(dataclasses.replace(post, choices=ticks), forced, *more))
+            alone.append(any(real(dataclasses.replace(post, choices=ticks), forced, *more)))
             return real(post, rows, *more)
 
         found_tick = f"none:{found.none}"
@@ -43458,7 +43476,7 @@ def test_a_no_date_tick_without_all_its_evidence_is_said_once_beside_carried_wor
     assert states == ["discarded", "open", "open"]
     assert copies_with_labels(answer) == WORDS_CARRIED_BESIDE_THE_TICK
     assert says(answer.text, imports.UNSHOWN_TYPED)
-    a_form_out_of_date_saying(answer, 1)
+    its_choice_is_said_lost(answer, case)
 
 
 THREE_POSTS: Final = [
@@ -57176,7 +57194,8 @@ def test_another_tab_moving_the_review_past_a_refused_save_carries_no_answer_pas
     assert refused.status_code == 409, said
     assert ("HOMEWORK", True) in options_of(refused.text, field), said
     assert ("TASK", True) not in options_of(refused.text, field), said
-    assert NOT_CARRIED in said
+    assert CHOICES_NOT_KEPT in said
+    assert NOT_CARRIED not in said
 
 
 def test_a_split_this_press_stored_is_not_said_to_be_a_choice_that_can_t_show(
@@ -63284,3 +63303,381 @@ def test_a_portal_card_keeps_an_instruction_line_shaped_like_a_card_s_label(
 
     assert 'id="unread-heading"' not in page
     assert read == [("Math", "Worksheet 4", date(2026, 10, 5), None, "Due: Friday in class")]
+
+
+# ------------------------------------------------------ issue 304: choices not kept, and homework
+# already saved that a Save's page still sends to be checked
+
+SAVED_ALREADY: Final = "An assignment you ticked is already saved. Save again to finish it here."
+WOULD_NOW_DO_THIS: Final = (
+    "Saving an assignment you ticked would now do this instead. Check it and save again."
+)
+
+
+def sent_by_hand(browser: TestClient, draft_id: str, fields: Sequence[tuple[str, str]]) -> Answer:
+    """The post as given, for a press its page doesn't offer."""
+    return browser.post(
+        f"/parent/imports/{draft_id}/review",
+        content=urlencode(list(fields)),
+        headers=import_review_cases.FORM,
+    )
+
+
+def a_page_another_tab_saved_for_later_from(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, *, answering: bool = True
+) -> tuple[ChoicesReview, str, str]:
+    """A review, its page with every card open, which another tab's Save review for later then
+    left behind, and the Type that tab answered too, moving the version with the revision. Without
+    ``answering`` only the revision moved."""
+    review = three_groups(browser, monkeypatch)
+    opened = import_review_cases.every_card_open(browser, review.draft_id, review.page)
+    titles = [name for name in fields_named(review_form(opened), "correct:") if "title" in name]
+    types = fields_of(review.page, "answer:kind:")
+    third = next(field for field in reversed(types) if field != review.other_type)
+    version = review_row(browser, review.draft_id)[0]
+    later = shown_post(
+        opened,
+        "later",
+        typed={f"correct:{titles[-1]}": "Another title"} if answering else {},
+        choose={third: "TASK"} if answering else {},
+    )
+    send(browser, review.draft_id, later)
+    assert (review_row(browser, review.draft_id)[0] != version) is answering
+    return review, opened, third
+
+
+def a_choice_changed(
+    review: ChoicesReview, what: str, beside: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """What the post changes: a destination, a Type, an instruction ticked, a confirmation
+    cleared, or nothing; with the answers in ``beside``."""
+    choose = dict(beside or {})
+    if what == "destination":
+        new = next(v for v, _ in options_of(review.page, review.destination) if "new" in v)
+        return {"choose": {**choose, review.destination: new}}
+    if what == "type":
+        return {"choose": {**choose, review.other_type: "TASK"}}
+    if what == "instructions":
+        word = next(value for value, _ in options_of(review.page, review.question) if value)
+        return {"choose": choose, "add": [(review.question, word)]}
+    return {"choose": choose, "clear": [review.confirm] if what == "confirmation" else []}
+
+
+@pytest.mark.parametrize("refusal", ["out of date", "busy"])
+@pytest.mark.parametrize("press", THE_PRESSES)
+@pytest.mark.parametrize("what", ["destination", "type", "instructions", "confirmation", "nothing"])
+def test_a_choice_changed_on_a_page_another_tab_saved_for_later_is_said_not_kept(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    what: str,
+    press: str,
+    refusal: str,
+) -> None:
+    """The page draws no form, so a choice changed on it can't be seen to be gone: it says so once,
+    ahead of the out-of-date notice. With nothing changed it says nothing of choices."""
+    with here(open_settings(tmp_path)) as browser:
+        review, _, third = a_page_another_tab_saved_for_later_from(browser, monkeypatch)
+        before = on_the_record(browser)
+        # The older page sends the answer the other tab gave, so only its own change differs.
+        fields = shown_post(review.page, press, **a_choice_changed(review, what, {third: "TASK"}))
+        with monkeypatch.context() as patch:
+            if refusal == "busy":
+                drafts = state_of(browser).import_drafts
+                patch.setattr(drafts, FAILED_WRITES[press], busy_store(StoreBusy))
+            answer = sent_by_hand(browser, review.draft_id, fields)
+        after = on_the_record(browser)
+
+    text = page_text(answer)
+    assert after == before
+    assert not recovery_of(answer).form
+    assert imports.OUT_OF_DATE in text
+    assert NOT_CARRIED not in text
+    if what == "nothing":
+        assert CHOICES_NOT_KEPT not in text
+    elif imports.PRESS_SAID["choices_not_saved"] not in text:
+        assert text.count(CHOICES_NOT_KEPT) == 1
+        assert text.index(CHOICES_NOT_KEPT) < text.index(imports.OUT_OF_DATE)
+
+
+@pytest.mark.parametrize("press", THE_PRESSES)
+@pytest.mark.parametrize("what", ["destination", "type", "nothing"])
+def test_a_choice_beside_a_box_refused_on_a_page_left_behind_is_said_not_kept(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, what: str, press: str
+) -> None:
+    """A correction too long for its box refuses the press before any store, and the page would
+    give its destinations back in a form: behind another tab's Save for later it draws none."""
+    with here(open_settings(tmp_path)) as browser:
+        review, opened, third = a_page_another_tab_saved_for_later_from(browser, monkeypatch)
+        before = on_the_record(browser)
+        title = next(n for n in fields_named(review_form(opened), "correct:") if "title" in n)
+        too_long = {f"correct:{title}": "x" * (TITLE_MOST + 1)}
+        changed = a_choice_changed(review, what, {third: "TASK"})
+        fields = shown_post(opened, press, typed=too_long, **changed)
+        answer = sent_by_hand(browser, review.draft_id, fields)
+        after = on_the_record(browser)
+
+    assert answer.status_code == 422
+    assert after == before
+    assert not recovery_of(answer).form
+    assert page_text(answer).count(CHOICES_NOT_KEPT) == (what != "nothing")
+
+
+@pytest.mark.parametrize("what", ["destination", "type", "nothing"])
+def test_review_changes_on_a_page_left_behind_says_a_changed_choice_wasn_t_kept(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """Review changes stores nothing and would give every choice back in its form: behind another
+    tab's Save for later it draws none, so it says so as the other presses do."""
+    with here(open_settings(tmp_path)) as browser:
+        review, *_ = a_page_another_tab_saved_for_later_from(browser, monkeypatch, answering=False)
+        fields = shown_post(review.page, "review", **a_choice_changed(review, what))
+        answer = send(browser, review.draft_id, fields)
+
+    assert not recovery_of(answer).form
+    assert page_text(answer).count(CHOICES_NOT_KEPT) == (what != "nothing")
+
+
+@pytest.mark.parametrize("press", ["keep", "later"])
+@pytest.mark.parametrize("what", ["destination", "type", "instructions", "nothing"])
+def test_a_choice_changed_on_a_page_another_tab_kept_answers_from_is_said_not_kept(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, what: str, press: str
+) -> None:
+    """The review comes back with its kept answers in its questions, so the line says the choices
+    weren't kept, never that they can't be shown."""
+    with here(open_settings(tmp_path)) as browser:
+        review = three_groups(browser, monkeypatch)
+        types = fields_of(review.page, "answer:kind:")
+        third = next(field for field in reversed(types) if field != review.other_type)
+        # The older page sends the same answer, so only the choice changed on it differs.
+        a_page_another_tab_keeps_from(browser, review, {third: "TASK"})
+        before = on_the_record(browser)
+        changed = a_choice_changed(review, what, {third: "TASK"})
+        answer = send(browser, review.draft_id, shown_post(review.page, press, **changed))
+        after = on_the_record(browser)
+
+    text = page_text(answer)
+    assert answer.status_code == 409
+    assert after == before
+    assert NOT_CARRIED not in text
+    assert text.count(CHOICES_NOT_KEPT) == (what != "nothing")
+
+
+def two_reviews_adding_the_same_words(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, *, beside: bool
+) -> list[tuple[str, str]]:
+    """An Essay on file, then two reviews that each add the same new instructions to it, all of
+    their questions answered: each review's id and page. With ``beside``, the first also holds a
+    Reading Log going to new work."""
+    essay = homework_card(title="Essay")
+    more = homework_card(title="Essay", instruction="Complete pages 15 to 16.")
+    log = homework_card(
+        title="Reading Log", instruction="Read 20 minutes.", y_top=400, y_bottom=520
+    )
+    draft_id, page = read_review(browser, monkeypatch, (GREEN, homework_answer(cards=[essay])))
+    page = import_review_cases.her_name_answered(browser, draft_id, page)
+    send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+    pages = []
+    for image, cards in ((RED, [more, log] if beside else [more]), (BLUE, [more])):
+        draft_id, page = read_review(browser, monkeypatch, (image, homework_answer(cards=cards)))
+        for place, field in enumerate(fields_of(page, "answer:destination:")):
+            wanted = "new" if place else "existing"
+            value = next(v for v, _ in options_of(page, field) if wanted in v)
+            keep(browser, draft_id, ("destination", field.split(":", 2)[2], value))
+        page = browser.get(f"/parent/imports/{draft_id}").text
+        [question] = fields_of(page, "answer:instructions:")
+        words = [(question, value) for value, _ in options_of(page, question) if value]
+        send(browser, draft_id, shown_post(page, "keep", add=words))
+        pages.append((draft_id, browser.get(f"/parent/imports/{draft_id}").text))
+    return pages
+
+
+@pytest.mark.parametrize("beside", [True, False])
+def test_an_assignment_another_review_saved_since_is_said_saved_and_one_save_finishes_it(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, beside: bool
+) -> None:
+    """With another group saved by the same press or not. The page says nothing that the Essay
+    wasn't saved or needs a check, its card says nothing new is written, and the next Save writes
+    nothing and finishes the review."""
+    with here(open_settings(tmp_path)) as browser:
+        (first, page), (other, others_page) = two_reviews_adding_the_same_words(
+            browser, monkeypatch, beside=beside
+        )
+        send(browser, other, page_post(others_page, "save", tick=units_on(others_page)))
+        count = assignment_count(browser)
+        answer = send(browser, first, page_post(page, "save", tick=units_on(page)))
+        added = assignment_count(browser) - count
+        again = send(browser, first, shown_post(answer.text, "save"))
+        added_again = assignment_count(browser) - count
+
+    text = page_text(answer)
+    assert answer.status_code == (200 if beside else 409)
+    assert ("Saved: 1 new assignment. 1 still needs checking." in text) is beside
+    assert text.count(SAVED_ALREADY) == 1
+    assert WOULD_NOW_DO_THIS not in text
+    assert imports.HOMEWORK_CHANGES_NOT_SAVED not in text
+    assert "Already saved. Nothing new is written." in text
+    assert "Nothing new to save: 1 assignment already up to date." in page_text(again)
+    assert "This review is finished" in page_text(again)
+    assert added == added_again == beside
+
+
+def one_held_then(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, *, saved_since: str
+) -> tuple[Answer, Answer]:
+    """A Save that left one ticked group waiting on its question and one unticked, and the same
+    Save sent again: with nothing saved since, or once the group held back or the one left
+    unticked was saved."""
+    review = three_groups(browser, monkeypatch)
+    asking = [unit for unit in units_on(review.page) if review.card in unit]
+    others = [unit for unit in units_on(review.page) if review.card not in unit]
+    first = page_post(review.page, "save", tick=[*asking, *others[:-1]])
+    answer = send(browser, review.draft_id, first)
+    if saved_since == "held":
+        word = next(value for value, _ in options_of(answer.text, review.question) if value)
+        following = page_post(answer.text, "save", tick=asking, choose={review.question: word})
+        assert "1 updated." in page_text(send(browser, review.draft_id, following))
+    if saved_since == "unticked":
+        following = page_post(answer.text, "save", tick=others[-1:])
+        assert "Saved: 1 new assignment." in page_text(send(browser, review.draft_id, following))
+    before = on_the_record(browser)
+    again = send(browser, review.draft_id, first)
+    assert on_the_record(browser) == before
+    return answer, again
+
+
+@pytest.mark.parametrize("saved_since", ["nothing", "held", "unticked"])
+def test_a_save_sent_again_says_what_was_left_then_and_only_what_still_waits(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, saved_since: str
+) -> None:
+    """Once something it left is saved, its counts are said as they stood at that save, and the
+    line about the group held back is said only while that group is open."""
+    with here(open_settings(tmp_path)) as browser:
+        answer, again = one_held_then(browser, monkeypatch, saved_since=saved_since)
+
+    counts = "Saved: 2 new assignments. 2 still need checking."
+    then = "Saved: 2 new assignments. At the time of this save, 2 items still needed checking."
+    text = page_text(again)
+    assert counts in page_text(answer)
+    assert (counts in text) is (saved_since == "nothing")
+    assert (then in text) is (saved_since != "nothing")
+    assert (imports.PRESS_SAID["held_back"] in text) is (saved_since != "held")
+
+
+@pytest.mark.parametrize(
+    ("held", "drawn", "waits"),
+    [
+        ("row", "row", True),
+        ("row", "row|2026-10-05", True),
+        ("row|2026-10-05", "row", True),
+        ("row|2026-10-05", "row|2026-10-06", False),
+        ("row", "rows", False),
+    ],
+)
+def test_a_held_card_still_waits_however_its_row_is_named_since(
+    held: str, drawn: str, waits: bool
+) -> None:
+    """A split answer given or taken back names a row's cards by day or as one; another day of the
+    row, or another row, isn't the card."""
+    rows = cast(screenshot_page.RowsShown, SimpleNamespace(units=[SimpleNamespace(unit=drawn)]))
+    post = cast(
+        Any,
+        SimpleNamespace(
+            digests={held: ()},
+            units=(held, "gone"),
+            unchosen=frozenset(),
+            held_back=frozenset({held}),
+        ),
+    )
+    line = imports.PRESS_SAID["held_back"]
+
+    assert (line in imports.said_since([line], rows, post, frozenset())) is waits
+
+
+@pytest.mark.parametrize("press", THE_PRESSES)
+def test_an_answer_a_press_stored_is_never_said_not_kept(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """Forced timing: another tab answers the same Type right after this press's own write. The
+    page says that this attempt kept its answers, so it can't say that they weren't. Save for
+    later keeps its answers so from a page whose revision another tab had moved."""
+    with here(open_settings(tmp_path)) as browser:
+        if press == "later":
+            review, *_ = a_page_another_tab_saved_for_later_from(
+                browser, monkeypatch, answering=False
+            )
+        else:
+            review = three_groups(browser, monkeypatch)
+        unit = next(unit for unit in units_on(review.page) if review.card not in unit)
+        field = next(f for f in fields_of(review.page, "answer:kind:") if f[12:] in unit)
+        row = field.removeprefix("answer:kind:")
+        drafts = state_of(browser).import_drafts
+        name = FAILED_WRITES[press]
+        real: Callable[..., object] = getattr(drafts, name)
+
+        def kept_then_another_tab(*args: object, **kwargs: object) -> object:
+            kept = real(*args, **kwargs)
+            monkeypatch.setattr(drafts, name, real)
+            keep(browser, review.draft_id, ("kind", row, "TASK"))
+            return kept
+
+        monkeypatch.setattr(drafts, name, kept_then_another_tab)
+        monkeypatch.setattr(imports, "save_homework", lambda *_, **__: NotSaved("changed"))
+        fields = page_post(review.page, press, tick=[unit], choose={field: "HOMEWORK"})
+        answer = send(browser, review.draft_id, fields)
+        held = stored_answers(browser, review.draft_id)[("kind", row)]
+        monkeypatch.undo()
+
+    text = page_text(answer)
+    assert held == "TASK"
+    assert imports.PRESS_SAID["answers_kept"] in text
+    assert CHOICES_NOT_KEPT not in text
+
+
+def test_a_save_that_says_its_choices_are_not_kept_yet_says_it_once(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing ticked, on a page another tab's Save for later left behind."""
+    with here(open_settings(tmp_path)) as browser:
+        review, *_ = a_page_another_tab_saved_for_later_from(browser, monkeypatch, answering=False)
+        fields = page_post(review.page, "save", choose={review.other_type: "TASK"})
+        answer = sent_by_hand(browser, review.draft_id, fields)
+
+    text = page_text(answer)
+    assert not recovery_of(answer).form
+    assert imports.PRESS_SAID["choices_not_saved"] in text
+    assert CHOICES_NOT_KEPT not in text
+
+
+@pytest.mark.parametrize(
+    ("units", "said"),
+    [
+        ([("one", True)], SAVED_ALREADY),
+        ([("one", True), ("two", True)], SAVED_ALREADY),
+        ([("one", True), ("two", False)], WOULD_NOW_DO_THIS),
+        ([("one", True), ("unticked", False)], SAVED_ALREADY),
+        ([("unticked", True)], WOULD_NOW_DO_THIS),
+        ([], WOULD_NOW_DO_THIS),
+    ],
+)
+def test_every_group_a_save_left_must_be_saved_already_for_it_to_say_so(
+    units: list[tuple[str, bool]], said: str
+) -> None:
+    """One ticked group that still needs a check keeps the line that says so."""
+    shown = [SimpleNamespace(unit=name, already_saved=saved) for name, saved in units]
+    rows = cast(screenshot_page.RowsShown, SimpleNamespace(units=shown))
+    lines = [imports.HOMEWORK_CHANGES_NOT_SAVED, WOULD_NOW_DO_THIS]
+
+    expected = [said] if said == SAVED_ALREADY else lines
+    assert imports.changed_said(lines, rows, {"one", "two"}) == expected
+
+
+def test_a_card_left_with_nowhere_to_go_and_saved_since_dates_the_counts() -> None:
+    """It was in no group the page signed for Save, and the counts counted it as left."""
+    rows = cast(screenshot_page.RowsShown, SimpleNamespace(units=[SimpleNamespace(unit="open")]))
+    post = SimpleNamespace(
+        digests={"open": ()}, units=("own",), unchosen=frozenset({"asked"}), held_back=frozenset()
+    )
+    line = "Saved: 1 new assignment. 2 still need checking."
+    then = "Saved: 1 new assignment. At the time of this save, 2 items still needed checking."
+
+    assert imports.said_since([line], rows, cast(Any, post), frozenset({"own"})) == [then]

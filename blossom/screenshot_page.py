@@ -1578,6 +1578,12 @@ class UnitShown:
     changes: str = ""
     """The id of its offered changes on the page."""
 
+    @property
+    def already_saved(self) -> bool:
+        """Whether Save can take it and everything it shows is saved already, each of its
+        destinations saying that nothing new is written."""
+        return self.ready and all(SAID["already"] in block.head.quiet for block in self.blocks)
+
 
 @dataclasses.dataclass(frozen=True)
 class NameQuestion:
