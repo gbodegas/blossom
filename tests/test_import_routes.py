@@ -40479,17 +40479,19 @@ def a_due_card_beside(
     beside: str,
     due_words: str | None,
     *below: tuple[str, dict[str, Any]],
+    tuesday_words: str = TUESDAY_WORDS,
 ) -> tuple[str, str, dict[str, str]]:
     """A review of Sentence Composing, due Thursday 10/8: Monday's assigned card with its words
     on the first screenshot, Tuesday's with its own on the second, and Thursday's due card with
     ``due_words`` under Monday's card ("Monday"), under Tuesday's ("Tuesday") or on a third
     screenshot of its own ("apart"); ``below`` are further days, a card each, at the foot of
-    Monday's screenshot. Her name is answered where it is asked, and a store call answers the
+    Monday's screenshot, and ``tuesday_words`` are Tuesday's card's words where they are not
+    its usual ones. Her name is answered where it is asked, and a store call answers the
     row "These are different assignments". Its id, the page loaded after, and the destination
     subject of each group of the row: "Monday", "Tuesday" and "due"."""
     shots: dict[str, list[tuple[str, dict[str, Any]]]] = {
         "Monday": [(MONDAY_HEADING, homework_card(instruction=MONDAY_WORDS))],
-        "Tuesday": [(TUESDAY_HEADING, homework_card(instruction=TUESDAY_WORDS))],
+        "Tuesday": [(TUESDAY_HEADING, homework_card(instruction=tuesday_words))],
         "apart": [],
     }
     due = homework_card(badge="DUE", instruction=due_words, footer=None)
@@ -40968,6 +40970,342 @@ def test_a_later_round_under_the_shared_screenshot_leaves_each_assignment_its_ow
     assert answer.status_code == 200
     assert len(on_record) == len(expected)
     assert {(found.assigned, found.due): found for found in on_record.values()} == expected
+
+
+# --------------------------------------------- a split row's page from before its own reading
+
+STILL_INSTRUCTIONS: Final = "Still to answer: which instructions apply."
+EARLIER_WORDS: Final = "Earlier version of chapter two."
+NEWER_WORDS: Final = "Read chapter 2 again."
+NONE_APPLY: Final = "None of these apply"
+MONDAY_S_APPLY: Final = f"Instructions that apply: \u201c{MONDAY_WORDS}\u201d"
+
+
+def tuesday_saved_after_monday_s_words(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch, now: str = TUESDAY_WORDS
+) -> str:
+    """Tuesday's Sentence Composing on record holding the words ``now``, first saved under
+    Monday's words and then given these by a second review, so its record keeps Monday's words
+    as older ones that don't apply: its stored id."""
+    for image, words in ((EIGHT[0], MONDAY_WORDS), (EIGHT[1], now)):
+        card = homework_card(instruction=words)
+        draft_id, page = read_review(browser, monkeypatch, (image, on_day(TUESDAY_HEADING, card)))
+        if fields_named(review_form(page), "answer:name:"):
+            page = her_name_answered(browser, draft_id, page)
+        on_record = sentence_composing(browser)
+        if on_record:
+            [subject] = fields_named(review_form(page), "answer:destination:")
+            page = placed(browser, draft_id, page, {subject: {"existing": next(iter(on_record))}})
+            page = instructions_chosen(browser, draft_id, page, now)
+        assert (
+            send(browser, draft_id, page_post(page, "save", tick=units_on(page))).status_code == 200
+        )
+    [saved] = sentence_composing(browser)
+    return saved
+
+
+def instructions_chosen(browser: TestClient, draft_id: str, page: str, words: str) -> str:
+    """A real Keep choosing these words on the one "Which instructions apply" question the page
+    asks, and the page that follows."""
+    [question] = fields_named(review_form(page), "answer:instructions:")
+    choice = {f"answer:instructions:{question}": option_for(page, question, words)}
+    return followed(browser, send(browser, draft_id, page_post(page, "keep", choose=choice)))
+
+
+def sent_to_saved(
+    browser: TestClient, draft_id: str, page: str, groups: Mapping[str, str], saved: str
+) -> str:
+    """Monday's card on a new assignment, Tuesday's card and the due card on the saved one; the
+    page loaded after."""
+    on_saved = {"existing": saved}
+    places: dict[str, Mapping[str, object]] = {
+        groups["Monday"]: {"new": 1},
+        groups["Tuesday"]: on_saved,
+        groups["due"]: on_saved,
+    }
+    return placed(browser, draft_id, page, places)
+
+
+def unticked(*words: str) -> list[dict[str, bool]]:
+    """One "Which instructions apply" question offering these words and "None of these apply",
+    nothing chosen."""
+    return [dict.fromkeys((*words, NONE_APPLY), False)]
+
+
+@pytest.mark.parametrize(
+    ("on_record_now", "due_words", "offered_before", "offered_after", "chosen_after"),
+    [
+        (
+            EARLIER_WORDS,
+            None,
+            (EARLIER_WORDS, MONDAY_WORDS, TUESDAY_WORDS),
+            (EARLIER_WORDS, MONDAY_WORDS, TUESDAY_WORDS),
+            TUESDAY_WORDS,
+        ),
+        (
+            TUESDAY_WORDS,
+            DUE_CARD_WORDS,
+            (TUESDAY_WORDS, MONDAY_WORDS, DUE_CARD_WORDS),
+            (TUESDAY_WORDS, MONDAY_WORDS, DUE_CARD_WORDS),
+            TUESDAY_WORDS,
+        ),
+    ],
+    ids=["a wordless due card and newer words on Tuesday's card", "a due card with words"],
+)
+def test_a_choice_of_monday_s_words_kept_with_every_card_read_is_never_saved_beside_older_words(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    on_record_now: str,
+    due_words: str | None,
+    offered_before: tuple[str, ...],
+    offered_after: tuple[str, ...],
+    chosen_after: str,
+) -> None:
+    """Tuesday's assignment keeps Monday's words as older ones that don't apply. On a page drawn
+    while each group of a split row is read from every card on its screenshots, Monday's card
+    and the due card under it share their words, Tuesday's card and the due card go to the
+    saved assignment, and Monday's words are chosen for it and kept. Once each group reads its
+    own cards, that page's Save writes no assignment, whether or not what it would add is what a
+    page of each group's own cards would add. The page then asks again with nothing chosen and
+    says so, and no line says Monday's words apply; Monday's words stay among its options, from
+    the assignment's own record. A Save from it unanswered writes no assignment either. With
+    Tuesday's card's words chosen, Save puts them on that same assignment, and Monday's words
+    are on Monday's new assignment alone."""
+    with here(open_settings(tmp_path)) as browser:
+        saved = tuesday_saved_after_monday_s_words(browser, monkeypatch, on_record_now)
+        before = sentence_composing(browser)
+        with every_card_read(monkeypatch):
+            draft_id, page, groups = a_due_card_beside(browser, monkeypatch, "Monday", due_words)
+            page = sent_to_saved(browser, draft_id, page, groups, saved)
+            offered = instruction_questions(page)
+            kept_page = instructions_chosen(browser, draft_id, page, MONDAY_WORDS)
+            behind = page_post(kept_page, "save", tick=units_on(kept_page))
+        refused = send(browser, draft_id, behind)
+        assert sentence_composing(browser) == before
+        assert refused.status_code == 409
+        page = loaded(browser, draft_id)
+        asked = instruction_questions(page)
+        unanswered = send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        assert sentence_composing(browser) == before
+        assert says(unanswered.text, ANSWER_INSTRUCTIONS)
+        chosen = instructions_chosen(browser, draft_id, loaded(browser, draft_id), chosen_after)
+        answer = send(browser, draft_id, page_post(chosen, "save", tick=units_on(chosen)))
+        on_record = sentence_composing(browser)
+
+    text = import_review_cases.page_text(page)
+    assert before == {saved: held(TUESDAY_6, [on_record_now], OWN_LINE_SAYS)}
+    assert offered == unticked(*offered_before)
+    assert asked == unticked(*offered_after)
+    assert STILL_INSTRUCTIONS in text
+    assert MONDAY_S_APPLY not in text
+    assert MONDAY_S_APPLY not in page_text(refused)
+    assert answer.status_code == 200
+    assert on_record == {
+        saved: held(TUESDAY_6, [chosen_after], OWN_LINE_SAYS, DAY_HEADER_SAYS),
+        **{
+            name: held(MONDAY_5, [MONDAY_WORDS], OWN_LINE_SAYS)
+            for name in on_record
+            if name != saved
+        },
+    }
+    assert len(on_record) == 2
+
+
+def test_a_kept_choice_of_words_the_question_stops_offering_is_not_an_answer(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tuesday's assignment is on record with Tuesday's words, and the due card under Monday's
+    card has words of its own. On a page drawn while each group of a split row is read from
+    every card on its screenshots, Monday's words are chosen for the assignment and kept. Once
+    each group reads its own cards that page's Save writes no assignment. The question then
+    offers the saved words, the due card's and "None of these apply": nothing is chosen, the
+    page says it is still to answer, no line says Monday's words apply, and a Save from it
+    unanswered writes no assignment. With Tuesday's words chosen there, Save leaves them on that
+    same assignment, and Monday's words are on Monday's new assignment alone."""
+    with here(open_settings(tmp_path)) as browser:
+        saved = tuesday_saved_first(browser, monkeypatch)
+        before = sentence_composing(browser)
+        with every_card_read(monkeypatch):
+            draft_id, page, groups = a_due_card_beside(
+                browser, monkeypatch, "Monday", DUE_CARD_WORDS
+            )
+            page = sent_to_saved(browser, draft_id, page, groups, saved)
+            kept_page = instructions_chosen(browser, draft_id, page, MONDAY_WORDS)
+            behind = page_post(kept_page, "save", tick=units_on(kept_page))
+        refused = send(browser, draft_id, behind)
+        assert sentence_composing(browser) == before
+        assert refused.status_code == 409
+        page = loaded(browser, draft_id)
+        asked = instruction_questions(page)
+        unanswered = send(browser, draft_id, page_post(page, "save", tick=units_on(page)))
+        assert sentence_composing(browser) == before
+        assert says(unanswered.text, ANSWER_INSTRUCTIONS)
+        chosen = instructions_chosen(browser, draft_id, loaded(browser, draft_id), TUESDAY_WORDS)
+        answer = send(browser, draft_id, page_post(chosen, "save", tick=units_on(chosen)))
+        on_record = sentence_composing(browser)
+
+    text = import_review_cases.page_text(page)
+    assert asked == unticked(TUESDAY_WORDS, DUE_CARD_WORDS)
+    assert STILL_INSTRUCTIONS in text
+    assert MONDAY_S_APPLY not in text
+    assert MONDAY_S_APPLY not in page_text(refused)
+    assert answer.status_code == 200
+    assert on_record == {
+        saved: held(TUESDAY_6, [TUESDAY_WORDS], OWN_LINE_SAYS, DAY_HEADER_SAYS),
+        **{
+            name: held(MONDAY_5, [MONDAY_WORDS], OWN_LINE_SAYS)
+            for name in on_record
+            if name != saved
+        },
+    }
+    assert len(on_record) == 2
+
+
+def test_a_reviewed_edit_that_makes_two_days_words_alike_is_not_saved_from_the_older_page(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a page drawn while each group of a split row is read from every card on its
+    screenshots, Monday's instructions are retyped as Tuesday's exact words and reviewed, the
+    wordless due card going with Tuesday. Every assignment would hold those same words, and the
+    Save that follows is refused all the same once each group reads its own cards: the due
+    card's group read Monday's words on that page and reads none after. No assignment is
+    written, and the typing comes back to be reviewed and saved."""
+    with here(open_settings(tmp_path)) as browser:
+        with every_card_read(monkeypatch):
+            draft_id, page, groups = a_due_card_beside(browser, monkeypatch, "Monday", None)
+            new = {"new": 2}
+            places = {groups["Monday"]: {"new": 1}, groups["Tuesday"]: new, groups["due"]: new}
+            page = placed(browser, draft_id, page, places)
+            box = instructions_box(browser, draft_id, page, MONDAY_WORDS)
+            typed = {box: TUESDAY_WORDS}
+            page = opened_for_typing(browser, draft_id, page, typed)
+            behind = reviewed(
+                browser, draft_id, page_post(page, "save", tick=units_on(page), typed=typed)
+            )
+        back = import_review_cases.posted(browser, draft_id, behind)
+        assert sentence_composing(browser) == {}
+        shown = box_of(review_form(back.text), box)
+        again = saved_with_corrections(
+            browser, draft_id, page_post(back.text, "save", tick=units_on(back.text))
+        )
+        on_record = sentence_composing(browser)
+
+    assert shown is not None
+    assert shown[1] == TUESDAY_WORDS
+    assert again.status_code == 200
+    assert {found.assigned: found.texts for found in on_record.values()} == {
+        MONDAY_5: (TUESDAY_WORDS,),
+        TUESDAY_6: (TUESDAY_WORDS,),
+    }
+    assert len(on_record) == 2
+
+
+def test_a_whole_row_s_kept_choice_and_older_page_are_saved_as_they_were(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row that is not split: Tuesday's card alone, with newer words, sent to Tuesday's saved
+    assignment. Its page is drawn, its choice of the newer words kept and its Save made ready
+    while each group of a split row is read from every card on its screenshots, which reads a
+    whole row no differently. Sent once each group reads its own cards, that Save goes through
+    and the assignment holds the newer words: such a row's choices and pages stand."""
+    card = homework_card(instruction=NEWER_WORDS)
+    with here(open_settings(tmp_path)) as browser:
+        saved = tuesday_saved_first(browser, monkeypatch)
+        with every_card_read(monkeypatch):
+            draft_id, page = read_review(browser, monkeypatch, (RED, on_day(TUESDAY_HEADING, card)))
+            if fields_named(review_form(page), "answer:name:"):
+                page = her_name_answered(browser, draft_id, page)
+            [subject] = fields_named(review_form(page), "answer:destination:")
+            page = placed(browser, draft_id, page, {subject: {"existing": saved}})
+            offered = instruction_questions(page)
+            kept_page = instructions_chosen(browser, draft_id, page, NEWER_WORDS)
+            behind = page_post(kept_page, "save", tick=units_on(kept_page))
+        answer = send(browser, draft_id, behind)
+        on_record = sentence_composing(browser)
+
+    assert offered == unticked(TUESDAY_WORDS, NEWER_WORDS)
+    assert answer.status_code == 200
+    assert on_record == {saved: held(TUESDAY_6, [NEWER_WORDS], OWN_LINE_SAYS)}
+
+
+@pytest.mark.parametrize(
+    ("retyped", "asked_after", "monday_holds"),
+    [
+        (
+            MONDAY_WORDS,
+            {TUESDAY_WORDS: False, DUE_CARD_WORDS: True, NONE_APPLY: False},
+            TYPED_FOR_A_DAY,
+        ),
+        (
+            TUESDAY_WORDS,
+            {
+                TUESDAY_WORDS: False,
+                TYPED_FOR_A_DAY: False,
+                DUE_CARD_WORDS: True,
+                NONE_APPLY: False,
+            },
+            MONDAY_WORDS,
+        ),
+        (DUE_CARD_WORDS, {TUESDAY_WORDS: False, TYPED_FOR_A_DAY: False, NONE_APPLY: False}, None),
+    ],
+    ids=[
+        "another assignment's card retyped",
+        "the other card going with it retyped",
+        "the chosen words retyped",
+    ],
+)
+def test_a_split_row_s_kept_choice_stands_while_what_it_chose_is_offered(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    retyped: str,
+    asked_after: dict[str, bool],
+    monday_holds: str | None,
+) -> None:
+    """A split row whose due card, under Monday's card, has words of its own and goes with
+    Tuesday's card to Tuesday's saved assignment. The due card's words are chosen and kept; then
+    the row's Type is answered. The choice is still the answer. Then one Instructions box is
+    retyped, with Monday's assigned date, and reviewed. Monday's box retyped, or the box of
+    Tuesday's card, which goes to the assignment with the due card, leaves the choice as the
+    answer beside whatever the typing adds to the question: Save puts the due card's words on
+    that same assignment, and Monday's new one holds its words under its retyped date. The due
+    card's own box retyped takes the chosen words off the question, so it asks again with
+    nothing chosen and the page says so."""
+    still_chosen = monday_holds is not None
+    sunday = date(2026, 10, 4)
+    with here(open_settings(tmp_path)) as browser:
+        saved = tuesday_saved_first(browser, monkeypatch)
+        before = sentence_composing(browser)
+        draft_id, page, groups = a_due_card_beside(browser, monkeypatch, "Monday", DUE_CARD_WORDS)
+        page = sent_to_saved(browser, draft_id, page, groups, saved)
+        page = instructions_chosen(browser, draft_id, page, DUE_CARD_WORDS)
+        [kind] = fields_named(review_form(page), "answer:kind:")
+        typed_type = page_post(page, "keep", choose={f"answer:kind:{kind}": "HOMEWORK"})
+        page = followed(browser, send(browser, draft_id, typed_type))
+        after_type = instruction_questions(page)
+        assigned = json.dumps([f"date:{groups['Monday']}", "assigned"], separators=(",", ":"))
+        typed = {
+            instructions_box(browser, draft_id, page, retyped): TYPED_FOR_A_DAY,
+            f"correct:{assigned}": sunday.isoformat(),
+        }
+        page = opened_for_typing(browser, draft_id, page, typed)
+        shown = send(browser, draft_id, page_post(page, "review", tick=units_on(page), typed=typed))
+        after_edit = instruction_questions(shown.text)
+        answer = send(browser, draft_id, page_post(shown.text, "save", tick=units_on(shown.text)))
+        on_record = sentence_composing(browser)
+
+    assert after_type == [{TUESDAY_WORDS: False, DUE_CARD_WORDS: True, NONE_APPLY: False}]
+    assert after_edit == [asked_after]
+    assert (STILL_INSTRUCTIONS in page_text(shown)) == (not still_chosen)
+    if still_chosen:
+        assert answer.status_code == 200
+        assert on_record[saved] == held(TUESDAY_6, [DUE_CARD_WORDS], OWN_LINE_SAYS, DAY_HEADER_SAYS)
+        assert {
+            (found.assigned, found.texts) for name, found in on_record.items() if name != saved
+        } == {(sunday, (monday_holds,))}
+        assert len(on_record) == 2
+    else:
+        assert says(answer.text, ANSWER_INSTRUCTIONS)
+        assert on_record == before
 
 
 # --------------------------------------------- carried words on a form page before any save

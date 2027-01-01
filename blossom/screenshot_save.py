@@ -70,6 +70,7 @@ from blossom.screenshot_review import (
     instruction_index,
     joined_of,
     joined_subject,
+    own_words,
     piece_as_read,
     pieces_from,
     preview,
@@ -478,10 +479,36 @@ def instruction_question(
     return next((c for c in changes if c.instructions_asked), None)
 
 
-def instruction_subject(dest: tuple[str, ...], names: Sequence[str], revision: int) -> str:
+def instruction_subject(
+    dest: tuple[str, ...], names: Sequence[str], revision: int, words: Sequence[object] = ()
+) -> str:
     """The instruction answer's subject: the destination, its sorted pieces and the revision
-    shown."""
-    return json.dumps([list(dest), sorted(names), revision], separators=(",", ":"))
+    shown; and, where pieces of a split row go there, a digest of the words their own cards
+    read (``own_words``), so an answer kept while they read other words is none for these."""
+    parts: list[object] = [list(dest), sorted(names), revision]
+    if words:
+        parts.append(hashlib.sha256(json.dumps(words).encode()).hexdigest()[:12])
+    return json.dumps(parts, separators=(",", ":"))
+
+
+def instruction_answer(
+    values: Mapping[tuple[str, str], str],
+    dest: tuple[str, ...],
+    members: Sequence[Piece],
+    change: Change,
+) -> tuple[str, tuple[str, ...] | None]:
+    """The subject of a destination's question about which instructions apply, and the answer
+    kept for it: the texts chosen, none of them for "None of these apply", or ``None`` where no
+    answer counts. None counts where none is kept under that subject, and, for pieces of a
+    split row, where the one kept names words the question doesn't offer."""
+    words = own_words(members)
+    names = [m.name for m in members]
+    subject = instruction_subject(dest, names, change.instructions_revision, words)
+    got = values.get(("instructions", subject))
+    chosen = None if got is None else tuple(json.loads(got))
+    if chosen and words and not set(chosen) <= {s.text for s in change.instructions_shown}:
+        chosen = None
+    return subject, chosen
 
 
 CONFIRMABLE: Final = frozenset({"badge", "course", "title", "instruction", "footer", "heading"})
@@ -1111,11 +1138,7 @@ def _review_state(
             asked[dest] = change
             if change is None or instructed:
                 return True
-            names = [m.name for m in members]
-            return (
-                "instructions",
-                instruction_subject(dest, names, change.instructions_revision),
-            ) in values
+            return instruction_answer(values, dest, members, change)[1] is not None
 
         def instructions(
             dest: tuple[str, ...], members: Sequence[Piece]
@@ -1125,10 +1148,8 @@ def _review_state(
                 return None, None
             if instructed:
                 return change.instructions_revision, None
-            names = [m.name for m in members]
-            subject = instruction_subject(dest, names, change.instructions_revision)
-            got = values.get(("instructions", subject))
-            return change.instructions_revision, None if got is None else tuple(json.loads(got))
+            _, kept = instruction_answer(values, dest, members, change)
+            return change.instructions_revision, kept
 
         found = validate(pieces, chosen, rows, picks, saved, these_dates, instruction_ready, kinds)
         return found, tuple(
@@ -2128,10 +2149,8 @@ def _write(
     choice = None
     change = state.asked.get(dest)
     if change is not None:
-        subject = instruction_subject(dest, names, change.instructions_revision)
-        got = state.values.get(("instructions", subject))
         shown = tuple(s.text for s in change.instructions_shown)
-        applies = frozenset(json.loads(got)) if got is not None else frozenset()
+        applies = frozenset(instruction_answer(state.values, dest, members, change)[1] or ())
         choice = InstructionChoice(
             change.instructions_revision, shown, applies, none_applies=not applies
         )
