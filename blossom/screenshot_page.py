@@ -72,7 +72,7 @@ from blossom.screenshot_save import (
     confirm_owner,
     confirm_subject,
     fold_answers,
-    instruction_subject,
+    instruction_answer,
     name_scope,
     note_on_its_own_card,
     noting,
@@ -3581,9 +3581,9 @@ def _dest_questions(
             )
     change = state.asked.get(entry.dest)
     if change is not None:
-        subject = instruction_subject(entry.dest, list(entry.pieces), change.instructions_revision)
-        got = values.get(("instructions", subject))
-        chosen = set(json.loads(got)) if got else set()
+        members = [state.by_name[name] for name in entry.pieces]
+        subject, kept = instruction_answer(values, entry.dest, members, change)
+        chosen = set(kept or ())
         # A kept instruction travels by its row. New words travel as one JSON string in ASCII, so
         # a browser posts them back exactly, line endings included. "None apply" is the empty value.
         options = tuple(
@@ -3598,7 +3598,7 @@ def _dest_questions(
             Question(
                 answer_field("instructions", subject),
                 f"Which instructions apply to {label}?",
-                (*options, ("", SAID["none_apply"], got == "[]")),
+                (*options, ("", SAID["none_apply"], kept == ())),
                 many=True,
             )
         )

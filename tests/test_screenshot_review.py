@@ -864,6 +864,205 @@ def test_the_draft_store_gets_each_rows_piece_names() -> None:
     }
 
 
+# ------------------------------------------------------------------ a split row's own cards
+
+OWN_WORDS = "Bring the study guide."
+UNSURE = [{"field": "instruction", "reason": "faint"}]
+DUE_DAY = "Wednesday 10/14/2026"
+
+
+def under(label: str, *days: tuple[str, dict[str, object]]) -> StoredReading:
+    """A screenshot of each day's heading with its card under it, top to bottom."""
+    headings: list[dict[str, object]] = []
+    cards: list[dict[str, object]] = []
+    for at, (day, card) in enumerate(days):
+        top = 200 + 250 * at
+        headings.append({"text": day, "y": top - 50, "uncertain": None})
+        cards.append(card | {"y_top": top, "y_bottom": top + 80})
+    return stored_homework(label, homework_answer(headings=headings, cards=cards))
+
+
+def three_cards(
+    beside: str, due_words: str | None, unsure: str | None = None
+) -> list[StoredReading]:
+    """Monday's assigned card with ``W1``, Tuesday's with ``W2`` and Wednesday's due card with
+    ``due_words``, one row whose assigned dates disagree: the due card under Monday's card on
+    Monday's screenshot, under Tuesday's on Tuesday's, or on a screenshot of its own
+    (``beside``). ``unsure`` names the one card whose instructions the reader marked."""
+    cards: dict[str, dict[str, object]] = {
+        "Monday": assigned_card(W1),
+        "Tuesday": assigned_card(W2),
+        "due": homework_card(badge="DUE", course=C, title=Q, instruction=due_words, footer=None),
+    }
+    if unsure is not None:
+        cards[unsure] = cards[unsure] | {"uncertain": UNSURE}
+    shots: dict[str, list[tuple[str, dict[str, object]]]] = {
+        "Monday": [("Monday 10/12/2026", cards["Monday"])],
+        "Tuesday": [("Tuesday 10/13/2026", cards["Tuesday"])],
+        "apart": [],
+    }
+    shots[beside].append((DUE_DAY, cards["due"]))
+    return [under(f"{beside}-{name}", *days) for name, days in shots.items() if days]
+
+
+def split_groups(readings: Sequence[StoredReading]) -> dict[str, Piece]:
+    """The pieces of the one row whose assigned dates disagree, answered "These are different
+    assignments", each under the day, or "due", that ends its name."""
+    rows = homework_assembly(readings, now=OBSERVED_AT).rows
+    [row_] = [found for found in rows if found.assigned_dates_disagree]
+    pieces, asking, _ = review.pieces_from(readings, {row_.key: "split"}, frozenset(), OBSERVED_AT)
+    assert asking == []
+    return {p.name.rpartition("|")[2]: p for p in pieces if p.key == row_.key}
+
+
+def held(piece_: Piece) -> tuple[object, ...]:
+    """What a group holds: its words, its reading's instruction texts, its marks, its dates and
+    each claim of its due date."""
+    assert piece_.reading is not None
+    texts = tuple(sorted(seen.text for seen in piece_.reading.instructions))
+    claims = said_of(piece_.reading)
+    return piece_.words, texts, piece_.uncertain, piece_.due, piece_.assigned, claims
+
+
+@pytest.mark.parametrize("beside", ["Monday", "Tuesday"])
+@pytest.mark.parametrize(
+    "due_words", [None, OWN_WORDS, W2], ids=["no words", "its own words", "Tuesday's words"]
+)
+def test_a_split_row_s_groups_hold_their_own_cards_words_whatever_shares_their_screenshot(
+    beside: str, due_words: str | None
+) -> None:
+    """A due card read with no words, with words of its own or with Tuesday's words, on Monday's
+    screenshot or on Tuesday's: each group of the split row holds its own card's words and the
+    claim of the due date its own card makes, exactly as when each card has a screenshot of its
+    own. The day's group holds nothing of the due card under it, and the due card's nothing of
+    that day."""
+    shared = split_groups(three_cards(beside, due_words))
+    apart = split_groups(three_cards("apart", due_words))
+    own = () if due_words is None else (due_words,)
+    line = (SourceChannel.LMS, WED.isoformat(), intake.OWN_LINE)
+    header = (SourceChannel.LMS, WED.isoformat(), intake.DAY_HEADER)
+
+    assert set(shared) == {"2026-10-12", "2026-10-13", "due"}
+    assert held(shared["2026-10-12"]) == (frozenset({W1}), (W1,), frozenset(), WED, MON, {line})
+    assert held(shared["2026-10-13"]) == (frozenset({W2}), (W2,), frozenset(), WED, TUE, {line})
+    assert held(shared["due"]) == (frozenset(own), own, frozenset(), WED, None, {header})
+    assert {name: held(found) for name, found in shared.items()} == {
+        name: held(found) for name, found in apart.items()
+    }
+
+
+@pytest.mark.parametrize("beside", ["Monday", "Tuesday"])
+@pytest.mark.parametrize("unsure", ["Monday", "Tuesday", "due"])
+def test_a_mark_on_one_card_of_a_split_row_is_on_that_card_s_group_alone(
+    beside: str, unsure: str
+) -> None:
+    """The reader marks the instructions of one card, the due card read with no words or a
+    day's card: only that card's group carries the mark, on a shared screenshot as on separate
+    ones, so no other group waits on a question about it."""
+    due_words = None if unsure == "due" else OWN_WORDS
+    shared = split_groups(three_cards(beside, due_words, unsure))
+    apart = split_groups(three_cards("apart", due_words, unsure))
+    marked = {"Monday": "2026-10-12", "Tuesday": "2026-10-13", "due": "due"}[unsure]
+
+    assert {name: found.uncertain for name, found in shared.items()} == {
+        name: frozenset({"instruction"}) if name == marked else frozenset()
+        for name in ("2026-10-12", "2026-10-13", "due")
+    }
+    assert {name: held(found) for name, found in shared.items()} == {
+        name: held(found) for name, found in apart.items()
+    }
+
+
+def test_a_group_on_two_screenshots_takes_nothing_from_a_card_at_the_same_place_elsewhere() -> None:
+    """Monday's card is read twice: first on a screenshot with the due card second, and second
+    on another screenshot, under a card of another title. Its group names each card by its
+    screenshot and its place there, so the due card, second on the first screenshot, adds
+    nothing to Monday's group, and the due card's group holds its own words alone."""
+    other = homework_card(
+        badge="ASSIGNED", course=C, title=T, instruction=W3, footer="Due (10/14/2026)"
+    )
+    due = homework_card(badge="DUE", course=C, title=Q, instruction=OWN_WORDS, footer=None)
+    monday = "Monday 10/12/2026"
+    groups = split_groups(
+        [
+            under("first", (monday, assigned_card(W1)), (DUE_DAY, due)),
+            under("again", (monday, other), (monday, assigned_card(W1))),
+            under("tuesday", ("Tuesday 10/13/2026", assigned_card(W2))),
+        ]
+    )
+    line = (SourceChannel.LMS, WED.isoformat(), intake.OWN_LINE)
+    header = (SourceChannel.LMS, WED.isoformat(), intake.DAY_HEADER)
+
+    assert sorted(at.place for at in groups["2026-10-12"].cards) == [0, 1]
+    assert len({at.sha256 for at in groups["2026-10-12"].cards}) == 2
+    assert held(groups["2026-10-12"]) == (frozenset({W1}), (W1,), frozenset(), WED, MON, {line})
+    assert held(groups["2026-10-13"]) == (frozenset({W2}), (W2,), frozenset(), WED, TUE, {line})
+    assert held(groups["due"]) == (
+        frozenset({OWN_WORDS}),
+        (OWN_WORDS,),
+        frozenset(),
+        WED,
+        None,
+        {header},
+    )
+
+
+def test_a_split_row_s_groups_take_no_repeat_marker_from_another_round_on_their_screenshot() -> (
+    None
+):
+    """An assignment of the same name due two weeks before is listed above Monday's card and the
+    due card, so the row is the name's second round. Each group of the row, read from its own
+    cards, holds no repeat marker: Monday's and the due card's as Tuesday's, whose screenshot
+    shows no other round."""
+    before = homework_card(
+        badge="ASSIGNED", course=C, title=Q, instruction=W3, footer="Due (10/1/2026)"
+    )
+    due = homework_card(badge="DUE", course=C, title=Q, instruction=None, footer=None)
+    readings = [
+        under(
+            "rounds",
+            ("Friday 9/25/2026", before),
+            ("Monday 10/12/2026", assigned_card(W1)),
+            (DUE_DAY, due),
+        ),
+        under("tuesday", ("Tuesday 10/13/2026", assigned_card(W2))),
+    ]
+    rows = homework_assembly(readings, now=OBSERVED_AT).rows
+    [row_] = [found for found in rows if found.assigned_dates_disagree]
+    groups = split_groups(readings)
+    marker = {name: found.reading and found.reading.occurrence for name, found in groups.items()}
+
+    assert row_.reading.occurrence == WED.isoformat()
+    assert marker == {"2026-10-12": None, "2026-10-13": None, "due": None}
+    assert {name: found.words for name, found in groups.items()} == {
+        "2026-10-12": frozenset({W1}),
+        "2026-10-13": frozenset({W2}),
+        "due": frozenset(),
+    }
+
+
+def test_an_assembly_of_named_cards_reads_those_cards_alone_where_they_are() -> None:
+    """The due card named alone, the second card of Monday's screenshot: one row read from that
+    card at its own place, dated by the heading above it, with its own words and mark and none
+    of Monday's card's. Named with no card left out, the assembly is the one given with no
+    cards named."""
+    readings = three_cards("Monday", OWN_WORDS, "Monday")
+    whole = homework_assembly(readings, now=OBSERVED_AT)
+    [row_] = whole.rows
+    [due_place] = [
+        at for at in row_.sources if at not in {c for day in row_.assigned for c in day.sources}
+    ]
+
+    [alone] = homework_assembly(readings, now=OBSERVED_AT, only={due_place}).rows
+
+    assert due_place.place == 1
+    assert alone.sources == (due_place,)
+    assert (alone.reading.due_date, alone.reading.assigned_on) == (WED, None)
+    assert [seen.text for seen in alone.reading.instructions] == [OWN_WORDS]
+    assert (alone.marks, alone.assigned) == (frozenset(), ())
+    assert homework_assembly(readings, now=OBSERVED_AT, only=row_.sources) == whole
+
+
 # ------------------------------------------------------------------ a change of readings
 
 

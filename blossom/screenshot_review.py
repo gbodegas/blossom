@@ -118,6 +118,10 @@ class AsRead:
     """The row's cards read with instruction words whose instructions the reader wasn't sure
     of, whether or not those words are one of ``texts`` whole: a note's card can read part of
     the note's sentence as its instructions."""
+    own: tuple[str, ...] | None = None
+    """For a piece of a row answered "These are different assignments", the instruction texts
+    its own cards read, in the order of their words, with no joined note and no correction;
+    ``None`` for a piece that is its whole row."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1540,6 +1544,16 @@ class PreviewEntry:
     (``renames_beside_new``)."""
 
 
+def own_words(members: Iterable[Piece]) -> list[list[Any]]:
+    """Each of these pieces that is part of a row answered "These are different assignments",
+    by name, with the instruction texts its own cards read (``AsRead.own``). A preview's digest
+    and an instruction answer's subject hold them, so a page or an answer made while a piece's
+    cards read other words isn't taken for this one, whatever its assignment already keeps.
+    Empty where every piece is its whole row."""
+    parts = sorted(members, key=lambda piece: piece.name)
+    return [[p.name, list(p.as_read.own)] for p in parts if p.as_read and p.as_read.own is not None]
+
+
 def digest_of(fields: Mapping[str, Any]) -> str:
     """The SHA-256 of a preview entry's fields in canonical JSON."""
     text = json.dumps(fields, sort_keys=True, default=str, separators=(",", ":"))
@@ -1567,7 +1581,8 @@ def preview(
     assignment is left with (``kind_left``), and of the saved row it lands on, the dates, words,
     kind, class and title its lines name, and whether
     saving writes nothing there, so a saved row changed elsewhere since the page makes the save
-    ask again."""
+    ask again; and for each piece of a split row going there, the words its own cards read
+    (``own_words``)."""
     picks = list(picks)
     kinds = dict(kinds or {})
     by_name = {p.name: p for p in pieces}
@@ -1645,6 +1660,8 @@ def preview(
         }
         if new_title is not None:
             fields["new_title"] = new_title
+        if read_alone := own_words(members):
+            fields["words"] = read_alone
         out.append(
             PreviewEntry(
                 unit.unit,
@@ -2082,6 +2099,7 @@ def pieces_from(
             bare,
             carried,
             unsure_words_of(placed, row.sources),
+            None if name == row.key else tuple(sorted({i.text for i in reading.instructions})),
         )
         mine_noted = tags & {note_tag(task) for task in reading.joined_notes}
         selected = tuple(found for found in row.joined if found.tag in mine_noted)
@@ -2096,7 +2114,8 @@ def pieces_from(
 
     def own(cards: Sequence[CardPlace], day: date | None) -> tuple[Reading, frozenset[str]]:
         mine = [r for r in readings if r.sha256 in {c.sha256 for c in cards}]
-        found = [r for r in homework_assembly(mine, now=now).rows if set(cards) & set(r.sources)]
+        alone = homework_assembly(mine, now=now, only=frozenset(cards))
+        found = [r for r in alone.rows if set(cards) & set(r.sources)]
         best = max(found, key=lambda r: len(set(cards) & set(r.sources)))
         return dataclasses.replace(best.reading, assigned_on=day, joined_notes=()), best.marks
 

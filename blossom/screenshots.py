@@ -597,7 +597,12 @@ def homework_rows(readings: Sequence[StoredReading]) -> tuple[DraftRow, ...]:
     return tuple(sorted(keys))
 
 
-def homework_assembly(readings: Sequence[StoredReading], *, now: datetime) -> Assembly:
+def homework_assembly(
+    readings: Sequence[StoredReading],
+    *,
+    now: datetime,
+    only: Collection[CardPlace] | None = None,
+) -> Assembly:
     """Put a draft's readings together, by their content alone, never their order.
 
     The cards of every reading are one set. A card takes a day only from its own due line or
@@ -631,7 +636,8 @@ def homework_assembly(readings: Sequence[StoredReading], *, now: datetime) -> As
     line, is read with its instruction ended at its first line shaped like a day, a card or a
     due date, and the lines set apart are an item of their own beside its row (``_set_apart``).
     Every other card stays a visible item with its reason, never merged into another. ``now``
-    stamps the claims and is in no key.
+    stamps the claims and is in no key. With ``only``, the cards at those places alone are read,
+    each at its place and under its own heading, and no other card adds words, marks or a date.
     """
     images: dict[str, tuple[str, HomeworkReading | None]] = {}
     for stored in readings:
@@ -644,7 +650,11 @@ def homework_assembly(readings: Sequence[StoredReading], *, now: datetime) -> As
             key = _key({"reading": "undecodable", "image": sha, "stored": digest})
             unread[key] = UnreadCard(key, sha, None, None, "reading_unreadable")
         elif not reading.wrong_kind:
-            seen += _placed(sha, digest, reading)
+            seen += [
+                item
+                for item in _placed(sha, digest, reading)
+                if only is None or CardPlace(sha, item.place) in only
+            ]
     layers: dict[int, list[_Unit]] = {}
     noted: dict[int, list[_NoteSeen]] = {}
     matching: dict[tuple[object, ...], int] = {}
