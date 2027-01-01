@@ -1267,7 +1267,7 @@ def test_the_copy_keeps_every_typed_value_as_it_was_sent(
     assert f'Class, as chosen: <span class="authored-text">{typed["course_choice"]}</span>' in page
     assert f'Class, as typed: <span class="authored-text">{typed["course_other"]}</span>' in page
     assert f'value="{typed["title"]}" readonly' in page
-    assert f"readonly>{typed['note']}</textarea>" in page
+    assert f"readonly>\n{typed['note']}</textarea>" in page
     assert "Kind, as chosen: Homework" in page
     assert "Choice, as made: keep it as a separate assignment." in page
 

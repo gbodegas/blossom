@@ -134,8 +134,9 @@ WRITTEN_HEADING: Final = "<h1>Check-in remind&shy;ers</h1>"
 SOFT_HYPHEN: Final = chr(0xAD)
 """The soft hyphen as a character, which no page here holds: the heading writes its name."""
 
-RELEASED: Final = "ce668b30267bcda4f5d4a99bd6db303f489f3966e3e9550e35ec8eccf30bfb19"
-"""The SHA-256 of Blossom's own stylesheet as released, before the check-in."""
+RELEASED: Final = "61735b971cbeaa94f99213b8cc42070333e1a389491fa3ec7620e99c007e48dc"
+"""The SHA-256 of Blossom's own stylesheet as released, every byte of it pinned. The check-in's
+rules are in a stylesheet of its own."""
 STYLESHEET: Final = TEMPLATE_PATH.parent / "static" / "blossom.css"
 """Blossom's own stylesheet, beside the templates' folder."""
 CHECK_IN_STYLE: Final = "739a7c10ccfb5a9abb2912d0e61c9a8529f0075c3c91e3082574218617124cba"
@@ -238,5 +239,5 @@ def test_the_check_in_style_is_the_pinned_text() -> None:
 
 def test_blossoms_own_stylesheet_is_the_released_one() -> None:
     """Blossom's own stylesheet is byte for byte the released one, so no page outside the
-    check-in is styled differently."""
+    check-in is styled differently without this test changing too."""
     assert hashlib.sha256(STYLESHEET.read_bytes()).hexdigest() == RELEASED

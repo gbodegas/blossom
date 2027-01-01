@@ -23,7 +23,8 @@
 {% if kept.kind in ("HOMEWORK", "TASK") %}<p class="note">Kind, as chosen: {% if kept.kind == "TASK" %}Task{% else %}Homework{% endif %}</p>{% endif %}
 {% if kept.note %}
   <label for="kept-details-note">Note about the work, as typed</label>
-  <textarea id="kept-details-note" rows="3" readonly>{{ kept.note }}</textarea>
+  <textarea id="kept-details-note" rows="3" readonly>
+{{ kept.note }}</textarea>
 {% endif %}
 {% if kept.candidate == "separate" %}
   <p class="note">Choice, as made: keep it as a separate assignment.</p>

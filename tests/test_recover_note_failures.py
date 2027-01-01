@@ -733,7 +733,7 @@ def test_a_refusal_on_a_note_whose_homework_cannot_be_read_is_said_without_the_p
         answer, status=status, heading="Update not saved", alert=f"{said} {NOTE_NOT_SHOWN}"
     )
     if "edit" in case:
-        assert f"readonly>{escape(TYPED if 'behind' in case else '')}</textarea>" in main
+        assert f"readonly>\n{escape(TYPED if 'behind' in case else '')}</textarea>" in main
     assert after_the_failure(seen) == []
     assert after == before
 
@@ -837,7 +837,7 @@ def test_a_refusal_on_the_details_is_said_without_them_when_they_cannot_be_read(
     main = store_free_page(
         answer, status=status, heading="Update not saved", alert=f"{said} {FORM_NOT_SHOWN}"
     )
-    assert f"readonly>{escape(TYPED)}</textarea>" in main
+    assert f"readonly>\n{escape(TYPED)}</textarea>" in main
     assert after_the_failure(seen) == []
     assert after == before
 

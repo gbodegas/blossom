@@ -76,6 +76,7 @@ from blossom.screenshot_page import (
     screenshots_named,
     selected_on_load,
     selection_read,
+    short_title,
     shot_outcomes,
     signed_action,
     text_only_said,
@@ -110,6 +111,7 @@ from blossom.screenshot_review import (
     dates_key,
     dest_key,
     dest_kind,
+    instruction_field,
     offered_as_it_stands,
     same_answer,
     typed_day,
@@ -1185,26 +1187,78 @@ async def ended_under_press(
     )
 
 
+ROW_SENT: Final = re.compile(r"[0-9a-f]{64}")
+"""The key a page sends a row's Class, Title and Instructions boxes under: the row's own."""
+DATES_SENT: Final = re.compile(
+    r"date:([0-9a-f]{64})(?:\|(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|due|note-[0-9a-f]{16}))?"
+)
+"""The key a page sends a piece's date boxes under: ``date:`` and the piece's name, which is its
+row's key, alone or with an assigned day, ``due`` or a joined note's tag after a bar."""
+
+
+def row_sent_for(key: str, field: str) -> str | None:
+    """The key of the row a box was sent for, read from the box's own key and field as a page
+    sends them: a Class or Instructions box under its row's key, a due or assigned date under its
+    piece's dates key. None for the Title box, whose text is the name, and for any other key or
+    field."""
+    if field in PIECE_DATES:
+        dates = DATES_SENT.fullmatch(key)
+        return None if dates is None else dates.group(1)
+    if field == "course" or instruction_field(field):
+        return key if ROW_SENT.fullmatch(key) is not None else None
+    return None
+
+
+def titles_sent(items: Sequence[tuple[str, str]]) -> dict[str, str]:
+    """The title each row's boxes are named by where no card is known, by row key, read from the
+    post alone: the one text sent under that row's Title box, shortened as a line naming a row
+    shortens it (``short_title``). Every text sent for that box counts, carried words included,
+    compared whole and as sent, so a row that sent two different titles, a blank one or none has
+    no name here. It names a copy and nothing else: it never decides what is given back, stored
+    or compared."""
+    sent: dict[str, set[str]] = {}
+    for name, value in items:
+        prefix = next((p for p in ("correct:", "refused:") if name.startswith(p)), None)
+        if prefix is None:
+            continue
+        try:
+            key, field = (str(part) for part in json.loads(name.removeprefix(prefix)))
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if field == "title":
+            sent.setdefault(key, set()).add(value)
+    return {
+        key: short_title(title)
+        for key, titles in sent.items()
+        if len(titles) == 1
+        for title in titles
+        if title.strip()
+    }
+
+
 def copy_label(
     request: Request,
     key: str,
     field: str,
     *,
-    by_card: bool,
     drawn: Mapping[str, str] | None = None,
+    titles: Mapping[str, str] | None = None,
 ) -> str:
-    """How a copy of a box is labeled: by its field, and with ``by_card`` for its card too, as the
-    returned form names the card its box is drawn on (``drawn``), else as the review state its
-    press's post was read against names it (``cards_named``), where one was: by the one piece its
-    box belongs to where that state names the box itself, else by its row."""
+    """How a copy of a box is labeled: by its field and its card, as the returned form names the
+    card its box is drawn on (``drawn``), else as the review state its press's post was read
+    against names it (``cards_named``), where one was: by the one piece its box belongs to where
+    that state names the box itself, else by its row. Where neither names a card, by the one
+    title its own row sent in the same post (``titles``, as ``titles_sent`` reads them, and
+    ``row_sent_for``), which names no card's place and no day; with none, by its field alone."""
     label = TYPED_LABELS[field.partition(":")[0]]
     cards: Mapping[str, str] = getattr(request.state, "typed_cards", None) or {}
-    if not by_card:
-        return label
     card = (drawn or {}).get(key)
     if card is None:
         card = cards.get(box_key(key, field)) or cards.get(key)
         card = card or cards.get(key.removeprefix("date:").partition("|")[0])
+    if card is None and titles:
+        row = row_sent_for(key, field)
+        card = None if row is None else titles.get(row)
     return label if card is None else f"{label} for {card}"
 
 
@@ -1234,7 +1288,9 @@ async def typing_of(
     handed). An empty box or a hidden field beside it isn't either, whatever was ticked. With
     ``beside_words``, a date box beside carried words comes back as ``typed_beside_words`` gives
     it, and with ``undrawn_beside_words`` one no box in ``shown`` draws; with ``as_sent``, each
-    text exactly as sent (``exact``), labeled by its card (``copy_label``, with ``drawn``)."""
+    text exactly as sent (``exact``). Each is labeled by its card (``copy_label``, with
+    ``drawn``), or, with no card known, by the title its row sent in this post
+    (``titles_sent``)."""
     try:
         form = await form_of(request)
     except FormUnreadable:
@@ -1248,8 +1304,9 @@ async def typing_of(
         typed = typed_beside_words(items, exact=as_sent, drawn=boxes)
     else:
         typed = typed_for(items, exact=as_sent)
+    titles = titles_sent(items)
     return [
-        (copy_label(request, key, field, by_card=as_sent, drawn=drawn), text)
+        (copy_label(request, key, field, drawn=drawn, titles=titles), text)
         for key, field, text in typed
         if (key, field, text) not in evidence
         and (key, field, text) not in shown
@@ -1264,7 +1321,6 @@ async def typing_by_press(
     *,
     beside_words: bool = False,
     as_sent: bool = False,
-    every_press: bool = False,
     drawn: Mapping[str, str] | None = None,
     undrawn_beside_words: bool = False,
     saved_exactly: Collection[tuple[str, str, str]] = (),
@@ -1274,7 +1330,7 @@ async def typing_by_press(
     page after a commit that set words aside, whether or not its read shows another tab saved
     since: on a Save press, ``typing_of``, with ``beside_words``, ``undrawn_beside_words``,
     ``as_sent`` and ``saved_exactly`` passed on; on Keep or Save for later, every box as it was
-    sent, whitespace included (``typed_as_sent``), labeled by its card with ``every_press``
+    sent, whitespace included (``typed_as_sent``), labeled as ``typing_of`` labels a box
     (``drawn`` as ``copy_label`` takes it). Text a box on the page holds exactly (``shown``) is left
     out, and so is a class, title or instructions box whose exact text this request's own confirmed
     write shows it holds (``saved_exactly``), by key, field and text. A caller that was handed no
@@ -1295,8 +1351,9 @@ async def typing_by_press(
             undrawn_beside_words=undrawn_beside_words,
             saved_exactly=saved_exactly,
         )
+    titles = titles_sent(items)
     return [
-        (copy_label(request, key, field, by_card=every_press, drawn=drawn), text)
+        (copy_label(request, key, field, drawn=drawn, titles=titles), text)
         for key, field, text in typed_as_sent(items)
         if (key, field, text) not in shown and (key, field, text) not in saved_exactly
     ]
@@ -1312,7 +1369,7 @@ def tick_set_aside(
     (``drawn`` as ``copy_label`` takes it), as it was sent, apart from what a box on the page holds
     exactly (``shown``)."""
     return [
-        (copy_label(request, key, field, by_card=True, drawn=drawn), text)
+        (copy_label(request, key, field, drawn=drawn), text)
         for key, field, text in post.dropped
         if (key, field, text) not in shown
     ]
@@ -4439,7 +4496,6 @@ async def with_typing(
             request,
             shown=shown,
             as_sent=True,
-            every_press=True,
             drawn=drawn,
             undrawn_beside_words=True,
         )
@@ -4534,7 +4590,7 @@ async def no_form_with_typing(
     or not, the notice is said as a page known to have ended says it, with no instruction to
     check the review or try again, since a finished review takes no press."""
     typed = await typing_by_press(
-        request, beside_words=True, as_sent=True, every_press=True, saved_exactly=saved_exactly
+        request, beside_words=True, as_sent=True, saved_exactly=saved_exactly
     )
     notice = ENDED_SAID[OUT_OF_DATE] if finished else OUT_OF_DATE
     lines = [
@@ -4749,7 +4805,7 @@ async def later_press(
                 [OUT_OF_DATE],
                 saved_exactly=saved_exactly,
             )
-        if await typing_by_press(request, shown=kept, every_press=True):
+        if await typing_by_press(request, shown=kept):
             lines = [THIS_ATTEMPT_SAVED, saved_for_later_at(state)]
             return await saved_for_later_with_typing(
                 request, state, found.draft_id, lines, [], kept_as=kept
@@ -4910,7 +4966,7 @@ async def saved_for_later_with_typing(
     typed = (
         await typing_by_press(request, saved_exactly=saved_exactly)
         if kept_as is None
-        else await typing_by_press(request, shown=kept_as, every_press=True)
+        else await typing_by_press(request, shown=kept_as)
     )
     return templates.TemplateResponse(
         request,

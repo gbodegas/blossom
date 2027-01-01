@@ -1489,7 +1489,7 @@ def test_a_claim_that_cannot_be_read_refuses_the_paste_with_the_whole_text_kept(
     assert answer.status_code == 500, answer.text[:300]
     assert answer.text.count(" autofocus") == 1
     assert CLAIM_UNREADABLE in answer.text
-    shown_back = answer.text.split('<textarea id="kept-paste" rows="8" readonly>')[1]
+    shown_back = answer.text.split('<textarea id="kept-paste" rows="8" readonly>\n')[1]
     assert shown_back.split("</textarea>")[0] == html.escape(text, quote=False)
     assert after == before
 
@@ -1869,9 +1869,8 @@ def kept_as_sent(main: str, case: str, form: dict[str, str]) -> None:
     assert address == SENT_AGAIN[case]
     if form.get("text"):
         assert names == ["text"]
-        assert f'<textarea id="kept-paste" rows="8" readonly>{escape(form["text"])}</textarea>' in (
-            main
-        )
+        kept = f'<textarea id="kept-paste" rows="8" readonly>\n{escape(form["text"])}</textarea>'
+        assert kept in main
         assert ", as typed:" not in main
     elif case.startswith("an entry"):
         assert names == list(inbox.ENTRY_FIELDS)

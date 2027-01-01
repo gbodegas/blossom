@@ -1120,7 +1120,7 @@ def test_a_refused_reply_comes_back_with_the_family_page(case: str, status_code:
         assert unwrapped(problem.group(1)) == str(escape(answer_detail(case, named)))
         kept = page.split(problem.group(0), 1)[1]
         assert kept.lstrip().startswith(KEPT_UNDER_THE_PROBLEM)
-        assert f'<textarea id="kept-reply" rows="3" readonly>{escape(typed)}</textarea>' in kept
+        assert f'<textarea id="kept-reply" rows="3" readonly>\n{escape(typed)}</textarea>' in kept
 
 
 def answer_detail(case: str, named: str) -> str:
@@ -1891,7 +1891,7 @@ def test_every_refusal_of_a_parents_words_writes_nothing_and_keeps_them(case: st
         assert f'id="reply-{request_id}"' not in text
         kept = text.split(problem.group(0), 1)[1]
         assert kept.lstrip().startswith(KEPT_UNDER_THE_PROBLEM)
-        assert f'<textarea id="kept-reply" rows="3" readonly>{escape(typed)}</textarea>' in kept
+        assert f'<textarea id="kept-reply" rows="3" readonly>\n{escape(typed)}</textarea>' in kept
         return
     opening, inside = field_of(text, request_id)
     assert inside == str(escape(typed))
@@ -2129,7 +2129,7 @@ def test_a_move_on_a_row_that_can_not_be_read_keeps_the_words_and_writes_nothing
     assert "<h1>Family review</h1>" in answer.text
     assert f'id="problem">{escape(CANNOT_BE_READ)}</p>' in unwrapped(answer.text)
     assert str(escape(SET_APART)) in answer.text
-    assert '<textarea id="kept-reply" rows="3" readonly>Synthetic zebra words</textarea>' in (
+    assert '<textarea id="kept-reply" rows="3" readonly>\nSynthetic zebra words</textarea>' in (
         answer.text
     )
     assert after == before
