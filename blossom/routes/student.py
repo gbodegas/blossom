@@ -1910,23 +1910,49 @@ async def plan_run(run_id: str, state: State) -> RunStatusView:
 
 
 def source_label(
-    confidence: SourceConfidence, confirming: Sequence[str], *, unreadable: bool
+    confidence: SourceConfidence,
+    credited: Sequence[str],
+    *,
+    unreadable: bool,
+    dated: bool,
+    all_read: bool,
 ) -> str:
     """One short label for where the date shown came from, or empty when it takes a sentence.
 
-    The channels that gave the record's date are named, "School portal" or
-    "School portal and your report"; a date only the family has is "Entered by
-    the family". Disagreement, contradiction, and claims that could not be
-    read are said in a line of their own instead. The label names her own
-    report as the page says it to her; the template of a week card writes it
-    as "her report" for a signed-in parent.
+    ``credited`` is the channels the date shown is credited to: those whose readable date
+    it is, "School portal" or "School portal and your report", or failing those the origin
+    saved with the due date. A date nothing is credited with is "Source not recorded", and
+    only while every stored claim could be read (``all_read``): a claim that cannot be read
+    is not the absence of a source. Work with no due date has no label. Disagreement,
+    contradiction, and values that could not be read as dates are said in a line of their
+    own instead, whatever origin is saved. The label names her own report as the page says
+    it to her; the template of a week card writes it as "her report" for a signed-in
+    parent.
     """
-    if confidence is SourceConfidence.UNVERIFIED:
-        return "" if unreadable else "Entered by the family"
-    if confidence is SourceConfidence.SOURCES_DISAGREE or not confirming:
+    if confidence is SourceConfidence.UNVERIFIED and (unreadable or not dated):
         return ""
-    names = " and ".join(CHANNEL_NAMES.get(SourceChannel(c), c) for c in confirming)
+    if confidence is SourceConfidence.SOURCES_DISAGREE:
+        return ""
+    if not credited:
+        unsaid = confidence is SourceConfidence.UNVERIFIED and all_read
+        return "Source not recorded" if unsaid else ""
+    names = " and ".join(CHANNEL_NAMES.get(SourceChannel(c), c) for c in credited)
     return names[0].upper() + names[1:]
+
+
+def date_credit(credited: Sequence[str], *, all_read: bool) -> str:
+    """How the quiet line under a date in doubt opens: who gave the date shown.
+
+    The channels it is credited to are named in the page's words. With none, the line
+    says no source is recorded, and while a stored claim cannot be read (``all_read``
+    false) it says the origin can't be confirmed, since what cannot be read is neither a
+    source nor the absence of one.
+    """
+    if credited:
+        return f"Date from {channels_in_words(credited)};"
+    if all_read:
+        return "No source is recorded for this date;"
+    return "Where this date came from can't be confirmed right now;"
 
 
 def channels_in_words(channels: Sequence[str]) -> str:
@@ -1988,6 +2014,12 @@ def assignment_view(
         ]
     )
     confidence = classify_confidence(reconciliation)
+    # The date shown is credited to the channels whose readable date it is, and failing
+    # those to the origin saved with the due date, whatever that channel's own claims say.
+    # It is never credited to the row's own origin, or to a channel just for making a claim.
+    saved_by = assignment.origins.get("due_date")
+    dated = assignment.due_date is not None
+    credited = confirming or ([str(saved_by)] if dated and saved_by is not None else [])
     return StudentAssignmentView(
         assignment_id=assignment.assignment_id,
         course=assignment.course,
@@ -1998,7 +2030,14 @@ def assignment_view(
         deadline_confidence=confidence,
         source_label=""
         if noticed.contradicted
-        else source_label(confidence, confirming, unreadable=bool(unreadable)),
+        else source_label(
+            confidence,
+            credited,
+            unreadable=bool(unreadable),
+            dated=dated,
+            all_read=not claims_unreadable,
+        ),
+        date_from=date_credit(credited, all_read=not claims_unreadable) if dated else "",
         source_channels=channels,
         sources=channels_in_words(channels),
         confirming_channels=confirming,

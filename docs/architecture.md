@@ -743,6 +743,19 @@ both her page and the graph's `retrieve` node go through it.
 boolean, because a date two channels agree on is not the same claim as the
 identical date from one channel alone.
 
+Her week's card and an assignment's details say where the date they show came
+from by one rule, in `assignment_view` (`blossom/routes/student.py`). The date
+is credited to the channels whose readable date it is, each once. With none, it
+is credited to the origin the row keeps for its due date
+(`origins["due_date"]`), whatever that channel's own claims say, and never to
+the row's own origin. No channel is credited just for having made a claim.
+With neither, the pages say no source is recorded.
+While a stored claim can't be read they say that the origin can't be confirmed,
+or add nothing, since such a claim is neither a source nor the absence of one.
+Work with no due date and nothing said about one reads "Due date not recorded"
+alone. A short label never stands in for sources that disagree, a different
+date, or a value that isn't a date: each keeps its own line, warning and link.
+
 Nothing filters her week. Every assignment in the window reaches the page
 carrying its confidence, and every card states its confidence even when the
 date is well corroborated. A marker that appears only when something is wrong

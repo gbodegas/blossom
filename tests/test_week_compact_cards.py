@@ -19,7 +19,7 @@ import pathlib
 import re
 from collections.abc import Callable
 from datetime import date
-from typing import Final
+from typing import Final, NamedTuple
 
 import pytest
 from fastapi.testclient import TestClient
@@ -76,6 +76,7 @@ from tests.support import (
     store_of,
     top_folds,
     unfinished_of,
+    unreadable_claim,
     update_fold,
     week_homework,
     words,
@@ -527,8 +528,8 @@ def test_a_family_date_that_differs_is_a_quiet_line_with_one_link_to_the_sources
     names her report as what she reported; the details keep one wording for every reader."""
     channel, named, listed_as = FAMILY_SOURCES[source]
     to_reader = on_a_card(channel, named, reader)
-    line = f"Date from the family's record; {to_reader} has a different one."
-    on_the_details = f"Date from the family's record; {named} has a different one."
+    line = f"No source is recorded for this date; {to_reader} has a different one."
+    on_the_details = f"No source is recorded for this date; {named} has a different one."
     with reading(reader, tmp_path) as client:
         ordinary_week(client)
         recorded_for_friday(store_of(client), FAMILY_DATE, channel)
@@ -598,12 +599,10 @@ def test_a_value_not_read_as_a_date_is_a_quiet_line_with_one_link_to_the_sources
     keep one wording for every reader and carry no link to themselves."""
     channel, named, listed_as = UNREAD_SOURCES[source]
     dated = recorded == "a recorded date"
-    opening = "Date from" if dated else "No date on"
+    opening = "No source is recorded for this date;" if dated else "No date on the family's record;"
     to_reader = on_a_card(channel, named, reader)
-    line = f"{opening} the family's record; a value from {to_reader} could not be read as a date."
-    on_the_details = (
-        f"{opening} the family's record; a value from {named} could not be read as a date."
-    )
+    line = f"{opening} a value from {to_reader} could not be read as a date."
+    on_the_details = f"{opening} a value from {named} could not be read as a date."
     with reading(reader, tmp_path) as client:
         ordinary_week(client)
         on_record(
@@ -664,7 +663,7 @@ def test_a_card_with_a_date_warning_carries_its_one_link_to_the_sources_in_the_w
         assert words(details[name]).count(BELOW) == 1, name
         assert not SOURCES_LINK.search(details[name]), name
     school = words(cards[SCHOOL_DATE])
-    assert "Date from the family's record; the school portal has a different one." in school
+    assert "No source is recorded for this date; the school portal has a different one." in school
     assert "The school says otherwise." in school
     assert sources_link(SCHOOL_DATE) in at_a_glance(cards[SCHOOL_DATE], reader)
     assert "have a different one." in words(cards[SCHOOL_AND_FAMILY_DATE])
@@ -1005,3 +1004,336 @@ def test_a_date_her_report_confirms_is_labeled_in_the_readers_words_on_a_week_ca
         assert changed not in said, changed
     assert f'<span class="source">{hers}</span>' in details
     assert f'<span class="source">{parents}</span>' not in details
+
+
+# ------------------------------------------------------------------ who gave the date shown
+
+CREDITED: Final = "week-delta-map"
+"""Geography homework put on record in each state of who gave its date."""
+CREDITED_TITLE: Final = "Delta map"
+CLAIM_NOT_READ: Final = (
+    "A claim about this date cannot be read right now. The date is shown without it."
+)
+"""What both pages say while a stored claim about the date cannot be read."""
+ABOUT_THE_DATE: Final = re.compile(
+    r"^(?:Date from|No source is recorded|Where this date came from|No date on|A claim about)"
+)
+"""How each quiet line about a date opens, whoever or whatever it names."""
+DUE_LINE: Final = '<p class="due">'
+LMS: Final = SourceChannel.LMS
+EMAIL: Final = SourceChannel.EMAIL
+PARENT: Final = SourceChannel.PARENT_ENTRY
+HERS: Final = SourceChannel.STUDENT_REPORT
+
+
+class Credit(NamedTuple):
+    """One state of a date and what both pages say of who gave it.
+
+    ``origins`` is where the row's facts came from, as the row keeps it, and ``claims``
+    every readable claim a source makes; ``unread`` adds a stored claim that cannot be read.
+    ``label`` is the short label beside the due date, or none. ``line`` is the quiet line
+    under it, or none: ``{report}`` and ``{Report}`` stand for her own report as the reader
+    has it, and ``{below}`` for the word only the details add. ``link`` says where a card
+    carries its one link to the sources: in the date ``warning``, beside the ``line``, or
+    nowhere."""
+
+    on: date | None
+    origins: dict[str, SourceChannel]
+    claims: tuple[tuple[SourceChannel, str], ...]
+    label: str | None
+    line: str | None
+    link: str | None
+    unread: bool = False
+
+
+DIFFERENT_ONES: Final = "the sources{below} give different ones."
+CREDITS: Final[dict[str, Credit]] = {
+    # sources that disagree, and who gave the date shown
+    "sources disagree and the school gave the date": Credit(
+        FRIDAY,
+        {"record": LMS, "due_date": LMS},
+        ((LMS, "2026-08-21"), (EMAIL, OTHER_DATE)),
+        None,
+        f"Date from the school portal; {DIFFERENT_ONES}",
+        "warning",
+    ),
+    "sources disagree and a parent gave the date": Credit(
+        FRIDAY,
+        {},
+        ((PARENT, "2026-08-21"), (LMS, OTHER_DATE)),
+        None,
+        f"Date from what a parent entered; {DIFFERENT_ONES}",
+        "warning",
+    ),
+    "sources disagree and her report gave the date": Credit(
+        FRIDAY,
+        {},
+        ((HERS, "2026-08-21"), (LMS, OTHER_DATE)),
+        None,
+        f"Date from {{report}}; {DIFFERENT_ONES}",
+        "warning",
+    ),
+    "sources disagree and two of them gave the date": Credit(
+        FRIDAY,
+        {},
+        ((LMS, "2026-08-21"), (HERS, "2026-08-21"), (EMAIL, OTHER_DATE)),
+        None,
+        f"Date from the school portal and {{report}}; {DIFFERENT_ONES}",
+        "warning",
+    ),
+    "sources disagree, the portal gave the date, a parent's entry saved it": Credit(
+        FRIDAY,
+        {"record": LMS, "due_date": PARENT},
+        ((LMS, "2026-08-21"), (EMAIL, OTHER_DATE)),
+        None,
+        f"Date from the school portal; {DIFFERENT_ONES}",
+        "warning",
+    ),
+    "sources disagree, none gave the date, a parent's entry saved it": Credit(
+        FRIDAY,
+        {"record": LMS, "due_date": PARENT},
+        ((LMS, "2026-08-20"), (EMAIL, "2026-08-22")),
+        None,
+        f"Date from what a parent entered; {DIFFERENT_ONES}",
+        "warning",
+    ),
+    "sources disagree, none gave the date, no source saved": Credit(
+        FRIDAY,
+        {"record": LMS},
+        ((LMS, "2026-08-20"), (EMAIL, "2026-08-22")),
+        None,
+        f"No source is recorded for this date; {DIFFERENT_ONES}",
+        "warning",
+    ),
+    # one other date, and where the date shown came from
+    "no source saved and the school gives another date": Credit(
+        FRIDAY,
+        {},
+        ((LMS, OTHER_DATE),),
+        None,
+        "No source is recorded for this date; the school portal has a different one.",
+        "warning",
+    ),
+    "no source saved and a parent's entry gives another date": Credit(
+        FRIDAY,
+        {"record": LMS},
+        ((PARENT, OTHER_DATE),),
+        None,
+        "No source is recorded for this date; what a parent entered has a different one.",
+        "line",
+    ),
+    "a parent's entry saved the date and the school gives another": Credit(
+        FRIDAY,
+        {"record": LMS, "due_date": PARENT},
+        ((LMS, OTHER_DATE),),
+        None,
+        "Date from what a parent entered; the school portal has a different one.",
+        "warning",
+    ),
+    "the portal saved the date of a parent's row and an email gives another": Credit(
+        FRIDAY,
+        {"record": PARENT, "due_date": LMS},
+        ((EMAIL, OTHER_DATE),),
+        None,
+        "Date from the school portal; an email from the school has a different one.",
+        "warning",
+    ),
+    "the portal saved the date and its one claim gives another": Credit(
+        FRIDAY,
+        {"record": LMS, "due_date": LMS},
+        ((LMS, OTHER_DATE),),
+        None,
+        "Date from the school portal; the school portal has a different one.",
+        "warning",
+    ),
+    "her report saved the date and a parent's entry gives another": Credit(
+        FRIDAY,
+        {"due_date": HERS},
+        ((PARENT, OTHER_DATE),),
+        None,
+        "Date from {report}; what a parent entered has a different one.",
+        "line",
+    ),
+    # nothing said about the date
+    "no source and none saved": Credit(FRIDAY, {}, (), "Source not recorded", None, None),
+    "no source, and only the row's own origin saved": Credit(
+        FRIDAY, {"record": LMS}, (), "Source not recorded", None, None
+    ),
+    "no source, the portal saved the date of a parent's row": Credit(
+        FRIDAY, {"record": PARENT, "due_date": LMS}, (), "School portal", None, None
+    ),
+    "no source, a parent saved the date of the portal's row": Credit(
+        FRIDAY, {"record": LMS, "due_date": PARENT}, (), "Family entry", None, None
+    ),
+    "the portal alone gives the date a parent's entry saved": Credit(
+        FRIDAY,
+        {"record": LMS, "due_date": PARENT},
+        ((LMS, "2026-08-21"),),
+        "School portal",
+        None,
+        None,
+    ),
+    "no source, her report saved the date": Credit(
+        FRIDAY, {"due_date": HERS}, (), "{Report}", None, None
+    ),
+    # no due date
+    "no date and nothing said": Credit(None, {"record": LMS}, (), None, None, None),
+    "no date, nothing said and no origin": Credit(None, {}, (), None, None, None),
+    "no date and the school gives one": Credit(
+        None,
+        {"record": LMS},
+        ((LMS, OTHER_DATE),),
+        None,
+        "No date on the family's record; the school portal has one.",
+        "warning",
+    ),
+    "no date and the school's value is no date": Credit(
+        None,
+        {"record": LMS},
+        ((LMS, WEEK_UNREAD_CLAIM),),
+        None,
+        "No date on the family's record; "
+        "a value from the school portal could not be read as a date.",
+        "line",
+    ),
+    # a value that is no date, beside a date
+    "a value that is no date and no source saved": Credit(
+        FRIDAY,
+        {},
+        ((LMS, WEEK_UNREAD_CLAIM),),
+        None,
+        "No source is recorded for this date; "
+        "a value from the school portal could not be read as a date.",
+        "line",
+    ),
+    "a value that is no date beside a saved origin": Credit(
+        FRIDAY,
+        {"record": LMS, "due_date": LMS},
+        ((HERS, WEEK_UNREAD_CLAIM),),
+        None,
+        "Date from the school portal; a value from {report} could not be read as a date.",
+        "line",
+    ),
+    # a stored claim that cannot be read
+    "a claim cannot be read and the date's origin is saved": Credit(
+        FRIDAY, {"record": LMS, "due_date": LMS}, (), "School portal", None, None, unread=True
+    ),
+    "a claim cannot be read and no origin is saved": Credit(
+        FRIDAY, {"record": LMS}, (), None, None, None, unread=True
+    ),
+    "a claim cannot be read, no origin, and a source gives another date": Credit(
+        FRIDAY,
+        {"record": LMS},
+        ((LMS, OTHER_DATE),),
+        None,
+        "Where this date came from can't be confirmed right now; "
+        "the school portal has a different one.",
+        "warning",
+        unread=True,
+    ),
+    "a claim cannot be read, no origin, and a value is no date": Credit(
+        FRIDAY,
+        {},
+        ((PARENT, WEEK_UNREAD_CLAIM),),
+        None,
+        "Where this date came from can't be confirmed right now; "
+        "a value from what a parent entered could not be read as a date.",
+        "line",
+        unread=True,
+    ),
+    "a claim cannot be read and a readable source gave the date": Credit(
+        FRIDAY, {}, ((LMS, "2026-08-21"),), "School portal", None, None, unread=True
+    ),
+    "a claim cannot be read and there is no date": Credit(
+        None, {"record": LMS}, (), None, None, None, unread=True
+    ),
+}
+"""Each state of who gave a date, with what both pages say of it written out."""
+
+
+def due_line_of(page: str) -> str:
+    """The first due line of a piece of a page, whole."""
+    return element_from(page, page.index(DUE_LINE))
+
+
+def date_lines(page: str) -> list[str]:
+    """Each quiet line about a date in a piece of a page, as the words it reads."""
+    quiet = [words(element_from(page, at.start())) for at in QUIET_LINE.finditer(page)]
+    return [line for line in quiet if ABOUT_THE_DATE.search(line)]
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("state", list(CREDITS))
+def test_the_card_and_the_details_say_who_gave_the_date_shown(
+    state: str, reader: str, tmp_path: pathlib.Path
+) -> None:
+    """Both pages credit the date shown to the sources whose readable date it is, each once;
+    failing those, to the origin saved with the due date and never the row's own; failing
+    that, they say no source is recorded, or, while a stored claim cannot be read, add
+    nothing or say the origin can't be confirmed. Work with no due date and nothing said
+    about one reads "Due date not recorded" and nothing more. A source that gave another
+    date, sources that disagree and a value that is no date each keep their line, their
+    warning and the card's one link. A parent's card names her report as hers; the details
+    keep one wording for every reader, and only they say the sources are below."""
+    credit = CREDITS[state]
+    homework = week_homework(CREDITED, CREDITED_TITLE, "Geography", credit.on).model_copy(
+        update={"origins": credit.origins}
+    )
+    address = details_href(CREDITED, return_to="week", week=FIXTURE_WEEK)
+    with reading(reader, tmp_path) as client:
+        ordinary_week(client)
+        store = store_of(client)
+        claims = [record(channel, value) for channel, value in credit.claims]
+        store.put_on_record([homework], {CREDITED: claims})
+        if credit.unread:
+            unreadable_claim(store, CREDITED)
+        card = card_of(main_of(page_of(client)), CREDITED)
+        answer = client.get(address, headers=PAGE_HEADERS)
+
+    assert answer.status_code == 200, answer.text[:300]
+    details = main_of(answer.text)
+    parent = reads_as_parent(reader)
+    for page, hers, her_label, below in (
+        (
+            card,
+            "what she reported" if parent else "what you reported",
+            "Her" if parent else "Your",
+            "",
+        ),
+        (details, "what you reported", "Your", " below"),
+    ):
+        said = words(page)
+        label = credit.label and credit.label.format(Report=f"{her_label} report")
+        assert SOURCE_LABEL.findall(due_line_of(page)) == ([label] if label else []), said
+        expected = []
+        if credit.line:
+            line = credit.line.format(report=hers, below=below)
+            expected.append(
+                line
+                + (" See what the sources say." if page is card and credit.link == "line" else "")
+            )
+        if credit.unread:
+            expected.insert(0, CLAIM_NOT_READ)
+        assert date_lines(page) == expected, said
+        if credit.on is None:
+            assert words(due_line_of(page)) == "Due date not recorded", said
+        assert "Entered by the family" not in said
+        assert "Date from the family's record" not in said
+        assert ("Source not recorded" in said) == (credit.label == "Source not recorded"), said
+        assert page.count(DATE_WARNING) == (1 if credit.link == "warning" else 0), said
+        assert said.count(BELOW) == (1 if page is details and credit.link == "warning" else 0)
+    links = SOURCES_LINK.findall(card)
+    assert len(links) == (1 if credit.link else 0), words(card)
+    assert not SOURCES_LINK.search(details)
+    if credit.link:
+        holder = (
+            element_from(card, card.index(DATE_WARNING))
+            if credit.link == "warning"
+            else next(
+                element_from(card, at.start())
+                for at in QUIET_LINE.finditer(card)
+                if "links-to-sources" in at.group(0)
+            )
+        )
+        assert len(SOURCES_LINK.findall(holder)) == 1, words(card)
+        assert holder in at_a_glance(card, reader)

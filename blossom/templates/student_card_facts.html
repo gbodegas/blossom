@@ -45,11 +45,12 @@
 {% set her_label = "her report" if (evidence_href is defined and viewer == "parent") else "your report" %}
       {#
         The due line carries the record's date and, when one label can say
-        it, where that date came from: the channel that gave it, or the
-        family. The other states are said in a line of their own below, and
-        only two are made prominent: sources that disagree, and a school
-        date the record does not match. A page that shouts about every date
-        teaches her to skim past the shouting.
+        it, where that date came from: the channels that gave it, the origin
+        saved with the due date, or that no source is recorded. Work with no
+        due date says nothing of a source. The other states are said in a
+        line of their own below, and only two are made prominent: sources
+        that disagree, and a school date the record does not match. A page
+        that shouts about every date teaches her to skim past the shouting.
 
         ``today_is`` is the household's day, which a card on her week passes
         in. A date no source disputes, due that day or the next, says Today or
@@ -70,25 +71,30 @@
 
       {#
         A source is named as the origin of the date shown only when it gave
-        a date that reads as the record's. A claim that cannot be read as a
-        date is listed apart and neither confirms nor contradicts anything.
+        a date that reads as the record's, or when the row keeps it as the
+        origin of its due date. A claim that cannot be read as a date is
+        listed apart and neither confirms nor contradicts anything, and its
+        line is written only when a source gave such a value.
+        ``date_from`` opens each line about a recorded date; it names her own
+        report as the view does, and a parent's card rewrites it here.
       #}
+      {% set date_from = assignment.date_from|replace("what you reported", her_report) %}
       {% include "student_claim_warning.html" %}
       {% if assignment.source_label %}
-      {% elif assignment.deadline_confidence == "UNVERIFIED" %}
+      {% elif assignment.deadline_confidence == "UNVERIFIED" and assignment.unreadable %}
         <p class="source{% if evidence_href is defined %} links-to-sources{% endif %}">
-          {% if assignment.due_date %}Date from the family's record;{% else %}No date on the family's record;{% endif %}
+          {% if assignment.due_date %}{{ date_from }}{% else %}No date on the family's record;{% endif %}
           a value from {{ assignment.unreadable_sources|replace("what you reported", her_report) }} could not be read as a date.
           {% if evidence_href is defined %}<a href="{{ evidence_href }}" aria-label="See what the sources say: {{ assignment.title }}, {{ assignment.course }}">See what the sources say</a>.{% endif %}
         </p>
       {% elif assignment.deadline_confidence == "SOURCES_DISAGREE" %}
         <p class="source">
-          {% if assignment.due_date %}Date from the family's record;{% else %}No date on the family's record;{% endif %}
+          {% if assignment.due_date %}{{ date_from }}{% else %}No date on the family's record;{% endif %}
           the sources{% if evidence_href is not defined %} below{% endif %} give different ones.
         </p>
       {% elif assignment.contradiction %}
         <p class="source{% if evidence_href is defined and not assignment.school_contradicts %} links-to-sources{% endif %}">
-          {% if assignment.due_date %}Date from the family's record; {{ assignment.readable_sources|replace("what you reported", her_report) }}
+          {% if assignment.due_date %}{{ date_from }} {{ assignment.readable_sources|replace("what you reported", her_report) }}
           {% if assignment.readable_channels|length == 1 %}has{% else %}have{% endif %} a different one.
           {% else %}No date on the family's record; {{ assignment.readable_sources|replace("what you reported", her_report) }}
           {% if assignment.readable_channels|length == 1 %}has{% else %}have{% endif %} one.{% endif %}
