@@ -15050,14 +15050,16 @@ def test_a_resent_press_whose_post_can_t_be_read_against_the_page_keeps_its_typi
 
 
 EACH_BOX_HOLDING_TEXT_BESIDE_THE_ROW_LEFT: Final = [
-    ("Class", "English 8"),
+    ("Class for Sentence Composing", "English 8"),
     ("Title", "Sentence Composing"),
-    ("Instructions", "Complete pages 12 to 14."),
-    ("Class", "Science 8"),
+    ("Instructions for Sentence Composing", "Complete pages 12 to 14."),
+    (f"Class for {TYPED_ON_THE_OTHER}", "Science 8"),
     ("Title", TYPED_ON_THE_OTHER),
 ]
 """Every Class, Title and Instructions box holding text in the Save ``typed_on_the_row_left``
-makes from the page Review changes returned, card by card, the other row's title as typed."""
+makes from the page Review changes returned, card by card, the other row's title as typed. No
+card is known on its page, so each Class and Instructions box is named by the title its row sent,
+and each Title box by its plain label."""
 
 
 @pytest.mark.parametrize("first_read", ["answered", "refused as busy"])
@@ -26653,13 +26655,14 @@ def row_saved_in_another_tab(browser: TestClient, draft_id: str, row: str, none:
 
 
 A_REMOVED_ROW_S_BOXES: Final = [
-    ("Class", "Math 8"),
+    ("Class for Set 3", "Math 8"),
     ("Title", "Set 3"),
-    ("Instructions", "Complete pages 12 to 14."),
-    ("Assigned date", WORDS_BESIDE),
+    ("Instructions for Set 3", "Complete pages 12 to 14."),
+    ("Assigned date for Set 3", WORDS_BESIDE),
 ]
 """The copies Keep and Save for later give for the second card's row once its screenshot is
-removed: each Class, Title and Instructions box holding text, and the words beside its date."""
+removed: each Class, Title and Instructions box holding text, and the words beside its date. The
+review names no card for a removed row, so each is named by the title the row sent."""
 
 
 @pytest.mark.parametrize("how", ["set aside", "its screenshot removed", "saved"])
@@ -27160,8 +27163,8 @@ def test_a_review_left_unread_answers_the_same_way_on_every_press(
 ) -> None:
     """Timing forced: the press's first read, or the read of its post against the review, is
     refused. Each press answers 503 with the line that the review can't be shown, the busy line
-    exactly when the refusal was a busy one, plain labels on its copies and no form. It makes the
-    same store calls and writes nothing."""
+    exactly when the refusal was a busy one, its copies named by the title each row sent and no
+    form. It makes the same store calls and writes nothing."""
     fault, busy = UNREAD_REFUSALS[refusal]
     rule = READS_OF_THE_REVIEW[read](press, False)
     with here(open_settings(tmp_path)) as browser:
@@ -27188,7 +27191,14 @@ def test_a_review_left_unread_answers_the_same_way_on_every_press(
     assert "<form" not in main_of(answer.text)
     labeled = copies_with_labels(answer)
     assert {text for _, text in labeled} == copied(answer)
-    assert {label for label, _ in labeled} <= {"Class", "Title", "Instructions", "Assigned date"}
+    assert {label for label, _ in labeled} == {
+        "Class for Sentence Composing",
+        "Instructions for Sentence Composing",
+        "Class for Set 3",
+        "Instructions for Set 3",
+        "Assigned date for Set 3",
+        "Title",
+    }
     assert faults.refused == [rule]
     assert faults.seen == STORE_CALLS_LEFT_UNREAD[read]
     assert before == after
@@ -27196,12 +27206,12 @@ def test_a_review_left_unread_answers_the_same_way_on_every_press(
 
 @pytest.mark.parametrize("read", ["the first read", "the read of the post"])
 @pytest.mark.parametrize("press", THE_PRESSES)
-def test_a_review_left_unread_gives_the_date_and_the_words_plain_labels(
+def test_a_review_left_unread_names_the_date_and_the_words_by_the_title_sent(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str, read: str
 ) -> None:
-    """Timing forced: a file error at the read. No card is known on this page, so the copies have
-    their plain labels: the Class, Title and Instructions boxes, then the date left as read beside
-    "No assigned date", then the words carried beside it."""
+    """Timing forced: a file error at the read. No card is known on this page, so each copy is
+    named by the title its row sent: the Class, Title and Instructions boxes, then the date left as
+    read beside "No assigned date", then the words carried beside it."""
     rule = READS_OF_THE_REVIEW[read](press, False)
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, piece, none, words = words_carried_where(
@@ -27219,9 +27229,9 @@ def test_a_review_left_unread_gives_the_date_and_the_words_plain_labels(
 
     assert answer.status_code == 503
     assert copies_with_labels(answer) == [
-        *plain_copies(posted),
-        ("Assigned date", READ_ASSIGNED),
-        ("Assigned date", words),
+        *copies_named(posted),
+        ("Assigned date for Set 3", READ_ASSIGNED),
+        ("Assigned date for Set 3", words),
     ]
 
 
@@ -38164,11 +38174,12 @@ def test_a_save_of_every_group_without_its_stored_evidence_gives_back_the_date_t
 
 
 @pytest.mark.parametrize("press", ["keep", "later"])
-def test_keep_and_save_for_later_past_a_discard_give_a_date_typed_beside_words_back_as_today(
+def test_keep_and_save_for_later_past_a_discard_give_a_date_typed_beside_words_back_by_its_title(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
 ) -> None:
     """Real presses past a store call standing in for another tab's Discard: the date as read typed
-    beside carried words comes back with today's label, and the words don't."""
+    beside carried words comes back named by the title its row sent, since no card is known, and
+    the words don't."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, units, piece, _ = two_cards_with_words(browser, monkeypatch)
         typed = the_date_as_read(browser, draft_id, piece)
@@ -38179,7 +38190,7 @@ def test_keep_and_save_for_later_past_a_discard_give_a_date_typed_beside_words_b
             page_post(page, press, tick=[units[0]], typed={correct_box(piece, "assigned"): typed}),
         )
 
-    assert ("Assigned date", typed) in copies_with_labels(answer)
+    assert ("Assigned date for Set 3", typed) in copies_with_labels(answer)
     assert WORDS_BESIDE not in copied(answer)
 
 
@@ -38226,32 +38237,39 @@ def test_a_save_past_a_first_read_refusal_gets_the_date_back_and_past_rows_unrea
         answer = send(browser, draft_id, posted)
         monkeypatch.undo()
 
-    boxes, the_date_comes_back = SAVE_COPIES_BESIDE_WORDS[route]
+    boxes, date_label, the_date_comes_back = SAVE_COPIES_BESIDE_WORDS[route]
     beside = typed if the_date_comes_back else WORDS_BESIDE
-    assert copies_with_labels(answer) == [*boxes, ("Assigned date", beside)]
+    assert copies_with_labels(answer) == [*boxes, (date_label, beside)]
     assert [box[2] for box in owed(posted) if box not in held] == [text for _, text in boxes]
     assert bool(held) == (route == "its rows unread past the commit")
 
 
 # What those pages give back: each Class, Title and Instructions box no save of the press stored,
-# then whether the date typed comes back, in place of the carried words, or the words do.
+# the label of the date box's copy, then whether the date typed comes back, in place of the carried
+# words, or the words do. Past the commit the post was read against the review, so each copy is
+# named by its card; past a refused first read no card is known, so each is named by the title its
+# row sent.
 THE_ROW_LEFT_OPEN: Final = [
-    ("Class", "Math 8"),
-    ("Title", "Set 3"),
-    ("Instructions", "Complete pages 12 to 14."),
+    ("Class for Set 3 (screenshot 1, card 2)", "Math 8"),
+    ("Title for Set 3 (screenshot 1, card 2)", "Set 3"),
+    ("Instructions for Set 3 (screenshot 1, card 2)", "Complete pages 12 to 14."),
 ]
 BOTH_ROWS: Final = [
-    ("Class", "English 8"),
+    ("Class for Sentence Composing", "English 8"),
     ("Title", "Sentence Composing"),
-    ("Instructions", "Complete pages 12 to 14."),
-    ("Class", "Math 8"),
+    ("Instructions for Sentence Composing", "Complete pages 12 to 14."),
+    ("Class for Set 3", "Math 8"),
     ("Title", "Set 3"),
-    ("Instructions", "Complete pages 12 to 14."),
+    ("Instructions for Set 3", "Complete pages 12 to 14."),
 ]
-SAVE_COPIES_BESIDE_WORDS: Final[dict[str, tuple[list[tuple[str, str]], bool]]] = {
-    "its first read refused": (BOTH_ROWS, True),
-    "its first read busy": (BOTH_ROWS, True),
-    "its rows unread past the commit": (THE_ROW_LEFT_OPEN, False),
+SAVE_COPIES_BESIDE_WORDS: Final[dict[str, tuple[list[tuple[str, str]], str, bool]]] = {
+    "its first read refused": (BOTH_ROWS, "Assigned date for Set 3", True),
+    "its first read busy": (BOTH_ROWS, "Assigned date for Set 3", True),
+    "its rows unread past the commit": (
+        THE_ROW_LEFT_OPEN,
+        "Assigned date for Set 3 (screenshot 1, card 2)",
+        False,
+    ),
 }
 
 
@@ -39037,25 +39055,26 @@ def test_a_refused_form_resent_unchanged_signs_the_stored_version_and_posts_the_
     assert again[boxes["title"]] == "Set 3 typed"
 
 
-def test_a_save_whose_post_doesn_t_match_its_page_labels_its_copies_as_today(
+def test_a_save_whose_post_doesn_t_match_its_page_names_its_copies_by_the_title_sent(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A Save whose post doesn't match its page (an altered post), the review then expired by a
-    store call: with no review state to name a card, the date comes back under today's label."""
+    store call: with no review state to name a card, the date comes back named by the title its
+    row sent."""
     answer, typed, _ = a_save_past_carried_words(
         tmp_path, monkeypatch, "an altered post, the review then expired", as_read=False
     )
 
-    assert ("Assigned date", typed) in copies_with_labels(answer)
+    assert ("Assigned date for Set 3", typed) in copies_with_labels(answer)
 
 
 @pytest.mark.parametrize("press", ["keep", "later"])
-def test_keep_and_save_for_later_refused_at_the_student_read_before_the_write_copy_as_today(
+def test_keep_and_save_for_later_refused_at_the_student_read_before_the_write_copy_by_card(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
 ) -> None:
     """A store call refusing the press's first student read after its post is read, the one just
-    before its write: the date as read typed beside carried words comes back with today's label,
-    and the words don't."""
+    before its write: the post was read against the review, so the date as read typed beside
+    carried words comes back under its card's name, and the words don't."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, units, piece, _ = two_cards_with_words(browser, monkeypatch)
         typed = the_date_as_read(browser, draft_id, piece)
@@ -39083,8 +39102,9 @@ def test_keep_and_save_for_later_refused_at_the_student_read_before_the_write_co
         monkeypatch.undo()
 
     assert answer.status_code == 503
-    assert ("Assigned date", typed) in plain_copies_beside_a_date(posted, typed)
-    assert copies_with_labels(answer) == plain_copies_beside_a_date(posted, typed)
+    by_card = copies_beside_a_date(posted, typed, TWO_CARDS_NAMED)
+    assert ("Assigned date for Set 3 (screenshot 1, card 2)", typed) in by_card
+    assert copies_with_labels(answer) == by_card
 
 
 # The line a stale found row's page says, naming the card and the row it was found under.
@@ -39199,12 +39219,12 @@ def copied_in_order(answer: Answer) -> list[str]:
 
 
 @pytest.mark.parametrize("press", ["keep", "later"])
-def test_keep_and_save_for_later_closed_at_their_write_after_a_save_copy_as_today(
+def test_keep_and_save_for_later_closed_at_their_write_after_a_save_copy_by_card(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
 ) -> None:
     """Real presses (a Save of the first group), then a store call refusing the press's write as
     closed: the earlier save's page answers, and the date as read typed beside carried words comes
-    back with today's label, the words not."""
+    back under its card's name, as the post was read against the review, the words not."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, units, piece, _ = two_cards_with_words(browser, monkeypatch)
         typed = the_date_as_read(browser, draft_id, piece)
@@ -39220,8 +39240,9 @@ def test_keep_and_save_for_later_closed_at_their_write_after_a_save_copy_as_toda
         monkeypatch.undo()
 
     assert answer.status_code == 200
-    assert ("Assigned date", typed) in plain_copies_beside_a_date(posted, typed)
-    assert copies_with_labels(answer) == plain_copies_beside_a_date(posted, typed)
+    by_card = copies_beside_a_date(posted, typed, TWO_CARDS_NAMED)
+    assert ("Assigned date for Set 3 (screenshot 1, card 2)", typed) in by_card
+    assert copies_with_labels(answer) == by_card
 
 
 @pytest.mark.parametrize("press", ["keep", "later"])
@@ -39347,16 +39368,17 @@ RECEIPT_REPLAYED_TODAY: Final[dict[str, object]] = {
 }
 
 
-def test_a_save_closed_before_its_post_is_read_labels_its_copies_as_today(
+def test_a_save_closed_before_its_post_is_read_names_its_copies_by_the_title_sent(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A store call standing in for another tab's Discard before the press: the review is closed
-    before the Save's post is read, so with no review state the date keeps today's label."""
+    before the Save's post is read, so with no review state the date is named by the title its row
+    sent."""
     answer, typed, _ = a_save_past_carried_words(
         tmp_path, monkeypatch, "closed before the press", as_read=False
     )
 
-    assert ("Assigned date", typed) in copies_with_labels(answer)
+    assert ("Assigned date for Set 3", typed) in copies_with_labels(answer)
 
 
 @pytest.mark.parametrize("press", ["keep", "later", "save"])
@@ -39738,12 +39760,12 @@ def test_save_for_later_gives_back_only_the_spaced_box_beside_one_it_kept_as_typ
 
 
 @pytest.mark.parametrize("press", ["keep", "later"])
-def test_keep_and_save_for_later_closed_at_their_write_with_no_save_before_copy_as_today(
+def test_keep_and_save_for_later_closed_at_their_write_with_no_save_before_copy_by_card(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
 ) -> None:
     """A store call refusing the press's write as closed, with no save before it, after the post
-    was read against its page: the date as read typed beside carried words comes back with today's
-    label, and the words don't."""
+    was read against its page: the date as read typed beside carried words comes back under its
+    card's name, and the words don't."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, units, piece, _ = two_cards_with_words(browser, monkeypatch)
         typed = the_date_as_read(browser, draft_id, piece)
@@ -39756,8 +39778,9 @@ def test_keep_and_save_for_later_closed_at_their_write_with_no_save_before_copy_
         answer = send(browser, draft_id, posted)
         monkeypatch.undo()
 
-    assert ("Assigned date", typed) in plain_copies_beside_a_date(posted, typed)
-    assert copies_with_labels(answer) == plain_copies_beside_a_date(posted, typed)
+    by_card = copies_beside_a_date(posted, typed, TWO_CARDS_NAMED)
+    assert ("Assigned date for Set 3 (screenshot 1, card 2)", typed) in by_card
+    assert copies_with_labels(answer) == by_card
     assert WORDS_BESIDE not in copied(answer)
 
 
@@ -43446,14 +43469,48 @@ THREE_POSTS: Final = [
 """Posts of the second card's Instructions box on a Save sent again: read clean and left alone, read
 with outer spaces and left as the page held it, and read with outer spaces with the padding
 deleted."""
-COPY_LABELS: Final = {"course": "Class", "title": "Title"}
-"""The plain label of a copy with no card name, by field; any other field is an Instructions box."""
+COPY_LABELS: Final = {"course": "Class", "title": "Title", "assigned": "Assigned date"}
+"""The label of a copy by its field, before any name; any other field is an Instructions box."""
+TWO_CARDS_NAMED: Final = (
+    "Sentence Composing (screenshot 1, card 1)",
+    "Set 3 (screenshot 1, card 2)",
+)
+"""The two cards of ``two_cards_with_words`` on one screenshot as a page names them, in the order
+their rows are posted."""
 
 
-def plain_copies_beside_a_date(
-    posted: Sequence[tuple[str, str]], date: str
+def titles_posted(posted: Sequence[tuple[str, str]]) -> dict[str, str]:
+    """The text each row's Title box holds in a post, by row key, rows in posted order. The test
+    fails where a row's Title box is sent holding two different texts."""
+    titles: dict[str, str] = {}
+    for name, value in posted:
+        if not name.startswith("correct:"):
+            continue
+        key, field = (str(part) for part in json.loads(name.removeprefix("correct:")))
+        if field == "title":
+            assert titles.setdefault(key, value) == value, (key, titles[key], value)
+    return titles
+
+
+def copy_name(
+    posted: Sequence[tuple[str, str]], key: str, field: str, cards: Sequence[str] = ()
+) -> str:
+    """The label of a copy of this box. With ``cards``, the names of the cards of the post's rows
+    in posted order, as a page whose post was read against the review labels it: by its field and
+    its row's card. With none, as a page that knows no card labels it: a Title box by its field
+    alone, any other box by its field and the text its row's Title box holds in this post."""
+    label = COPY_LABELS.get(field, "Instructions")
+    titles = titles_posted(posted)
+    row = key.removeprefix("date:").partition("|")[0]
+    if cards:
+        return f"{label} for {dict(zip(titles, cards, strict=True))[row]}"
+    return label if field == "title" else f"{label} for {titles[row]}"
+
+
+def copies_beside_a_date(
+    posted: Sequence[tuple[str, str]], date: str, cards: Sequence[str] = ()
 ) -> list[tuple[str, str]]:
-    """As ``plain_copies``, with the assigned date box sent with this date where ``typed_as_sent``
+    """As ``copies_named``, with the assigned date box sent with this date where ``typed_as_sent``
     lists it on Keep and Save for later (``date_boxes_read_back``): in its posted place when typed
     away from its reading, once after the other boxes when sent exactly as read beside carried
     words, and not at all when left as read with no carried words beside it."""
@@ -43465,18 +43522,21 @@ def plain_copies_beside_a_date(
             continue
         key, field = (str(part) for part in json.loads(name.removeprefix("correct:")))
         if (key, field) in texts:
-            out.append((COPY_LABELS.get(field, "Instructions"), texts[(key, field)]))
+            out.append((copy_name(posted, key, field, cards), texts[(key, field)]))
         elif field == "assigned" and value == date and (key, field, value) in typed:
             typed.remove((key, field, value))
-            out.append(("Assigned date", value))
-    late = [text for _, field, text in as_read if field == "assigned" and text == date]
-    return [*out, *(("Assigned date", text) for text in late)]
+            out.append((copy_name(posted, key, field, cards), value))
+    late = [(key, text) for key, field, text in as_read if field == "assigned" and text == date]
+    return [*out, *((copy_name(posted, key, "assigned", cards), text) for key, text in late)]
 
 
-def plain_copies(posted: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Every Class, Title and Instructions box ``owed`` names, in posted order, under its plain
-    label, as a page with no card names gives them back."""
-    return [(COPY_LABELS.get(field, "Instructions"), text) for _, field, text in owed(posted)]
+def copies_named(
+    posted: Sequence[tuple[str, str]], cards: Sequence[str] = ()
+) -> list[tuple[str, str]]:
+    """Every Class, Title and Instructions box ``owed`` names, in posted order, each labeled as
+    ``copy_name`` labels it: by its card with ``cards``, else by the title its row sent, as a page
+    that knows no card gives them back."""
+    return [(copy_name(posted, key, field, cards), text) for key, field, text in owed(posted)]
 
 
 PADDED_INSTRUCTION: Final = INSTRUCTION_READINGS["with outer spaces"]
@@ -43688,8 +43748,8 @@ def test_save_with_no_post_to_read_gives_back_a_padded_reading_s_padding_deleted
         monkeypatch.undo()
 
     assert answer.status_code == 200, answer.headers.get("location")
-    assert ("Instructions", PADDING_DELETED) in plain_copies(fields)
-    assert copies_with_labels(answer) == plain_copies(fields)
+    assert ("Instructions for Set 3", PADDING_DELETED) in copies_named(fields)
+    assert copies_with_labels(answer) == copies_named(fields)
     assert len(record) == SAVE_PAGE_TABLE_READS[route]
 
 
@@ -43704,7 +43764,7 @@ def test_save_with_no_post_to_read_gives_back_every_box_whatever_its_reading(
     """Forced store answer only, with a ceiling set by the test or a crafted version, its reach by
     supported presses not established. A clean reading left alone, a padded reading left as held
     and a stored correction sent again unchanged each come back, beside every other non-empty box,
-    under plain labels at 200."""
+    each named by the title its row sent, at 200."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, key, typed = a_padded_instruction_opened_and_typed(
             browser, monkeypatch, case if case in THREE_POSTS else THREE_POSTS[0]
@@ -43723,15 +43783,15 @@ def test_save_with_no_post_to_read_gives_back_every_box_whatever_its_reading(
         answer = send(browser, draft_id, fields)
         monkeypatch.undo()
 
-    assert (answer.status_code, copies_with_labels(answer)) == (200, plain_copies(fields))
+    assert (answer.status_code, copies_with_labels(answer)) == (200, copies_named(fields))
     assert len(record) == SAVE_PAGE_TABLE_READS[route]
 
 
 A_REMOVED_ROW_S_BOXES_ON_SAVE: Final = [
-    ("Class", "Math 8"),
+    ("Class for Set 3", "Math 8"),
     ("Title", "Set 3"),
-    ("Assigned date", WORDS_BESIDE),
-    ("Instructions", "Complete pages 12 to 14."),
+    ("Assigned date for Set 3", WORDS_BESIDE),
+    ("Instructions for Set 3", "Complete pages 12 to 14."),
 ]
 """The copies a Save gives for the row with its screenshot removed: the same boxes as
 ``A_REMOVED_ROW_S_BOXES``, the words beside its date ahead of its Instructions."""
@@ -43780,15 +43840,16 @@ def test_a_row_whose_screenshot_was_removed_gives_back_each_box_no_reading_is_in
 
 def each_box_holding_text(post: str) -> list[tuple[str, str]]:
     """Every Class, Title and Instructions box of one of ``THREE_POSTS`` that holds text, in the
-    order and with the labels its save's page gives them."""
+    order and with the labels its save's page gives them: no card is known there, so each Class
+    and Instructions box is named by the title its row sent."""
     sent = PADDED_INSTRUCTION if post == "the padded reading left as held" else PADDING_DELETED
     return [
-        ("Class", "English 8"),
+        ("Class for Sentence Composing", "English 8"),
         ("Title", "Sentence Composing"),
-        ("Instructions", "Complete pages 12 to 14."),
-        ("Class", "Math 8"),
+        ("Instructions for Sentence Composing", "Complete pages 12 to 14."),
+        ("Class for Set 3", "Math 8"),
         ("Title", "Set 3"),
-        ("Instructions", sent),
+        ("Instructions for Set 3", sent),
     ]
 
 
@@ -43906,7 +43967,7 @@ def test_a_save_sent_again_whose_post_reader_runs_twice_gives_back_every_box(
     """Crafted post, its reach by supported presses not established: a Save sent again at version
     0 on a recorded save, so the post reader runs twice. A state handed back by the test, an
     injected error only or forced timing on one of its reads: every non-empty Class, Title and
-    Instructions box comes back as sent, under plain labels, at 200."""
+    Instructions box comes back as sent, named by the title its row sent, at 200."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, key, typed = a_padded_instruction_opened_and_typed(
             browser, monkeypatch, post
@@ -43917,7 +43978,7 @@ def test_a_save_sent_again_whose_post_reader_runs_twice_gives_back_every_box(
         own_reads_of_the_post_reader(monkeypatch, own_reads_forced(forced, key), before)
         answer, reads, _ = pressed_with_its_reads(browser, monkeypatch, draft_id, fields)
 
-    assert (answer.status_code, copies_with_labels(answer)) == (200, plain_copies(fields))
+    assert (answer.status_code, copies_with_labels(answer)) == (200, copies_named(fields))
     assert reads == FORCED_ON_THE_OWN_READS[forced]
 
 
@@ -43929,7 +43990,7 @@ def test_a_first_state_lacking_a_row_gives_back_every_box_as_sent(
     """A state handed back by the test on a crafted post, its reach by supported presses not
     established: the post reader's first read handed back with no rows, or without the second row,
     then the full state. Every non-empty Class, Title and Instructions box comes back as sent,
-    under plain labels, at 200; the Save sent again stores none of them itself."""
+    named by the title its row sent, at 200; the Save sent again stores none of them itself."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, key, typed = a_padded_instruction_opened_and_typed(
             browser, monkeypatch, post
@@ -43962,7 +44023,8 @@ def test_a_save_sent_again_beside_shape_3_progress_gives_back_every_box(
     """Progress of shape 3, which this code reads and never writes, written by a store call; a
     forced store answer for the press's first read; a discard forced between the read reshaping it
     and the post reader's own. Reach by supported presses isn't established. Every non-empty
-    Class, Title and Instructions box comes back as sent, under plain labels, at 200."""
+    Class, Title and Instructions box comes back as sent, named by the title its row sent, at
+    200."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, _, typed = a_padded_instruction_opened_and_typed(browser, monkeypatch, post)
         posted = an_earlier_save_sent_again(browser, draft_id, page, opened_and_typed=typed)
@@ -43975,7 +44037,7 @@ def test_a_save_sent_again_beside_shape_3_progress_gives_back_every_box(
         answer = send(browser, draft_id, fields)
         monkeypatch.undo()
 
-    assert (answer.status_code, copies_with_labels(answer)) == (200, plain_copies(fields))
+    assert (answer.status_code, copies_with_labels(answer)) == (200, copies_named(fields))
     assert len(record) == 2
 
 
@@ -43986,7 +44048,7 @@ def test_a_save_sent_again_whose_own_reads_give_no_state_gives_back_every_box(
     """Progress of shape 3, which this code reads and never writes, written by a store call; a
     crafted post; each of the post reader's own reads handed back as ``None`` by the test. Reach by
     supported presses isn't established. Every non-empty Class, Title and Instructions box comes
-    back as sent, under plain labels, at 200."""
+    back as sent, named by the title its row sent, at 200."""
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, _, typed = a_padded_instruction_opened_and_typed(browser, monkeypatch, post)
         posted = an_earlier_save_sent_again(browser, draft_id, page, opened_and_typed=typed)
@@ -43995,7 +44057,7 @@ def test_a_save_sent_again_whose_own_reads_give_no_state_gives_back_every_box(
         own_reads_of_the_post_reader(monkeypatch, {1: lambda _: None, 2: lambda _: None})
         answer, reads, _ = pressed_with_its_reads(browser, monkeypatch, draft_id, fields)
 
-    assert (answer.status_code, copies_with_labels(answer)) == (200, plain_copies(fields))
+    assert (answer.status_code, copies_with_labels(answer)) == (200, copies_named(fields))
     assert reads == (2, 4)
 
 
@@ -44314,6 +44376,385 @@ def test_a_save_for_later_with_words_set_aside_gives_back_only_a_title_not_saved
     assert copied(answer) & owed_texts(posted) == {"Typed Words "}
 
 
+# --------------------------------- a copy no card is known for, named by the title its post sent
+
+A_READING_LOG_CARD: Final = {
+    "course": "Science 8",
+    "title": "Reading Log",
+    "instruction": "Read for 20 minutes.",
+    "footer": "Due (10/9/2026)",
+    "y_top": 360,
+    "y_bottom": 430,
+}
+"""A second card on the screenshot, of another class and title."""
+EACH_CARD_S_OWN_COPIES: Final = [
+    ("Class for Sentence Composing", "English 8"),
+    ("Title", "Sentence Composing"),
+    ("Assigned date for Sentence Composing", "2026-10-01"),
+    ("Class for Reading Log", "Science 8"),
+    ("Title", "Reading Log"),
+    ("Assigned date for Reading Log", "2026-10-02"),
+    ("Instructions for Sentence Composing", "Write five sentences."),
+    ("Instructions for Reading Log", "Read chapter 3."),
+]
+"""What two cards' post gives back where no card is known, in the order a page with those cards'
+boxes open sends them: each box named by the title its own row sent, and each Title box by its
+plain label."""
+EACH_CARD_S_OWN_COPIES_RESENT: Final = [
+    ("Class for Sentence Composing", "English 8"),
+    ("Title", "Sentence Composing"),
+    ("Instructions for Sentence Composing", "Write five sentences."),
+    ("Assigned date for Sentence Composing", "2026-10-01"),
+    ("Class for Reading Log", "Science 8"),
+    ("Title", "Reading Log"),
+    ("Instructions for Reading Log", "Read chapter 3."),
+    ("Assigned date for Reading Log", "2026-10-02"),
+]
+"""The same copies in the order the Save made after Review changes sends them, card by card."""
+
+
+def two_cards_typed(
+    browser: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, str, dict[str, str]]:
+    """A review of Sentence Composing and Reading Log past her name, each card opened by "Correct
+    what was read" for an assigned date and instructions typed on it: the review, the page the
+    typing is made on, and the typing."""
+    answer = homework_answer(cards=[homework_card(), homework_card(**A_READING_LOG_CARD)])
+    draft_id, page = read_review(browser, monkeypatch, (RED, answer))
+    page = her_name_answered(browser, draft_id, page)
+    typed = {
+        "correct:" + box_subject(page, "assigned", 0): "2026-10-01",
+        "correct:" + box_subject(page, "instruction:0", 0): "Write five sentences.",
+        "correct:" + box_subject(page, "assigned", 1): "2026-10-02",
+        "correct:" + box_subject(page, "instruction:0", 1): "Read chapter 3.",
+    }
+    return draft_id, opened_for_typing(browser, draft_id, page, typed), typed
+
+
+@pytest.mark.parametrize("press", ["later", "save", "save, sent twice"])
+def test_two_cards_copies_past_an_ended_review_each_name_their_own_assignment(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """Real presses on two cards, a date and instructions typed on each: Save for later or Save
+    on a review that expired first, or the same Save sent twice. No card is known on the page that
+    answers, so each Class, date and Instructions box is named by the title its own row sent, and
+    nothing more is saved."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page, typed = two_cards_typed(browser, monkeypatch)
+        posted: Sequence[tuple[str, str]]
+        if press == "save, sent twice":
+            posted = import_review_cases.reviewed(
+                browser, draft_id, page_post(page, "save", tick=units_on(page), typed=typed)
+            )
+            first = send(browser, draft_id, posted)
+            assert "Saved: 2 new assignments." in page_text(first)
+            assert copies_with_labels(first) == []
+        else:
+            posted = page_post(page, press, tick=units_on(page), typed=typed)
+            if press == "save":
+                # The typed cards' boxes are open, so this page offers no Save: the raw POST it is.
+                posted = import_review_cases.unoffered(posted)
+            student, drafts = student_and_drafts(browser)
+            expires = drafts.snapshot(student, draft_id).expires_at
+            clock_moved_to(monkeypatch, browser, expires + timedelta(minutes=1))
+        before = assignment_count(browser)
+        answer = send(browser, draft_id, posted)
+        after = assignment_count(browser)
+
+    twice = press == "save, sent twice"
+    assert answer.status_code == (200 if twice else 410)
+    assert 'name="correct:' not in answer.text
+    assert copies_with_labels(answer) == (
+        EACH_CARD_S_OWN_COPIES_RESENT if twice else EACH_CARD_S_OWN_COPIES
+    )
+    assert after == before
+
+
+def test_save_for_later_names_the_card_of_words_no_assigned_date_set_aside(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saved progress written by the test, then a real press: words carried beside an assigned
+    date box, "No assigned date was given" ticked, Save for later answered (200) with no form. The
+    post was read against the review, so the words set aside come back under their card's full
+    name."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, reopened, _, none = words_beside_a_date_box(browser, monkeypatch)
+        answer = send(browser, draft_id, page_post(reopened, "later", choose=no_date_tick(none)))
+
+    assert answer.status_code == 200
+    assert 'name="correct:' not in answer.text
+    assert says(answer.text, imports.UNSHOWN_TYPED)
+    assert copies_with_labels(answer) == [
+        ("Assigned date for Sentence Composing (screenshot 1, card 1)", WORDS_BESIDE)
+    ]
+
+
+NO_SUCH_REVIEW: Final = "0" * 32
+"""The id of a review that was never made: its page reads the post alone."""
+ROW_A, ROW_B = "a" * 64, "b" * 64
+ALIKE_FOR_SIXTY: Final = "Chapter review questions for the unit on the water cycle, set "
+"""Sixty characters two longer titles share, so both shorten to the same words."""
+ROW_A_S_BOXES: Final = [
+    (correct_box(ROW_A, "course"), "English 8"),
+    (correct_box(ROW_A, "instruction:0"), "Read chapter 1."),
+    (correct_box("date:" + ROW_A, "assigned"), "2026-10-01"),
+]
+"""A row's Class, Instructions and assigned date boxes, as a page sends them."""
+ROW_A_S_PLAIN_COPIES: Final = [
+    ("Class", "English 8"),
+    ("Instructions", "Read chapter 1."),
+    ("Assigned date", "2026-10-01"),
+]
+"""Those boxes given back under their plain labels."""
+TITLES_SENT: Final[dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]]] = {
+    "no title": (ROW_A_S_BOXES, ROW_A_S_PLAIN_COPIES),
+    "a blank title": (
+        [(correct_box(ROW_A, "title"), "   "), *ROW_A_S_BOXES],
+        [("Title", "   "), *ROW_A_S_PLAIN_COPIES],
+    ),
+    "two titles": (
+        [
+            (correct_box(ROW_A, "title"), "Alpha"),
+            (correct_box(ROW_A, "title"), "Beta"),
+            *ROW_A_S_BOXES,
+        ],
+        [("Title", "Alpha"), ("Title", "Beta"), *ROW_A_S_PLAIN_COPIES],
+    ),
+    "the two titles in the other order": (
+        [
+            (correct_box(ROW_A, "title"), "Beta"),
+            *ROW_A_S_BOXES,
+            (correct_box(ROW_A, "title"), "Alpha"),
+        ],
+        [
+            ("Title", "Beta"),
+            *ROW_A_S_PLAIN_COPIES,
+            ("Title", "Alpha"),
+        ],
+    ),
+    "two titles alike for sixty characters": (
+        [
+            (correct_box(ROW_A, "title"), ALIKE_FOR_SIXTY + "one"),
+            (correct_box(ROW_A, "title"), ALIKE_FOR_SIXTY + "two"),
+            *ROW_A_S_BOXES,
+        ],
+        [
+            ("Title", ALIKE_FOR_SIXTY + "one"),
+            ("Title", ALIKE_FOR_SIXTY + "two"),
+            *ROW_A_S_PLAIN_COPIES,
+        ],
+    ),
+    "two titles alike but for an outer space": (
+        [
+            (correct_box(ROW_A, "title"), "Alpha"),
+            (correct_box(ROW_A, "title"), "Alpha "),
+            *ROW_A_S_BOXES,
+        ],
+        [("Title", "Alpha"), ("Title", "Alpha "), *ROW_A_S_PLAIN_COPIES],
+    ),
+    "two titles alike but for their case": (
+        [
+            (correct_box(ROW_A, "title"), "Alpha"),
+            (correct_box(ROW_A, "title"), "ALPHA"),
+            *ROW_A_S_BOXES,
+        ],
+        [("Title", "Alpha"), ("Title", "ALPHA"), *ROW_A_S_PLAIN_COPIES],
+    ),
+    "an empty title and one that isn't": (
+        [
+            (correct_box(ROW_A, "title"), ""),
+            (correct_box(ROW_A, "title"), "Alpha"),
+            *ROW_A_S_BOXES,
+        ],
+        [("Title", "Alpha"), *ROW_A_S_PLAIN_COPIES],
+    ),
+    "a title and other words carried for its box": (
+        [
+            (correct_box(ROW_A, "title"), "Alpha"),
+            *ROW_A_S_BOXES,
+            ("refused:" + correct_box(ROW_A, "title").removeprefix("correct:"), "Beta"),
+        ],
+        [("Title", "Alpha"), *ROW_A_S_PLAIN_COPIES, ("Title", "Beta")],
+    ),
+    "the same title twice": (
+        [
+            (correct_box(ROW_A, "title"), "Alpha"),
+            *ROW_A_S_BOXES,
+            (correct_box(ROW_A, "title"), "Alpha"),
+        ],
+        [
+            ("Title", "Alpha"),
+            ("Class for Alpha", "English 8"),
+            ("Instructions for Alpha", "Read chapter 1."),
+            ("Assigned date for Alpha", "2026-10-01"),
+        ],
+    ),
+    "a long title": (
+        [(correct_box(ROW_A, "title"), ALIKE_FOR_SIXTY + "one"), *ROW_A_S_BOXES[:1]],
+        [
+            ("Title", ALIKE_FOR_SIXTY + "one"),
+            (f"Class for {ALIKE_FOR_SIXTY[:57]}...", "English 8"),
+        ],
+    ),
+    "the dates of a row split by day": (
+        [
+            (correct_box(ROW_A, "title"), "Alpha"),
+            (correct_box(f"date:{ROW_A}|2026-10-05", "assigned"), "2026-10-01"),
+            (correct_box(f"date:{ROW_A}|due", "due"), "2026-10-02"),
+            (correct_box(f"date:{ROW_A}|note-0123456789abcdef", "due"), "2026-10-03"),
+        ],
+        [
+            ("Title", "Alpha"),
+            ("Assigned date for Alpha", "2026-10-01"),
+            ("Due date for Alpha", "2026-10-02"),
+            ("Due date for Alpha", "2026-10-03"),
+        ],
+    ),
+    "keys in no known form": (
+        [
+            (correct_box(ROW_A, "title"), "Alpha"),
+            (correct_box(f"date:{ROW_A}|someday", "assigned"), "2026-10-01"),
+            (correct_box(f"{ROW_A}|2026-10-05", "instruction:0"), "Read chapter 1."),
+            (correct_box(ROW_A.upper(), "course"), "English 8"),
+            (correct_box(ROW_A, "assigned"), "2026-10-02"),
+            (correct_box("date:" + ROW_A, "course"), "Science 8"),
+            (correct_box(ROW_A, "instruction"), "Read chapter 2."),
+            (correct_box(ROW_A, "footer"), "2026-10-03"),
+            (correct_box(ROW_A, "heading"), "2026-10-04"),
+        ],
+        [
+            ("Title", "Alpha"),
+            ("Assigned date", "2026-10-01"),
+            ("Instructions", "Read chapter 1."),
+            ("Class", "English 8"),
+            ("Assigned date", "2026-10-02"),
+            ("Class", "Science 8"),
+            ("Instructions", "Read chapter 2."),
+            ("Due date", "2026-10-03"),
+            ("Date (day heading)", "2026-10-04"),
+        ],
+    ),
+    "a title sent under no row's key": (
+        [
+            (correct_box("", "title"), "Gamma"),
+            (correct_box(ROW_A, "title"), "Alpha"),
+            *ROW_A_S_BOXES,
+            (correct_box(f"date:{ROW_A}|someday", "assigned"), "2026-10-02"),
+            (correct_box(ROW_A, "instruction"), "Read chapter 2."),
+        ],
+        [
+            ("Title", "Gamma"),
+            ("Title", "Alpha"),
+            ("Class for Alpha", "English 8"),
+            ("Instructions for Alpha", "Read chapter 1."),
+            ("Assigned date for Alpha", "2026-10-01"),
+            ("Assigned date", "2026-10-02"),
+            ("Instructions", "Read chapter 2."),
+        ],
+    ),
+    "a row that sent no title beside one that did": (
+        [
+            (correct_box(ROW_B, "course"), "Science 8"),
+            (correct_box(ROW_A, "title"), "Alpha"),
+            *ROW_A_S_BOXES,
+            (correct_box("date:" + ROW_B, "assigned"), "2026-10-02"),
+        ],
+        [
+            ("Class", "Science 8"),
+            ("Title", "Alpha"),
+            ("Class for Alpha", "English 8"),
+            ("Instructions for Alpha", "Read chapter 1."),
+            ("Assigned date for Alpha", "2026-10-01"),
+            ("Assigned date", "2026-10-02"),
+        ],
+    ),
+}
+"""Crafted posts, by what they send as a row's title: the boxes sent, and the copies owed. A box
+is named by a title only where its own row sent exactly one, compared whole before it is
+shortened, and its key and field name that row as a page's own boxes do."""
+
+
+@pytest.mark.parametrize("case", list(TITLES_SENT))
+def test_a_copy_is_named_by_its_own_row_s_one_title_or_keeps_its_plain_label(
+    tmp_path: pathlib.Path, case: str
+) -> None:
+    """Crafted posts to a review that isn't there, read from the post alone: every box comes back
+    as sent, in the order sent, and the title a box is named by is never another row's, one of
+    two, a blank one, or one a key in no known form points at. No label names a day."""
+    boxes, copies = TITLES_SENT[case]
+    with here(open_settings(tmp_path)) as browser:
+        posted = import_review_cases.RawPost([("press", "keep"), *boxes])
+        answer = send(browser, NO_SUCH_REVIEW, posted)
+
+    assert answer.status_code == 404
+    assert says(answer.text, imports.SAID["absent"])
+    assert copies_with_labels(answer) == copies
+
+
+def test_a_title_naming_a_copy_shows_as_text(tmp_path: pathlib.Path) -> None:
+    """Crafted post: a title holding markup names its row's Instructions box as the words it is,
+    escaped on the page."""
+    title = '<b>Fish</b> & "Chips"'
+    boxes = [(correct_box(ROW_A, "title"), title), (correct_box(ROW_A, "instruction:0"), "Read.")]
+    with here(open_settings(tmp_path)) as browser:
+        posted = import_review_cases.RawPost([("press", "keep"), *boxes])
+        answer = send(browser, NO_SUCH_REVIEW, posted)
+
+    assert copies_with_labels(answer) == [("Title", title), (f"Instructions for {title}", "Read.")]
+    assert "<label>Instructions for &lt;b&gt;Fish&lt;/b&gt; &amp; &#34;Chips&#34; <" in answer.text
+    assert "<b>Fish" not in answer.text
+
+
+def test_a_split_row_s_copies_past_an_expired_review_name_the_assignment_and_no_day(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real presses on a row read under Monday and Tuesday and answered "These are different
+    assignments": instructions and an assigned date typed for each day, then Keep on the review
+    once it has expired. The form alone doesn't prove which day a box belongs to, so both
+    Instructions boxes and both date boxes are named by the row's title, and none by a day."""
+    with here(open_settings(tmp_path)) as browser:
+        draft_id, page = two_days_apart(browser, monkeypatch)
+        typed = {
+            day_box(page, "Monday"): "Read chapter 7.",
+            day_box(page, "Tuesday"): "Read chapter 8.",
+            "correct:" + box_subject(page, "assigned", 0): "2026-10-12",
+            "correct:" + box_subject(page, "assigned", 1): "2026-10-13",
+        }
+        page = opened_for_typing(browser, draft_id, page, typed)
+        student, drafts = student_and_drafts(browser)
+        expires = drafts.snapshot(student, draft_id).expires_at
+        clock_moved_to(monkeypatch, browser, expires + timedelta(minutes=1))
+        answer = send(browser, draft_id, page_post(page, "keep", typed=typed))
+
+    labeled = copies_with_labels(answer)
+    assert answer.status_code == 410
+    assert labeled == [
+        ("Class for Sentence Composing", "English 8"),
+        ("Title", "Sentence Composing"),
+        ("Assigned date for Sentence Composing", "2026-10-12"),
+        ("Assigned date for Sentence Composing", "2026-10-13"),
+        ("Instructions for Sentence Composing", "Read chapter 7."),
+        ("Instructions for Sentence Composing", "Read chapter 8."),
+    ]
+    assert not [label for label, _ in labeled if re.search(r"assigned |Mon|Tue|10/", label)]
+
+
+def test_every_read_only_box_starts_its_text_on_a_new_line() -> None:
+    """Closed-world: a browser drops one line break right after a text area's opening tag, so
+    every read-only box in the templates puts one there, with nothing before the text on the next
+    line, and a blank first line of the text itself is kept."""
+    found = {
+        f"{path.name}:{tag.group(0)}": page[tag.end() : page.index("</textarea>", tag.end())]
+        for path in sorted(IMPORT_TEMPLATES.glob("*.html"))
+        for page in [path.read_text(encoding="utf-8")]
+        for tag in re.finditer(r"<textarea\b[^>]*\breadonly\b[^>]*>", page)
+    }
+    whole = re.compile(r"\n\{\{ [a-z_]+(\.[a-z_]+)? \}\}")
+
+    assert len(found) == 16
+    assert {where: text for where, text in found.items() if not whole.fullmatch(text)} == {}
+
+
 # ---------------------------------------- what a refused or taken review page gives back to copy
 
 
@@ -44535,11 +44976,12 @@ CRAFTED_BOXES: Final = {
         None,
         "instruction:5",
         "Crafted words.",
-        "Instructions",
+        "Instructions for Set 3",
     ),
 }
 """Boxes a crafted post adds that its page did not draw: the row key (None: the second card's),
-the field, the text and the plain label its copy takes."""
+the field, the text and the label its copy takes, a Title box its plain one and an Instructions
+box the title its row sent."""
 
 
 @pytest.mark.parametrize("case", list(CRAFTED_BOXES))
@@ -44548,8 +44990,9 @@ def test_a_crafted_box_its_page_did_not_draw_comes_back_on_an_earlier_save_s_pag
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, press: str, case: str
 ) -> None:
     """A crafted post, a version the page did not sign, beside an earlier Save's result: a box for
-    a row with no reading, or an Instructions box at a place with no reading, comes back as sent
-    under the plain field name, beside every other non-empty text box."""
+    a row with no reading, or an Instructions box at a place with no reading, comes back as sent,
+    the first under the plain field name and the second named by the title its row sent, beside
+    every other non-empty text box."""
     key, field, text, label = CRAFTED_BOXES[case]
     with here(open_settings(tmp_path)) as browser:
         draft_id, page, first = an_earlier_save_on_a_reading(browser, monkeypatch, "one line")

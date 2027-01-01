@@ -13,9 +13,11 @@
 {% endif %}
 {% if kept.next_action is not none and kept.next_action != "" %}
   <label for="kept-next-action">Your next step, as typed</label>
-  <textarea id="kept-next-action" rows="2" readonly>{{ kept.next_action }}</textarea>
+  <textarea id="kept-next-action" rows="2" readonly>
+{{ kept.next_action }}</textarea>
 {% endif %}
 {% if kept.note is not none and kept.note != "" %}
   <label for="kept-hand-in-note">Your note, as typed</label>
-  <textarea id="kept-hand-in-note" rows="4" readonly>{{ kept.note }}</textarea>
+  <textarea id="kept-hand-in-note" rows="4" readonly>
+{{ kept.note }}</textarea>
 {% endif %}

@@ -25,7 +25,8 @@
   <section class="panel">
     {% if text %}
       <label for="kept-paste">The text, as pasted</label>
-      <textarea id="kept-paste" rows="8" readonly>{{ text }}</textarea>
+      <textarea id="kept-paste" rows="8" readonly>
+{{ text }}</textarea>
     {% else %}
       {% for name in entry_fields %}
         {% if entry[name] %}

@@ -26,15 +26,18 @@
   {% endif %}
   {% if note %}
     <label for="kept-note">Your note, as typed</label>
-    <textarea id="kept-note" rows="4" readonly>{{ note }}</textarea>
+    <textarea id="kept-note" rows="4" readonly>
+{{ note }}</textarea>
   {% endif %}
   {% if reply %}
     <label for="kept-reply">Reply, as typed</label>
-    <textarea id="kept-reply" rows="3" readonly>{{ reply }}</textarea>
+    <textarea id="kept-reply" rows="3" readonly>
+{{ reply }}</textarea>
   {% endif %}
   {% if reason %}
     <label for="kept-reason">{{ reason_label or "Note about this plan (optional)" }}</label>
-    <textarea id="kept-reason" rows="3" readonly>{{ reason }}</textarea>
+    <textarea id="kept-reason" rows="3" readonly>
+{{ reason }}</textarea>
   {% endif %}
   <p class="return"><a href="/parent">Return to Family review</a></p>
 {% endblock %}

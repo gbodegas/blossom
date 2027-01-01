@@ -2331,7 +2331,7 @@ DECISION_FORM = (
 )
 KEPT_REASON = (
     r'<label for="kept-reason">Note about this plan \(optional\)</label>\s*'
-    r'<textarea id="kept-reason" rows="3" readonly>(.*?)</textarea>'
+    r'<textarea id="kept-reason" rows="3" readonly>\n(.*?)</textarea>'
 )
 
 

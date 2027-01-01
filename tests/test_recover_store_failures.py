@@ -679,9 +679,9 @@ def test_a_refusal_on_the_details_is_said_without_them_when_they_cannot_be_read(
     if "state" in kept:
         assert f"Your choice for turning it in: {kept['state']}. It was not saved." in main
     if "next step" in kept:
-        assert f"readonly>{escape(kept['next step'])}</textarea>" in main
+        assert f"readonly>\n{escape(kept['next step'])}</textarea>" in main
     if "hand-in note" in kept:
-        assert f"readonly>{escape(kept['hand-in note'])}</textarea>" in main
+        assert f"readonly>\n{escape(kept['hand-in note'])}</textarea>" in main
     assert ways_back_of(main) == [
         (str(escape(details_href(ESSAY_ID, return_to="week"))), "Back to the assignment"),
         (str(escape(week_href(None, ESSAY_ID, show=ESSAY_ID))), "Back to the week"),
@@ -952,7 +952,7 @@ def test_a_refusal_on_family_review_is_said_without_it_when_it_cannot_be_read(
     else:
         label, typed = press.kept
         assert f">{label}</label>" in main
-        assert f"readonly>{escape(typed)}</textarea>" in main
+        assert f"readonly>\n{escape(typed)}</textarea>" in main
     assert ways_back_of(main) == [("/parent", "Return to Family review")]
     assert after_the_failure(seen) == []
     assert after == before
@@ -1026,7 +1026,7 @@ def test_a_decision_on_a_decided_draft_keeps_its_409_and_the_reason_without_the_
         heading="Family review",
         alert=f"draft '{made.draft_id}' was already approved. {FAMILY}",
     )
-    assert f"readonly>{escape(TYPED)}</textarea>" in main
+    assert f"readonly>\n{escape(TYPED)}</textarea>" in main
     assert after_the_failure(seen) == []
     assert after == before
 
@@ -1530,7 +1530,7 @@ def test_a_reply_the_file_would_not_keep_is_kept_on_the_page_that_reads_no_store
 
     main = store_free_page(answer, status=500, heading="Family review", alert=HELP_STEP_FAILED)
     assert '<label for="kept-reply">Reply, as typed</label>' in main
-    assert f'<textarea id="kept-reply" rows="3" readonly>{escape(TYPED)}</textarea>' in main
+    assert f'<textarea id="kept-reply" rows="3" readonly>\n{escape(TYPED)}</textarea>' in main
     assert ways_back_of(main) == [("/parent", "Return to Family review")]
     assert calls["review_snapshot"] == 0
     assert after_the_failure(seen) == []
@@ -1635,7 +1635,7 @@ def test_a_reply_is_said_to_be_below_only_when_one_was_typed(
     assert ("Your reply is below." in main) is below
     if reply == "typed":
         assert '<label for="kept-reply">Reply, as typed</label>' in main
-        assert f'<textarea id="kept-reply" rows="3" readonly>{escape(TYPED)}</textarea>' in main
+        assert f'<textarea id="kept-reply" rows="3" readonly>\n{escape(TYPED)}</textarea>' in main
     else:
         assert "<textarea" not in main
         assert "reply" not in main.lower()
@@ -2122,7 +2122,7 @@ def test_a_parents_reply_while_the_file_is_held_is_kept_and_lands_once_after(
         moved = state.help_requests.get(asked)
 
     main = store_free_page(answer, status=500, heading="Family review", alert=HELP_STEP_FAILED)
-    assert f"readonly>{escape(TYPED)}</textarea>" in main
+    assert f"readonly>\n{escape(TYPED)}</textarea>" in main
     ran = [line for line in seen if line.strip().upper() != "ROLLBACK"]
     assert ran == ["BEGIN IMMEDIATE"]
     assert idle
@@ -4705,7 +4705,7 @@ def test_a_decision_on_a_decided_draft_keeps_its_409_when_family_review_is_refus
         heading="Family review",
         alert=f"draft '{made.draft_id}' was already approved. {FAMILY}",
     )
-    assert f"readonly>{escape(TYPED)}</textarea>" in main
+    assert f"readonly>\n{escape(TYPED)}</textarea>" in main
     assert after_the_failure(seen) == []
     assert after == before
 

@@ -186,7 +186,7 @@ def the_stand_in(answer: Any, *, status: int, said: str, note: str | None) -> st
         assert "<textarea" not in main
     else:
         assert f'<label for="kept-reason">{AS_TYPED}</label>' in main
-        assert f"readonly>{escape(note)}</textarea>" in main
+        assert f"readonly>\n{escape(note)}</textarea>" in main
     assert "Note about this plan" not in main
     assert ways_back_of(main) == [("/parent", "Return to Family review")]
     for never in NEVER:

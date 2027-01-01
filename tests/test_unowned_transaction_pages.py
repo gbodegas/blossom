@@ -169,7 +169,7 @@ def test_a_family_check_in_the_state_is_not_saved_and_the_note_comes_back(
 
     main = store_free_page(answer, status=500, heading="Family review", alert=CHECK_NOT_SAVED)
     assert ">Your note, as typed</label>" in main
-    assert f"readonly>{escape(TYPED)}</textarea>" in main
+    assert f"readonly>\n{escape(TYPED)}</textarea>" in main
     assert ways_back_of(main) == [("/parent", "Return to Family review")]
     assert held
     assert after == before

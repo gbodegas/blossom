@@ -9,7 +9,8 @@
   nothing here saves anything.
 #}
 <label for="kept-note-words">Your note, as typed</label>
-<textarea id="kept-note-words" rows="4" readonly>{{ kept.text }}</textarea>
+<textarea id="kept-note-words" rows="4" readonly>
+{{ kept.text }}</textarea>
 {% if kept.course %}<p class="note">Class, as typed: <span class="authored-text">{{ kept.course }}</span></p>{% endif %}
 {% if kept.due_date %}<p class="note">Due date, as given: <span class="authored-text">{{ kept.due_date }}</span></p>{% endif %}
 {% if kept.date_refused %}<p class="note">Due date, as typed: <q class="authored-text">{{ kept.date_refused }}</q>, which is not a date Blossom can read.</p>{% endif %}

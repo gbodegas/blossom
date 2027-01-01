@@ -1487,7 +1487,7 @@ def test_a_check_the_file_refuses_keeps_the_note_even_when_the_page_cannot_be_re
     assert unread.status_code == 500
     assert "<h1>Family review</h1>" in unread.text
     assert CHECK_NOT_SAVED in unread.text
-    assert f"readonly>{escape(words)}</textarea>" in unread.text
+    assert f"readonly>\n{escape(words)}</textarea>" in unread.text
     assert '<a href="/parent">Return to Family review</a>' in unread.text
     assert RECORDED not in unread.text
     assert "Assignment updates" not in unread.text
