@@ -401,6 +401,7 @@ def rows_and_due_origins(
                 (said.channel, said.asserted_value, said.seen_in)
                 for said in claimed.get(item.assignment_id, [])
             ),
+            frozenset(current),
         )
     return out, origins
 

@@ -487,11 +487,19 @@ no conflict. At another version its choices don't carry, and it says so if they
 aren't what the record holds or aren't offered, or if an answer it cleared is still
 held. One narrow exception there: a question gone from the page whose posted choice
 the record still holds goes unsaid, since nothing tells it from one her own first
-copy took off the page. The hourly cleanup is promised only of a review read as
-finished, since it closes no other. Once a press is known to have committed, an
-unexpected error while making its page doesn't reach the server, since a plain error
-would hide a save that happened: it is logged at error level by its type and place
-alone, and the page says only that the review can't be shown.
+copy took off the page. A press refused because its page is out of date says that
+choices unlike the kept ones weren't kept, form or no form. With no form, that covers
+a card set aside since, and one saved since whose homework has another destination,
+Type, date or instructions; a form says instead that a choice whose question isn't on
+it can't be shown. Where every ticked group left is one another review saved since,
+they are said to be saved already and left to finish, not to check; beside any other,
+the ticked groups are said to need a check. A repeated Save says what was left as it
+stood then, and names a group held back only while it is still open. The hourly
+cleanup is promised only of a review read as finished, since it closes no other. Once
+a press is known to have committed, an unexpected error while making its page doesn't
+reach the server, since a plain error would hide a save that happened: it is logged
+at error level by its type and place alone, and the page says only that the review
+can't be shown.
 
 An assignment's details, `/student/assignments/{id}`, read the assignment by
 id, never through her week, and show the card's own facts and the one update

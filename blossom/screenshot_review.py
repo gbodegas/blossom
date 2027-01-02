@@ -82,6 +82,8 @@ class SavedRow:
     claims: frozenset[tuple[SourceChannel, str, str | None]] = frozenset()
     """Every due-date claim the record keeps under it, by its channel, the date it asserts and
     where it was seen."""
+    applied: frozenset[str] = frozenset()
+    """The school instructions that apply to it, among ``words``."""
 
     @property
     def pair(self) -> tuple[str, str]:
