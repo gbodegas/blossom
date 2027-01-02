@@ -170,7 +170,7 @@ def test_with_the_flag_off_no_table_is_made_and_the_cookie_is_the_households(
     assert (came_in.status_code, week.status_code, out.status_code) == (303, 200, 303)
     line = came_in.headers["set-cookie"]
     assert line.startswith(f"{COOKIE}=")
-    assert attributes(line) == {"httponly", "max-age=2592000", "path=/", "samesite=lax"}
+    assert attributes(line) == {"httponly", "max-age=34560000", "path=/", "samesite=lax"}
     gone = out.headers["set-cookie"]
     assert gone.startswith(f'{COOKIE}="";')
     assert "secure" not in attributes(gone)
@@ -196,7 +196,7 @@ def test_under_the_flag_the_sign_in_sets_and_deletes_the_trial_cookie_only() -> 
     assert line.startswith(f"{TRIAL_COOKIE}=")
     assert attributes(line) == {
         "httponly",
-        "max-age=2592000",
+        "max-age=34560000",
         "path=/",
         "samesite=lax",
         "secure",

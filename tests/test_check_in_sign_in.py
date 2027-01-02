@@ -58,15 +58,18 @@ KEEPS = "/sign-in/check-in"
 """Where the sign-in page that keeps a check-in's fields sends its passphrase."""
 MARK = "data-check-in-kept"
 """What the sign-in page's form is marked with when it keeps a check-in's fields."""
+UNSAVED = "/sign-in?unsaved=1"
+"""Where the gate sends a form that met no sign-in and is not one the sign-in page keeps: the
+sign-in page that says it wasn't saved."""
 SIGN_IN_PAGES_OFF = (
-    "f777c1329728c25c2242bd5448c798a40339b5b99bd5904b5c5461873fbacb00",
-    "a9d4145ee1d2f13286ff5ad6e1ab7c7080c5c5e4b0221af32171128493689860",
+    "a101fc7216f72b267aaeb7d33f86f1333855cd3136ffbf82fea0903b0df120d2",
+    "fcc3a269fde8c26a85299d483cfb6199948f586bf9b2863d6cd387daa24d52f8",
 )
 """With the flag off, the SHA-256 of the sign-in page as it is asked for and of the one
 that answers a wrong passphrase."""
 SIGN_IN_PAGES_ON = (
-    "6a1840c0ad68d48ed44c50bfa75650ab0e2b6f6b778b4e5ac0b9018a308c9bda",
-    "6bdc39298fd1b7aba864a7e1c8f1d4ca9630ff8ce0f42c2c0f615c7c29587402",
+    "0ed1417f032af5491cd112e53c21bc6d3dc5c523420f665eccb668cbdc05c1e1",
+    "d19591bd7523544e7d4575408bfb46de0d424dd193f477400ffed93083d13fdd",
 )
 """The same two on a trial copy, at the sign-in's own address."""
 HOSTILE = 'the "blue" <folder> & pen'
@@ -457,13 +460,13 @@ def test_a_form_these_pages_do_not_make_is_sent_to_the_plain_sign_in(hers: TestC
     for address in (SAVE, UNDO, DRAWS, OUTCOME, STOP_SAVE, FINISH):
         for name, body in hostile.items():
             asked = hers.post(address, content=body, headers=typed)
-            assert (asked.status_code, asked.headers.get("location")) == (303, "/sign-in"), (
+            assert (asked.status_code, asked.headers.get("location")) == (303, UNSAVED), (
                 address,
                 name,
             )
             assert asked.text == "", (address, name)
     many = hers.post(SAVE, files={"seen": ("seen.txt", b"words")}, headers=PAGE)
-    assert (many.status_code, many.headers.get("location")) == (303, "/sign-in")
+    assert (many.status_code, many.headers.get("location")) == (303, UNSAVED)
     passphrase_only = hers.post(KEEPS, data={"passphrase": HERS}, headers=PAGE)
     assert passphrase_only.status_code == 303
     assert passphrase_only.headers["location"] == WEEK
@@ -493,7 +496,7 @@ def test_every_press_of_a_card_is_kept_and_every_other_press_and_page_meets_the_
         "/parent/check-in-trial",
     ):
         asked = hers.post(address, data=sent, headers=PAGE)
-        assert (asked.status_code, asked.headers.get("location")) == (303, "/sign-in"), address
+        assert (asked.status_code, asked.headers.get("location")) == (303, UNSAVED), address
         assert asked.text == "", address
     page = hers.get(HOME, headers=PAGE)
     assert (page.status_code, page.headers["location"]) == (
@@ -503,7 +506,7 @@ def test_every_press_of_a_card_is_kept_and_every_other_press_and_page_meets_the_
     call = hers.post(SAVE, data=sent, headers={"Accept": "application/json"})
     assert (call.status_code, call.json()) == (401, {"detail": "Sign in first."})
     put = hers.put(SAVE, data=sent, headers=PAGE)
-    assert (put.status_code, put.headers.get("location")) == (303, "/sign-in")
+    assert (put.status_code, put.headers.get("location")) == (303, UNSAVED)
     signed_in(hers, THEIRS)
     refused = hers.post(SAVE, data=sent, headers=PAGE)
     assert refused.status_code == 403
@@ -523,7 +526,7 @@ def test_with_the_flag_off_the_gate_and_the_sign_in_page_are_what_they_were() ->
     with device(off) as client:
         for address in (SAVE, UNDO, FINISH, DRAWS, OUTCOME, STOP_SAVE):
             asked = client.post(address, data=form, headers=PAGE)
-            assert (asked.status_code, asked.headers["location"]) == (303, "/sign-in")
+            assert (asked.status_code, asked.headers["location"]) == (303, UNSAVED)
             assert asked.text == ""
         for method in ("GET", "POST"):
             missing = client.request(

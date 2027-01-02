@@ -10,10 +10,18 @@ from fastapi import APIRouter, Depends, Form, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from blossom.dependencies import ApplicationState, get_application_state
-from blossom.household import SESSION_SECONDS, device_of, home_of, issue, role_for
+from blossom.household import (
+    SESSION_SECONDS,
+    STUDENT_COOKIE_SECONDS,
+    UNSAVED_VALUE,
+    device_of,
+    home_of,
+    issue,
+    role_for,
+)
+from blossom.household import cookie_secure as cookie_secure
 from blossom.principals import Principal
 from blossom.routes.forms import FormRoute
-from blossom.settings import Settings
 from blossom.templating import page_templates
 
 router = APIRouter(tags=["household"])
@@ -22,6 +30,8 @@ State = Annotated[ApplicationState, Depends(get_application_state)]
 
 WRONG = "That passphrase is not one of ours. Try again."
 WAIT = "Too many tries from this device. Wait a minute, then try again."
+UNSAVED = "You were signed out, so that wasn't saved. Sign in, then do it again."
+"""What the sign-in page says to a browser whose form met no sign-in."""
 
 
 def safe_next(value: str | None) -> str | None:
@@ -62,16 +72,21 @@ def sign_in_page(
     *,
     next_path: str | None,
     problem: str | None = None,
+    unsaved: str | None = None,
     status_code: int = 200,
     headers: dict[str, str] | None = None,
 ) -> HTMLResponse:
-    """The page that asks who is there, with where to go afterward and what went wrong."""
+    """The page that asks who is there, with where to go afterward and what went wrong.
+    ``unsaved`` is the field a form that met no sign-in is sent here with: at its one value
+    the page says that the form wasn't saved, and carries the field in its own form, so the
+    line is still there after a wrong passphrase or a wait."""
     return templates.TemplateResponse(
         request,
         "sign_in.html",
         {
             "next": next_path,
             "problem": problem,
+            "unsaved": UNSAVED if unsaved == UNSAVED_VALUE else None,
             "sign_in": True,
             "marks": get_application_state(request).settings.page_marks,
         },
@@ -91,19 +106,14 @@ def bare_address(request: Request, state: State) -> Response:
 
 
 @router.get("/sign-in", response_class=HTMLResponse, include_in_schema=False)
-def sign_in(request: Request, state: State, next: str | None = None) -> Response:
-    """Ask who is there. With the sign-in off, there is nothing to ask; her week is the answer."""
+def sign_in(
+    request: Request, state: State, next: str | None = None, unsaved: str | None = None
+) -> Response:
+    """Ask who is there, and say so when a form that met no sign-in was sent here unsaved.
+    With the sign-in off, there is nothing to ask; her week is the answer."""
     if not state.settings.household_sign_in:
         return RedirectResponse(home_of(Principal.STUDENT), status_code=303)
-    return sign_in_page(request, next_path=next_place(next))
-
-
-def cookie_secure(request: Request, settings: Settings) -> bool:
-    """Whether the sign-in cookie this request sets or clears is marked secure: when the
-    request arrived over HTTPS, or on a check-in trial copy, whose cookie's name requires
-    the mark however a request arrived. Over a home network's plain HTTP it is left out,
-    since a browser would not send a secure cookie back."""
-    return settings.sign_in_cookie_secure or request.url.scheme == "https"
+    return sign_in_page(request, next_path=next_place(next), unsaved=unsaved)
 
 
 def take_passphrase(
@@ -111,12 +121,18 @@ def take_passphrase(
     state: State,
     passphrase: Annotated[str, Form()] = "",
     next: Annotated[str | None, Form()] = None,
+    unsaved: Annotated[str | None, Form()] = None,
 ) -> Response:
-    """Match the passphrase to a person and remember them for a month.
+    """Match the passphrase to a person and remember them: a parent for a month, her until
+    a month goes by without use.
 
     Wrong passphrases from one device are counted, and one try is one
     operation: past the limit the device is told to wait, with the seconds in
     the answer, and a right passphrase is not read until the wait is over.
+
+    Her cookie is kept by the browser for ``STUDENT_COOKIE_SECONDS`` and a parent's for
+    ``SESSION_SECONDS``; the gate decides when either has ended. ``unsaved`` is the field
+    of a sign-in page that said a form wasn't saved, which the page shown again says too.
     """
     now = datetime.now(UTC)
     wait, role = state.attempts.try_once(
@@ -127,6 +143,7 @@ def take_passphrase(
             request,
             next_path=next_place(next),
             problem=WAIT,
+            unsaved=unsaved,
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             headers={"Retry-After": str(wait)},
         )
@@ -135,6 +152,7 @@ def take_passphrase(
             request,
             next_path=next_place(next),
             problem=WRONG,
+            unsaved=unsaved,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     token = issue(role, request.app.state.household_keys[role], now)
@@ -143,7 +161,7 @@ def take_passphrase(
     response.set_cookie(
         state.settings.sign_in_cookie,
         token,
-        max_age=SESSION_SECONDS,
+        max_age=STUDENT_COOKIE_SECONDS if role is Principal.STUDENT else SESSION_SECONDS,
         httponly=True,
         samesite="lax",
         path="/",
@@ -165,9 +183,11 @@ router.add_api_route(
 @router.post("/sign-out", include_in_schema=False)
 def sign_out(request: Request, state: State) -> Response:
     """Forget who was here, on this device only. The cookie is cleared with the mark it
-    would be set with over the same connection."""
+    would be set with over the same connection, and so is the last-used cookie of hers,
+    when the device sent one."""
+    secure = cookie_secure(request, state.settings)
     response = RedirectResponse("/sign-in", status_code=status.HTTP_303_SEE_OTHER)
-    response.delete_cookie(
-        state.settings.sign_in_cookie, path="/", secure=cookie_secure(request, state.settings)
-    )
+    response.delete_cookie(state.settings.sign_in_cookie, path="/", secure=secure)
+    if state.settings.last_used_cookie in request.cookies:
+        response.delete_cookie(state.settings.last_used_cookie, path="/", secure=secure)
     return response

@@ -21,8 +21,19 @@ own passphrase, so changing a passphrase in ``.env`` and restarting signs
 that person's devices out and leaves the other's alone, and deleting the
 secret file signs everyone out. "Sign out" forgets this device only; a copy
 of its cookie taken before then works until the passphrase changes or the
-month ends. Wrong passphrases from one device are counted, and after ten
+sign-in ends. Wrong passphrases from one device are counted, and after ten
 the sign-in answers with a wait rather than keep guessing open.
+
+A parent's sign-in ends a month after it was made. Hers ends when a month
+goes by without the device being used: beside her sign-in cookie, which is
+set at the sign-in and never again, her device holds a second cookie that
+says when it was last used, signed for that one sign-in and worth nothing
+without it. An answer still on its way when she signs out, or when someone
+else signs in on the device, can therefore put back the time of her last use
+and never her sign-in. Nothing about a sign-in is stored on the server, so a
+copy of her cookies that is used at least once a month works until her
+passphrase changes, or until 400 days after the sign-in, when the sign-in
+ends however it was used.
 
 With neither passphrase set the gate stands open, which is the right shape
 for the tests, the sample, and a machine only the family touches.
@@ -38,7 +49,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 from urllib.parse import quote, urlsplit
 
 from fastapi import Request, Response
@@ -61,7 +72,21 @@ SIGN_INS_END_ATTRIBUTE: Final = "check_in_sign_ins_end_before"
 time before which her sign-ins have ended. The gate reads it only while the check-in trial
 is on."""
 SESSION_SECONDS: Final = 30 * 24 * 60 * 60
-"""A sign-in lasts a month, then asks again."""
+"""A month: how long a parent's sign-in lasts from the day it was made, and how long hers
+lasts from the last time her device was used. Then the sign-in asks again."""
+STUDENT_COOKIE_SECONDS: Final = 400 * 24 * 60 * 60
+"""How long her browser is asked to keep her sign-in cookie: 400 days, the longest a browser
+keeps one. Her sign-in ends by the server's count, a month without use, and the cookie is
+set once, at the sign-in, so a browser that dropped it after a month would sign her out in
+the middle of daily use. The server reads her sign-in for the same 400 days and not a
+second more, so a copy of her cookies ends when her own browser's does. A parent's cookie
+is kept for ``SESSION_SECONDS``."""
+USED_EVERY_SECONDS: Final = 60 * 60
+"""How old the newest sign of use must be, her sign-in's own time or the last-used time her
+device carries, before an answer writes a fresh last-used time: at most one an hour."""
+USED_LABEL: Final = "used"
+"""What a last-used value's signature begins with. A sign-in token's begins with a role, so
+neither can be read as the other."""
 SECRET_LENGTH: Final = 64
 """The secret on disk is 32 random bytes written as lowercase hex, and nothing else counts."""
 HEX_BYTES: Final = frozenset(b"0123456789abcdef")
@@ -71,6 +96,12 @@ STATIC_PREFIX: Final = "/static/"
 """The stylesheet and the mark: the one thing a browser may keep a copy of."""
 OPEN_PREFIXES: Final = ("/sign-in", "/sign-out", STATIC_PREFIX)
 """What anyone may reach: the way in, the way out, and the stylesheet the way in needs."""
+UNSAVED_VALUE: Final = "1"
+"""The one value of the sign-in page's ``unsaved`` field that counts: a form met no sign-in
+and was not saved."""
+UNSAVED_SIGN_IN: Final = f"/sign-in?unsaved={UNSAVED_VALUE}"
+"""Where the gate sends a browser's form that met no sign-in: the sign-in page that says
+the form wasn't saved."""
 SKEW_SECONDS: Final = 5 * 60
 """How far ahead a token may be dated and still count: a clock a little fast when the
 token was issued, not a clock a year ahead and corrected since."""
@@ -185,23 +216,73 @@ def issue(role: Principal, key: bytes, now: datetime) -> str:
     return f"{payload}:{signature}"
 
 
-def read_token(
+def used_value(token: str, key: bytes, now: datetime) -> str:
+    """What her device's last-used cookie holds: the time, and a signature under her key
+    over that time and the exact sign-in token it is for. The value names no one: it counts
+    only beside that token, and says only when the device holding it was last used."""
+    at = int(now.timestamp())
+    signature = hmac.new(key, f"{USED_LABEL}:{token}:{at}".encode("ascii"), "sha256").hexdigest()
+    return f"{at}:{signature}"
+
+
+def read_used(value: str | None, token: str, key: bytes, now: datetime) -> int | None:
+    """When a last-used value says the device holding ``token`` was last used, in whole
+    seconds since the epoch, or ``None`` for one missing, altered, made for another token,
+    over a month old, dated ahead, or odd. ``token`` is a sign-in token already read as
+    genuine, and ``key`` the key that signed it."""
+    if not value or not value.isascii():
+        return None
+    parts = value.split(":")
+    if len(parts) != 2:
+        return None
+    at, signature = parts
+    expected = hmac.new(key, f"{USED_LABEL}:{token}:{at}".encode("ascii"), "sha256").hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        return None
+    if not at.isdigit():
+        return None
+    age = int(now.timestamp()) - int(at)
+    if age > SESSION_SECONDS or age < -SKEW_SECONDS:
+        return None
+    return int(at)
+
+
+class SignIn(NamedTuple):
+    """A sign-in that counts: who it names, when it was made, and the last-used time that
+    came with it, when one did and is good for it. All times are whole seconds since the
+    epoch."""
+
+    role: Principal
+    issued: int
+    used: int | None
+
+
+def read_sign_in(
     token: str | None,
     keys: Mapping[Principal, bytes],
     now: datetime,
     *,
+    used: str | None = None,
     ended_before: Mapping[Principal, int] | None = None,
-) -> Principal | None:
-    """Who a token names, or ``None`` for one missing, altered, aged out, dated ahead, or odd.
+) -> SignIn | None:
+    """The sign-in a token stands for, or ``None`` for a token missing, altered, aged out,
+    dated ahead, or odd.
 
     The role named in the token picks the key that must have signed it, so a
     token signed with one person's key never names the other. A token dated
     further ahead than a slightly fast clock explains is refused too, so a
     clock set far ahead and put right cannot stretch the month.
 
+    A parent's token is aged out a month after it was issued. Hers is aged out then too,
+    unless ``used``, the value of the last-used cookie sent with it, is good for this very
+    token and dated within the month (``read_used``): her sign-in lasts until a month goes
+    by without use. It is aged out ``STUDENT_COOKIE_SECONDS`` after it was issued whatever
+    came with it. A parent's token is read without ``used``, whatever it holds.
+
     ``ended_before`` gives, for a person, the earliest issue time still accepted, in whole
-    seconds since the epoch: a token of that person issued before it names no one. A person
-    it leaves out, and every token when it is not given, is read by the rules above alone.
+    seconds since the epoch: a token of that person issued before it names no one, whenever
+    it was last used. A person it leaves out, and every token when it is not given, is read
+    by the rules above alone.
     """
     # A cookie can carry any characters; the hash and the comparison take
     # ASCII only, so anything else is refused here rather than raised there.
@@ -223,13 +304,31 @@ def read_token(
     if not issued.isdigit():
         return None
     age = int(now.timestamp()) - int(issued)
-    if age > SESSION_SECONDS or age < -SKEW_SECONDS:
+    if age < -SKEW_SECONDS:
         return None
     if ended_before is not None:
         earliest = ended_before.get(Principal(role))
         if earliest is not None and int(issued) < earliest:
             return None
-    return Principal(role)
+    renews = role == Principal.STUDENT.value and age <= STUDENT_COOKIE_SECONDS
+    last = read_used(used, token, key, now) if renews else None
+    if age > SESSION_SECONDS and last is None:
+        return None
+    return SignIn(Principal(role), int(issued), last)
+
+
+def read_token(
+    token: str | None,
+    keys: Mapping[Principal, bytes],
+    now: datetime,
+    *,
+    used: str | None = None,
+    ended_before: Mapping[Principal, int] | None = None,
+) -> Principal | None:
+    """Who a token names, or ``None`` for one missing, altered, aged out, dated ahead, or
+    odd: the person of ``read_sign_in``, by the same rules."""
+    found = read_sign_in(token, keys, now, used=used, ended_before=ended_before)
+    return None if found is None else found.role
 
 
 class SignInAttempts:
@@ -530,6 +629,14 @@ def way_back(path: str, query: bytes) -> str:
     return asked_address(again, query)
 
 
+def cookie_secure(request: Request, settings: Settings) -> bool:
+    """Whether a sign-in cookie this request sets or clears is marked secure: when the
+    request arrived over HTTPS, or on a check-in trial copy, whose cookie's name requires
+    the mark however a request arrived. Over a home network's plain HTTP it is left out,
+    since a browser would not send a secure cookie back."""
+    return settings.sign_in_cookie_secure or request.url.scheme == "https"
+
+
 def wants_a_page(request: Request) -> bool:
     """Whether the request comes from a browser, which is answered with a page, not JSON.
 
@@ -543,9 +650,16 @@ class HouseholdGate(BaseHTTPMiddleware):
 
     A browser without a sign-in is sent to the sign-in page and back again
     afterward; a form sent after a sign-in ended goes to the sign-in page too,
-    and from there to the person's home, since a sign-in cannot send the form
-    again; a JSON call is answered 401. A signed-in student asking for a
-    parent's page is told the page is not hers, 403, and offered her own.
+    which says that it wasn't saved, and from there to the person's home,
+    since a sign-in cannot send the form again; a JSON call is answered 401. A
+    signed-in student asking for a parent's page is told the page is not hers,
+    403, and offered her own.
+
+    Her sign-in lasts until a month goes by without use, so an answer to a
+    page or a form of hers writes the time into her device's last-used cookie
+    when the newest time it holds is over an hour old (``in_use``). The sign-in
+    cookie itself is set by the sign-in and cleared by "Sign out", and by
+    nothing else.
 
     Every answer the application makes but a static file is marked not to be
     stored, whether the sign-in is on or off: pages, calls, redirects, the
@@ -621,12 +735,16 @@ class HouseholdGate(BaseHTTPMiddleware):
         """The answer before it is marked: the page or call asked for, or the gate's own."""
         path = request.url.path
         keys: Mapping[Principal, bytes] = request.app.state.household_keys
-        role = read_token(
-            request.cookies.get(self.settings.sign_in_cookie),
+        now = datetime.now(UTC)
+        token = request.cookies.get(self.settings.sign_in_cookie)
+        found = read_sign_in(
+            token,
             keys,
-            datetime.now(UTC),
+            now,
+            used=request.cookies.get(self.settings.last_used_cookie),
             ended_before=self.ended_before(request),
         )
+        role = None if found is None else found.role
         request.state.household = role
         if path.startswith(OPEN_PREFIXES):
             return await call_next(request)
@@ -636,22 +754,58 @@ class HouseholdGate(BaseHTTPMiddleware):
                 # query included. A form cannot be sent again by a sign-in, so
                 # it leads to the sign-in page alone. Where the check-in is served a
                 # press of the check-in's own form is answered with the sign-in
-                # page that keeps its fields.
+                # page that keeps its fields; any other form is answered with the
+                # sign-in page that says it wasn't saved.
                 if request.method != "GET":
                     kept = await self.check_in_press_kept(request)
                     if kept is not None:
                         return kept
-                    return RedirectResponse("/sign-in", status_code=303)
+                    return RedirectResponse(UNSAVED_SIGN_IN, status_code=303)
                 wanted = way_back(request.scope["path"], request.scope["query_string"])
                 return RedirectResponse(f"/sign-in?next={quote(wanted, safe='')}", status_code=303)
             return JSONResponse({"detail": "Sign in first."}, status_code=401)
-        if not may_open(role, path) and not may_press_to_be_refused(role, request.method, path):
-            if wants_a_page(request):
-                return templates.TemplateResponse(
-                    request,
-                    "not_for_you.html",
-                    {"home": home_of(role), "marks": self.settings.page_marks},
-                    status_code=403,
-                )
-            return JSONResponse({"detail": "This page is for a parent."}, status_code=403)
-        return await call_next(request)
+        response: Response
+        if may_open(role, path) or may_press_to_be_refused(role, request.method, path):
+            response = await call_next(request)
+        elif wants_a_page(request):
+            response = templates.TemplateResponse(
+                request,
+                "not_for_you.html",
+                {"home": home_of(role), "marks": self.settings.page_marks},
+                status_code=403,
+            )
+        else:
+            response = JSONResponse({"detail": "This page is for a parent."}, status_code=403)
+        if found is not None and token is not None:
+            self.in_use(request, found, token, now, response)
+        return response
+
+    def in_use(
+        self, request: Request, found: SignIn, token: str, now: datetime, response: Response
+    ) -> None:
+        """Write the time into her device's last-used cookie, on an answer to a page or a
+        form her sign-in asked for, when the newest time the device holds, her sign-in's own
+        or its last use, is over an hour old.
+
+        A call a script makes in the background is no use of the device and writes nothing,
+        and neither does any request of a parent's: a parent's sign-in lasts a month from
+        the day it was made. The cookie is signed for the sign-in token this request
+        carried, so an answer that arrives after that sign-in is gone, signed out or replaced
+        by another, leaves a value that counts for nothing. It carries the marks the sign-in
+        cookie does.
+        """
+        if found.role is not Principal.STUDENT or not wants_a_page(request):
+            return
+        newest = found.issued if found.used is None else max(found.issued, found.used)
+        if int(now.timestamp()) - newest <= USED_EVERY_SECONDS:
+            return
+        keys: Mapping[Principal, bytes] = request.app.state.household_keys
+        response.set_cookie(
+            self.settings.last_used_cookie,
+            used_value(token, keys[Principal.STUDENT], now),
+            max_age=SESSION_SECONDS,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            secure=cookie_secure(request, self.settings),
+        )

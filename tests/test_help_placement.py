@@ -1584,7 +1584,7 @@ def test_a_help_form_sent_again_under_another_sign_in_is_refused_before_it_lands
     if then == "her":
         assert again.status_code == 403
     else:
-        assert (again.status_code, again.headers["location"]) == (303, "/sign-in")
+        assert (again.status_code, again.headers["location"]) == (303, "/sign-in?unsaved=1")
     assert after == before
 
 

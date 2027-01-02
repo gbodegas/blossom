@@ -344,7 +344,7 @@ def test_with_sign_in_on_no_one_signed_in_is_sent_to_sign_in(tmp_path: pathlib.P
         303,
         "/sign-in?next=%2Fparent%2Fgrades%2Fadd",
     )
-    assert (pressed.status_code, pressed.headers["location"]) == (303, "/sign-in")
+    assert (pressed.status_code, pressed.headers["location"]) == (303, "/sign-in?unsaved=1")
     assert called.status_code == 401
 
 

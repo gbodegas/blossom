@@ -291,7 +291,7 @@ def test_a_form_sent_with_no_sign_in_is_not_sent_again(tmp_path: pathlib.Path) -
         came_in = client.post("/sign-in", data={"passphrase": HERS, **way_back_on(sign_in.text)})
 
     assert sent.status_code == 303
-    assert sent.headers["location"] == "/sign-in"
+    assert sent.headers["location"] == "/sign-in?unsaved=1"
     assert way_back_on(sign_in.text) == {}
     assert came_in.headers["location"] == home_of(Principal.STUDENT)
     assert asked == []
