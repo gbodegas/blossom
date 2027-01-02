@@ -22,7 +22,8 @@ the standard library under a key per person, drawn from a secret kept beside
 the database and that person's passphrase, so nothing here needs a library
 or a service, a cookie made elsewhere is refused, and a changed passphrase
 signs that person out. A parent's sign-in ends a month after it was made.
-Hers ends when a month goes by without use: the sign-in cookie is set once,
+Hers ends when a month goes by without use, and 400 days after it was made
+at the latest: the sign-in cookie is set once,
 at the sign-in, and a second cookie, signed under her key for that exact
 sign-in, holds the time her device was last used. The gate writes it on an
 answer to a page or a form of hers, at most once an hour, and a call a script

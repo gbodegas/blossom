@@ -201,6 +201,14 @@ def test_her_token_past_the_month_counts_only_with_its_last_used_value() -> None
     assert read_sign_in(fresh, keys, now, used="odd") == SignIn(
         Principal.STUDENT, int((now - timedelta(days=3)).timestamp()), None
     )
+    # 400 days after it was made her token counts for the last time, whatever is beside it.
+    longest = timedelta(seconds=STUDENT_COOKIE_SECONDS)
+    at_the_end = issue(Principal.STUDENT, hers, now - longest)
+    past_the_end = issue(Principal.STUDENT, hers, now - longest - timedelta(seconds=1))
+    assert read_token(at_the_end, keys, now, used=used_value(at_the_end, hers, now)) is (
+        Principal.STUDENT
+    )
+    assert read_token(past_the_end, keys, now, used=used_value(past_the_end, hers, now)) is None
     # The value alone names no one, in either cookie's place.
     assert read_token(used, keys, now, used=used) is None
     assert read_token(None, keys, now, used=used) is None
@@ -305,6 +313,51 @@ def test_her_device_used_within_each_month_stays_signed_in_and_unused_for_one_is
     assert names_set(past_a_month_unused) == []
     assert call.status_code == 401
     assert still_sent == (token, last)
+
+
+def test_her_sign_in_ends_400_days_after_it_was_made_however_often_it_was_used(
+    tmp_path: pathlib.Path, moment: Moment
+) -> None:
+    with client_for(signed_in_household(tmp_path)) as device:
+        signed_in(device, HERS)
+        seen = []
+        for day in range(29, 400, 29):
+            moment.at = START + timedelta(days=day)
+            seen.append(page_of(device))
+        moment.at = START + timedelta(seconds=STUDENT_COOKIE_SECONDS)
+        on_the_last_day = device.get(HER_PAGE, headers=PAGE_HEADERS)
+        moment.later(timedelta(seconds=1))
+        a_second_later = device.get(HER_PAGE, headers=PAGE_HEADERS)
+        call = device.get(CALL)
+
+    assert seen == [200] * 13
+    assert (on_the_last_day.status_code, names_set(on_the_last_day)) == (200, [USED])
+    assert (a_second_later.status_code, names_set(a_second_later)) == (303, [])
+    assert call.status_code == 401
+
+
+def test_the_sign_in_page_sign_out_and_a_static_file_never_write_the_last_used_cookie(
+    tmp_path: pathlib.Path, moment: Moment
+) -> None:
+    with client_for(signed_in_household(tmp_path)) as device:
+        signed_in(device, HERS)
+        moment.later(timedelta(days=3))
+        open_to_all = [
+            device.get("/sign-in", headers=PAGE_HEADERS),
+            device.get("/sign-in?unsaved=1", headers=PAGE_HEADERS),
+            device.post("/sign-in", data={"passphrase": "no"}, headers=PAGE_HEADERS),
+            device.post("/sign-in/no-such-form", data={"passphrase": "no"}, headers=PAGE_HEADERS),
+            device.get("/static/blossom.css", headers=PAGE_HEADERS),
+        ]
+        week = device.get(HER_PAGE, headers=PAGE_HEADERS)
+        moment.later(timedelta(days=3))
+        out = device.post("/sign-out", headers=PAGE_HEADERS)
+
+    assert [names_set(answer) for answer in open_to_all] == [[]] * 5
+    assert (week.status_code, names_set(week)) == (200, [USED])
+    # Three days on the cookie is due again, and the way out only clears.
+    assert names_set(out) == [HOUSEHOLD_COOKIE, USED]
+    assert all("max-age=0" in attributes(line) for line in out.headers.get_list("set-cookie"))
 
 
 def test_a_device_she_leaves_unused_for_over_a_month_is_asked_and_its_form_is_not_saved(
@@ -476,7 +529,17 @@ def test_an_answer_that_arrives_after_she_signs_in_again_leaves_the_new_sign_in_
         moment.later(timedelta(seconds=1))
         past_the_month = device.get(CALL).status_code
 
+        # Used again, the device gets a value for the sign-in it holds, and that one renews.
+        moment.at = again + timedelta(days=29)
+        used_again = device.get(HER_PAGE, headers=PAGE_HEADERS)
+        replaced = device.cookies[USED]
+        moment.at = again + timedelta(days=58)
+        renewed = page_of(device)
+
     late_value = late.cookies[USED]
+    assert (used_again.status_code, names_set(used_again)) == (200, [USED])
+    assert replaced == used_value(second, key, again + timedelta(days=29))
+    assert renewed == 200
     assert first != second
     assert held == {HOUSEHOLD_COOKIE: second, USED: late_value}
     assert (week.status_code, names_set(week)) == (200, [])

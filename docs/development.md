@@ -552,9 +552,10 @@ opens the family review is told it is a parent's page. A sign-in is a cookie
 signed with a secret Blossom makes once and keeps beside the database, in
 `household.secret` under the same guard as the database, so a restart keeps
 everyone signed in. A parent's device stays signed in for a month. Hers stays
-signed in until a month goes by without it being used: a second cookie beside
-her sign-in says when the device was last used, at most once an hour, and
-counts only with that sign-in. "Sign out" ends either.
+signed in until a month goes by without it being used, and for 400 days at
+most, the longest a browser keeps a cookie: a second cookie beside her sign-in
+says when the device was last used, at most once an hour, and counts only
+with that sign-in. "Sign out" ends either.
 If that file is ever short or altered, the start stops and names it: delete
 it, start again, and everyone signs in once more.
 
@@ -582,7 +583,10 @@ If a passphrase may have been seen, change it in `.env` and restart: every
 device signed in with it is signed out, the other person's devices stay
 signed in, and the new passphrase works at once. Each person's cookies are
 signed with a key drawn from the secret and their own passphrase, which is
-what makes the change take. "Sign out" forgets the device it is pressed on
+what makes the change take. Changing her passphrase is also how to end her
+sign-in on a device that is lost or given away: left alone, that device stays
+signed in while it is used at least once a month, for up to 400 days. "Sign
+out" forgets the device it is pressed on
 and nothing else; to sign every device out at once, stop the app, delete
 `household.secret`, and start it again.
 

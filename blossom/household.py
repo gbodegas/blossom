@@ -32,7 +32,8 @@ without it. An answer still on its way when she signs out, or when someone
 else signs in on the device, can therefore put back the time of her last use
 and never her sign-in. Nothing about a sign-in is stored on the server, so a
 copy of her cookies that is used at least once a month works until her
-passphrase changes.
+passphrase changes, or until 400 days after the sign-in, when the sign-in
+ends however it was used.
 
 With neither passphrase set the gate stands open, which is the right shape
 for the tests, the sample, and a machine only the family touches.
@@ -77,7 +78,9 @@ STUDENT_COOKIE_SECONDS: Final = 400 * 24 * 60 * 60
 """How long her browser is asked to keep her sign-in cookie: 400 days, the longest a browser
 keeps one. Her sign-in ends by the server's count, a month without use, and the cookie is
 set once, at the sign-in, so a browser that dropped it after a month would sign her out in
-the middle of daily use. A parent's cookie is kept for ``SESSION_SECONDS``."""
+the middle of daily use. The server reads her sign-in for the same 400 days and not a
+second more, so a copy of her cookies ends when her own browser's does. A parent's cookie
+is kept for ``SESSION_SECONDS``."""
 USED_EVERY_SECONDS: Final = 60 * 60
 """How old the newest sign of use must be, her sign-in's own time or the last-used time her
 device carries, before an answer writes a fresh last-used time: at most one an hour."""
@@ -273,7 +276,8 @@ def read_sign_in(
     A parent's token is aged out a month after it was issued. Hers is aged out then too,
     unless ``used``, the value of the last-used cookie sent with it, is good for this very
     token and dated within the month (``read_used``): her sign-in lasts until a month goes
-    by without use. A parent's token is read without ``used``, whatever it holds.
+    by without use. It is aged out ``STUDENT_COOKIE_SECONDS`` after it was issued whatever
+    came with it. A parent's token is read without ``used``, whatever it holds.
 
     ``ended_before`` gives, for a person, the earliest issue time still accepted, in whole
     seconds since the epoch: a token of that person issued before it names no one, whenever
@@ -306,7 +310,8 @@ def read_sign_in(
         earliest = ended_before.get(Principal(role))
         if earliest is not None and int(issued) < earliest:
             return None
-    last = read_used(used, token, key, now) if role == Principal.STUDENT.value else None
+    renews = role == Principal.STUDENT.value and age <= STUDENT_COOKIE_SECONDS
+    last = read_used(used, token, key, now) if renews else None
     if age > SESSION_SECONDS and last is None:
         return None
     return SignIn(Principal(role), int(issued), last)
