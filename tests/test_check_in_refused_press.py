@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
-"""Tests of what the check-in's script does on her week after a press of Send me a test or
-Stop reminders that the server refuses because this device is not the enrolled one, or
-none is: as pinned text, the lines that tell such an answer from any other, hide both
-controls before anything is asked, ask the status once, and draw the neutral state when
-that asking gets no answer. What the script does with those lines in a browser is shown
-by browser journeys, not here."""
+"""Tests of what the check-in's script does on her week after a press of Stop reminders that
+the server refuses because this device is not the enrolled one, or none is: as pinned text,
+the lines that tell such an answer from any other, hide Stop before anything is asked, ask
+the status once, and draw the neutral state when that asking gets no answer. What the
+script does with those lines in a browser is shown by browser journeys, not here."""
 
 import re
 
@@ -32,39 +31,24 @@ READ_FROM_THE_ANSWER = """\
 a 403, or with a 409 that says reminders are off here, or, for a Stop that named no
 enrollment or one that is not the current one, on here, and never when the press itself failed: a
 409 for a message that could not be made keeps its sentence. The answer's code rides along
-for her press of Remind, and a test or a stop never reads it."""
+for her press of Remind, and a stop never reads it."""
 AFTER_A_REFUSAL = """\
     const afterRefusal = () => {
       shows = "refused";
-      testButton.hidden = true;
-      stopForm.hidden = true;
+      mark("unknown");
+      shown(stopForm, false);
       refresh();
     };
-    // A test's answer that comes after a newer press of Remind, Send a test
-    // or Stop changes nothing.
-    const test = async () => {
-      presses += 1;
-      const counted = presses;
-      turn += 1;
-      const answer = await post(words.test);
-      if (counted !== presses) return;
-      turn += 1;
-      say(answer.said);
-      if (answer.refused) afterRefusal();
-    };
 """
-"""The function that follows a refused press, and the test press, as exact text: what the
-part shows is set to a state no status answer gives, both controls are hidden, and only
-then is the status asked, once. The test press is counted among her presses first, and
-moves the turn at the tap and again at its answer, before anything is said, so a status
-asked before it or while it is on its way is never drawn after its answer. An answer that
-comes after a newer press of Remind, Send a test or Stop is left alone before the turn
-moves: nothing is said, followed or hidden."""
+"""The function that follows a refused press, as exact text: what the part shows is set to a
+state no status answer gives, the row says its state is not known, Stop is hidden, and only
+then is the status asked, once."""
 THE_STOP_PRESS = """\
       const answer = await guarded(post(words.stop, null, () => true, against));
       if (counted !== presses && !answer.ok) return;
       if (reminds !== remindsAtStop) return superseded();
       turn += 1;
+      reveal();
       say(answer.said);
       if (answer.refused) afterRefusal();
       if (!answer.ok) return;
@@ -72,7 +56,7 @@ THE_STOP_PRESS = """\
 """The opening of the Stop press after its request, as exact text: an answer that is not a
 success, a refusal among them, and comes after a newer press is left alone, so nothing is
 said, followed or asked; a successful one that her press of Remind came after says
-nothing and is left to the superseded path; any other answer moves the turn before
+nothing and is left to the superseded path; any other answer moves the turn and opens the row before
 anything is said or followed."""
 NO_ANSWER = "if (!status) return neutral();"
 """The line that decides what a status request with no answer does, after a refused press
@@ -90,21 +74,20 @@ ASKING = (
 FOLLOWING = (
     "const afterRefusal = () => {",
     "if (answer.refused) afterRefusal();",
-    "if (answer.refused) afterRefusal();",
 )
 """Every line that names the function that follows a refused press, in order."""
 BREAKS = {
     "no hiding before asking": (
-        "      testButton.hidden = true;\n      stopForm.hidden = true;\n      refresh();\n",
-        "      refresh();\n      testButton.hidden = true;\n      stopForm.hidden = true;\n",
+        "      shown(stopForm, false);\n      refresh();\n",
+        "      refresh();\n      shown(stopForm, false);\n",
     ),
     "no hiding at all": (
-        "      testButton.hidden = true;\n      stopForm.hidden = true;\n      refresh();\n",
+        "      shown(stopForm, false);\n      refresh();\n",
         "      refresh();\n",
     ),
     "no asking after a refusal": (
-        "      stopForm.hidden = true;\n      refresh();\n",
-        "      stopForm.hidden = true;\n",
+        "      shown(stopForm, false);\n      refresh();\n",
+        "      shown(stopForm, false);\n",
     ),
     "a redraw left out when the answer gives the state already shown": (
         '      shows = "refused";\n',
@@ -114,9 +97,13 @@ BREAKS = {
         "if (!status) return neutral();",
         "if (!status) return refresh();",
     ),
+    "the row still saying where reminders go after a refusal": (
+        '      shows = "refused";\n      mark("unknown");\n',
+        '      shows = "refused";\n',
+    ),
     "asking after a successful press": (
-        "      say(answer.said);\n      if (answer.refused) afterRefusal();\n    };\n",
-        "      say(answer.said);\n      afterRefusal();\n    };\n",
+        "      if (answer.refused) afterRefusal();\n",
+        "      afterRefusal();\n",
     ),
     "a successful answer taken as a refusal": (
         "(answer.status === 403 ||\n"
@@ -139,8 +126,8 @@ BREAKS = {
         "if (!status) return;",
     ),
     "asking on a timer": (
-        "      stopForm.hidden = true;\n      refresh();\n    };\n",
-        "      stopForm.hidden = true;\n      setInterval(refresh, WAIT);\n    };\n",
+        "      shown(stopForm, false);\n      refresh();\n    };\n",
+        "      shown(stopForm, false);\n      setInterval(refresh, WAIT);\n    };\n",
     ),
 }
 """Changes to the script's text that each undo one part of the behavior, as the text
@@ -174,7 +161,7 @@ def refusal_problems(script: str) -> list[str]:
     if following != list(FOLLOWING):
         problems.append(f"a refusal is followed in {following!r}")
     refusals = [line for line in lines if re.search(r"\brefused\b", line)]
-    if len(refusals) != 4:
+    if len(refusals) != 3:
         problems.append(f"a refusal is named in {refusals!r}")
     code = "\n".join(lines)
     if code.count("setTimeout(") != 1 or "setInterval" in code:
@@ -184,18 +171,18 @@ def refusal_problems(script: str) -> list[str]:
     return problems
 
 
-def test_a_refused_press_hides_both_controls_then_asks_the_status_once() -> None:
+def test_a_refused_press_hides_stop_then_asks_the_status_once() -> None:
     """Closed world, as exact text: a 403 that carries a sentence, or a 409 whose sentence
     says reminders are off here, or on here for a Stop that named no enrollment or one that
-    is not the current one, is a refusal; its sentence is said, both controls are
+    is not the current one, is a refusal; its sentence is said, Stop is
     hidden before the status is asked, the status is asked once through the function a
     page shown again asks with, and an asking with no answer draws the neutral state."""
     script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
     assert refusal_problems(script) == []
-    hiding = AFTER_A_REFUSAL.index("stopForm.hidden = true;")
+    hiding = AFTER_A_REFUSAL.index("shown(stopForm, false);")
     assert AFTER_A_REFUSAL.index('shows = "refused";') < hiding
     assert hiding < AFTER_A_REFUSAL.index("refresh();")
-    assert 'if (testButton) testButton.addEventListener("click", test);' in lines_of(script)
+    assert 'if (stopForm) stopForm.addEventListener("submit", stop);' in lines_of(script)
 
 
 def test_a_refused_press_says_only_what_the_server_or_the_page_gave() -> None:
@@ -205,7 +192,6 @@ def test_a_refused_press_says_only_what_the_server_or_the_page_gave() -> None:
     assert [line for line in lines if re.search(r"\bsay\(", line) and "answer" in line] == [
         "say(answer.said);",
         "return say(answer.said);",
-        "say(answer.said);",
         "say(answer.said);",
     ]
     assert not [line for line in lines if re.search(r"\bsay\(\s*[\"'`]\S", line)]

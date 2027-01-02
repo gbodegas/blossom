@@ -3,9 +3,9 @@
 /*
   The homework check-in's script, loaded only where the check-in is served: on
   her week and on every page of the check-in. Each page works with this file
-  absent, except that enrolling a device needs it, and so do a test and a stop
-  of its reminders: a browser's push subscription can only be made, and named,
-  by a script.
+  absent, except that enrolling a device needs it, and so does a stop of its
+  reminders: a browser's push subscription can only be made, and named, by a
+  script.
 
   It decides nothing. Every rule is the server's, applied again to whatever a
   form sends, and every sentence and address used here is read from the page
@@ -18,28 +18,32 @@
 
   Every request for the status and every press about reminders names this
   device in one header, by the digest of its push subscription's address. The
-  server lets only the enrolled device send itself a test or stop its
-  reminders. A press of Stop also names, in a second header, the enrollment
-  that the last status answer used here gave for this device, read at the
-  tap: the server stops nothing for an enrollment that is not the current
-  one, or for none, and says that reminders are on. Her week holds both
-  controls drawn hidden whatever is enrolled, and while a device is enrolled
-  it is drawn without saying which device it is. Each status answer sets
-  that part: on the enrolled device both controls are shown; on any other
-  device neither is, and the button that offers to enroll this one instead
+  server lets only the enrolled device stop its reminders. A press of Stop
+  also names, in a second header, the enrollment that the last status answer
+  used here gave for this device, read at the tap: the server stops nothing
+  for an enrollment that is not the current one, or for none, and says that
+  reminders are on. Her week holds Stop drawn hidden whatever is enrolled,
+  and while a device is enrolled it is drawn without saying which device it
+  is. Each status answer sets that part, the few words on its closed row and
+  what is inside it: on the enrolled device Stop is shown; on any other
+  device it is not, and the button that offers to enroll this one instead
   is; with none enrolled the page says so and offers the button that enrolls
   this one. A status request that fails, gets no answer within the wait or
   gets any answer but the status itself draws the neutral state, whatever
   the part showed before: a sentence that says it could not tell whether
-  reminders are on, both controls and the offer hidden, and the ordinary
-  button shown. A test the server refuses because this device is not the
-  enrolled one, or none is, and a stop it refuses because this device is not
-  the enrolled one, or because it names no enrollment or one that is not the
-  current one, hide both controls at once under the server's sentence and
-  ask the status one time: its answer sets the part, and with no answer the
-  neutral state is drawn. A stop the server confirms hides both controls at
-  once too, before this device's subscription is ended, unless her press of
-  Remind came after it.
+  reminders are on, Stop and the offer hidden, and the ordinary button
+  shown. A stop the server refuses because this device is not the enrolled
+  one, or because it names no enrollment or one that is not the current one,
+  hides Stop at once under the server's sentence and asks the status one
+  time: its answer sets the part, and with no answer the neutral state is
+  drawn. A stop the server confirms hides Stop at once too, before this
+  device's subscription is ended, unless her press of Remind came after it.
+
+  The row is hers to open and close. The script opens it in two cases alone:
+  when the page's address leads to it, and when a press of hers has come to
+  something, so that what is said of it is never out of sight. No status
+  answer opens or closes it. When a control that holds the focus is hidden,
+  the row takes the focus.
 
   A device is enrolled only by her press of the button that says so: nothing
   else here subscribes or sends a subscription. The press asks to take
@@ -52,12 +56,11 @@
   other outcome, no answer within the wait among them, draws the neutral
   state and asks the status one time. A request that outlasts the wait and
   later answers that reminders are on here asks the status one more time,
-  unless she pressed Remind, Send a test or Stop since. No status answer is
-  drawn while her press of Remind is on its way, or once the status was asked
-  again, or Remind, Send a test or Stop pressed or answered, after it was
-  asked. A test's answer that comes after a newer press of Remind, Send a
-  test or Stop changes nothing. Neither does a stop's answer that comes
-  after one and is not a success, a refusal among them; a successful one is
+  unless she pressed Remind or Stop since. No status answer is drawn while
+  her press of Remind is on its way, or once the status was asked again, or
+  Remind or Stop pressed or answered, after it was asked. A stop's answer
+  that comes after a newer press of Remind or Stop and is not a success, a
+  refusal among them, changes nothing; a successful one is
   carried through unless her press of Remind came after it: then the status
   is asked once both have ended, and the first answer drawn after that keeps
   her sentence only with none enrolled. Her press of Remind waits for every
@@ -181,22 +184,23 @@
     if (!place || !reminders) return;
     const words = reminders.dataset;
     const said = document.getElementById("reminders-said");
+    const row = reminders.querySelector("details");
+    const summary = document.getElementById("reminders-summary");
+    const stateWords = document.getElementById("reminders-state");
     const remindButton = document.getElementById("remind-me");
-    const testButton = document.getElementById("send-test");
     const stopForm = document.getElementById("stop-reminders");
     // What the part shows: "off" as drawn with no device enrolled, which is
     // when the button is drawn shown, and nothing known of this device, as the
     // page drew it, while one is, until a status answer says more.
     let shows = remindButton && !remindButton.hidden ? "off" : "";
-    // How many times the status was asked, Remind, Send a test or Stop was
-    // pressed, or a press of any of them was answered: a status answer is
-    // drawn only when none of these came after its asking. A test's answer
-    // that comes after a newer press is not counted. Neither is a stop's
-    // answer that is not a success and comes after one.
+    // How many times the status was asked, Remind or Stop was pressed, or a
+    // press of either was answered: a status answer is drawn only when none
+    // of these came after its asking. A stop's answer that is not a success
+    // and comes after a newer press is not counted.
     let turn = 0;
     // Whether her press of Remind is on its way: a tap meanwhile does nothing.
     let pressing = false;
-    // How many times she pressed Remind, Send a test or Stop: a late answer to
+    // How many times she pressed Remind or Stop: a late answer to
     // her press of Remind is followed only while no press came after it.
     let presses = 0;
     // How many times she pressed Remind while no press of it was on its way:
@@ -222,36 +226,70 @@
     const standalone = () =>
       navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
     const canSubscribe = () => standalone() && Boolean(window.pushManager);
+    // The few words the closed row says, for a state an answer gives or for
+    // "unknown".
+    const mark = (state) => {
+      if (!stateWords) return;
+      stateWords.textContent = {
+        mine: words.rowMine,
+        other: words.rowOther,
+        off: words.rowOff,
+        unknown: words.rowUnknown,
+      }[state];
+      stateWords.dataset.state = state;
+    };
+    // What the open row says under a state an answer gives. With none
+    // enrolled it is what this device needs first, if anything.
+    const about = (state) => {
+      if (state === "mine") return words.aboutMine;
+      if (state === "other") return words.aboutOther;
+      if (!canSubscribe()) return words.homeScreen;
+      const denied = typeof Notification !== "undefined" && Notification.permission === "denied";
+      return denied ? words.denied : words.aboutOff;
+    };
+    const reveal = () => {
+      if (row) row.open = true;
+    };
+    // The focus given to the row when what held it is hidden or taken away.
+    const holds = (element) => element.contains(document.activeElement);
+    const toRow = () => {
+      if (summary) summary.focus({ preventScroll: true });
+    };
+    const shown = (control, whether) => {
+      const held = !whether && holds(control);
+      control.hidden = !whether;
+      if (held) toRow();
+    };
 
     // The part set to one of the three states an answer gives: this device's
-    // own reminders, with the test and the stop that are its alone; another
-    // device's, with the button that offers to enroll this one instead; or
-    // nobody's, with the button that enrolls this one. A state already shown
-    // is left alone here, with whatever a press said under it. After a refused
-    // press, and in the neutral state, the part shows a state no answer gives,
-    // so the next answer always sets it.
+    // own reminders, with the stop that is its alone; another device's, with
+    // the button that offers to enroll this one instead; or nobody's, with
+    // the button that enrolls this one. A state already shown is left alone
+    // here, with whatever a press said under it. After a refused press, and in
+    // the neutral state, the part shows a state no answer gives, so the next
+    // answer always sets it.
     const redraw = (state) => {
-      if (!remindButton || !testButton || !stopForm || state === shows) return;
+      if (!remindButton || !stopForm || state === shows) return;
       shows = state;
-      say({ mine: words.on, other: words.other, off: words.off }[state]);
-      testButton.hidden = state !== "mine";
-      stopForm.hidden = state !== "mine";
-      remindButton.hidden = state !== "other" && state !== "off";
+      mark(state);
+      say(about(state));
+      shown(stopForm, state === "mine");
+      shown(remindButton, state === "other" || state === "off");
       if (state === "other") remindButton.textContent = words.instead;
       if (state === "off") remindButton.textContent = words.toCheckIn;
     };
     // The neutral state, drawn whenever nothing is known of this device's
     // reminders, whatever the part showed or a press said before: a sentence
-    // that says so and claims neither on nor off, the test, the stop and the
-    // offer hidden, and the ordinary button, which never asks to take another
+    // that says so and claims neither on nor off, the stop and the offer
+    // hidden, and the ordinary button, which never asks to take another
     // device's place.
     const neutral = () => {
-      if (!remindButton || !testButton || !stopForm) return;
+      if (!remindButton || !stopForm) return;
       shows = "unknown";
+      mark("unknown");
       say(words.couldNotTell);
-      testButton.hidden = true;
-      stopForm.hidden = true;
-      remindButton.hidden = false;
+      shown(stopForm, false);
+      shown(remindButton, true);
       remindButton.textContent = words.toCheckIn;
     };
 
@@ -259,11 +297,10 @@
       turn += 1;
       const asked = turn;
       // Only the last asking's answer is drawn: none once the status is asked
-      // again, or Remind, Send a test or Stop is pressed or answered, after
-      // this asking, and none while her press of Remind is on its way. A
-      // test's answer that comes after a newer press does not count here.
-      // Neither does a stop's answer that is not a success and comes after
-      // one. No answer in time, a request that fails, any answer but the
+      // again, or Remind or Stop is pressed or answered, after this asking,
+      // and none while her press of Remind is on its way. A stop's answer
+      // that is not a success and comes after a newer press does not count
+      // here. No answer in time, a request that fails, any answer but the
       // status itself, and a status whose flags are not both true or false or
       // that says this device while none is enrolled leave nothing known of
       // this device. Each answer drawn here uses kept up, if any. Each answer
@@ -280,12 +317,18 @@
         status.this_device && Number.isInteger(status.enrollment) ? status.enrollment : null;
       if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");
       else redraw("off");
-      if (live) say(shows === "off" ? kept.text : words[shows === "mine" ? "on" : "other"]);
+      if (live) say(shows === "off" ? kept.text : about(shows));
       try {
         if (typeof status.block === "string") {
           const drawn = document.createElement("template");
           drawn.innerHTML = status.block;
-          if (drawn.innerHTML !== place.innerHTML) place.innerHTML = status.block;
+          if (drawn.innerHTML !== place.innerHTML) {
+            const held = holds(place);
+            place.innerHTML = status.block;
+            const link = place.querySelector("a");
+            if (held && link) link.focus({ preventScroll: true });
+            else if (held) toRow();
+          }
         }
       } catch (error) {
         // A card that cannot be drawn stays as it was.
@@ -321,9 +364,13 @@
         return { ok: false, said: words.failed };
       }
     };
+    // To an address of her week, at her reminders, which arrive open.
     const go = (address) => {
-      if (location.pathname + location.search === address) location.reload();
-      else location.assign(address + "#reminders");
+      if (location.pathname + location.search !== address) {
+        return location.assign(address + "#reminders");
+      }
+      history.replaceState(history.state, "", address + "#reminders");
+      location.reload();
     };
 
     // Her press of Remind. Whether it asks to take another device's place is
@@ -343,10 +390,10 @@
     // state, and the status asked one time, whose answer is drawn only if
     // nothing newer came first. A request that outlasts the wait is still
     // heard: if it later answers that reminders are on here, and no press of
-    // Remind, Send a test or Stop has come since this one, the status is asked
+    // Remind or Stop has come since this one, the status is asked
     // one more time and its answer drawn by the same rules. Any other late
     // answer, and a request never sent, asks nothing. Nothing sends the press
-    // again.
+    // again. Whatever the press came to, the row is open when it ends.
     const remind = async () => {
       const replace = shows === "other";
       if (pressing) return;
@@ -377,6 +424,7 @@
         waiting = false;
         turn += 1;
         if (answer && answer.code === 200 && answer.said === words.on) {
+          mark("mine");
           say(answer.said);
           owed = false;
           return go(words.week);
@@ -397,35 +445,22 @@
         say(words.failed);
       } finally {
         pressing = false;
+        reveal();
         if (owed) settled();
       }
     };
 
-    // A test or a stop the server refused, in a sentence of its own, with 403,
-    // or with 409 saying reminders are off here: this device is not the
-    // enrolled one, or none is. A stop refused with 409 saying reminders are
-    // on here named no enrollment or one that is not the current one. Both
-    // controls are hidden before anything is asked. Then the status is asked
-    // one time and the part set from its answer, whatever it showed before;
-    // with no answer, the neutral state. A message that could not be made is
-    // no such refusal: its sentence and the controls stay.
+    // A stop the server refused, in a sentence of its own, with 403: this
+    // device is not the enrolled one. One refused with 409 saying reminders
+    // are on here named no enrollment or one that is not the current one. Stop
+    // is hidden, and the row says its state is not known, before anything is
+    // asked. Then the status is asked one time and the part set from its
+    // answer, whatever it showed before; with no answer, the neutral state.
     const afterRefusal = () => {
       shows = "refused";
-      testButton.hidden = true;
-      stopForm.hidden = true;
+      mark("unknown");
+      shown(stopForm, false);
       refresh();
-    };
-    // A test's answer that comes after a newer press of Remind, Send a test
-    // or Stop changes nothing.
-    const test = async () => {
-      presses += 1;
-      const counted = presses;
-      turn += 1;
-      const answer = await post(words.test);
-      if (counted !== presses) return;
-      turn += 1;
-      say(answer.said);
-      if (answer.refused) afterRefusal();
     };
 
     // Asks the status once both end, unless her press ended later, asking it or leaving.
@@ -457,12 +492,11 @@
     // answer that comes later changes it. The request joins the guard in the
     // same step, before this device's headers are made. A stop's answer that
     // is not a success, a refusal among them, and comes after a newer press
-    // of Remind, Send a test or Stop changes nothing. A successful one is
-    // carried through unless her press of Remind came after it, which is
-    // checked when the answer comes, just before this device's subscription
-    // is ended and once that settles. From the first check that finds one,
-    // the stop says and unsubscribes nothing more, clears no badge and stays
-    // on the page.
+    // of Remind or Stop changes nothing. A successful one is carried through
+    // unless her press of Remind came after it, which is checked when the
+    // answer comes, just before this device's subscription is ended and once
+    // that settles. From the first check that finds one, the stop says and
+    // unsubscribes nothing more, clears no badge and stays on the page.
     const stop = async (event) => {
       event.preventDefault();
       const against = enrollment;
@@ -474,11 +508,12 @@
       if (counted !== presses && !answer.ok) return;
       if (reminds !== remindsAtStop) return superseded();
       turn += 1;
+      reveal();
       say(answer.said);
       if (answer.refused) afterRefusal();
       if (!answer.ok) return;
-      testButton.hidden = true;
-      stopForm.hidden = true;
+      mark("off");
+      shown(stopForm, false);
       try {
         const mine = await subscription();
         if (reminds !== remindsAtStop) return superseded();
@@ -492,12 +527,14 @@
     };
 
     if (remindButton) remindButton.addEventListener("click", remind);
-    if (testButton) testButton.addEventListener("click", test);
     if (stopForm) stopForm.addEventListener("submit", stop);
-    if (said && said.textContent === words.homeScreen && canSubscribe()) {
-      const denied = typeof Notification !== "undefined" && Notification.permission === "denied";
-      say(denied ? words.denied : "");
-    }
+    if (said && said.textContent === words.homeScreen) say(about("off"));
+    // A way that leads to her reminders finds them open.
+    const arrived = () => {
+      if (location.hash === "#reminders") reveal();
+    };
+    arrived();
+    window.addEventListener("hashchange", arrived);
     // A page shown again, from the browser's own keeping too, asks before it looks current.
     window.addEventListener("pageshow", refresh);
     document.addEventListener("visibilitychange", () => {

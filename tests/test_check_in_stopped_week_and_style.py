@@ -34,6 +34,11 @@ HAS: Final = "@supports selector(:has(*))"
 MOTION: Final = "@media (prefers-reduced-motion: no-preference)"
 NARROW: Final = "@media (max-width: 30rem)"
 CONTAINER: Final = "@container (max-width: 11.25rem)"
+WIDE_PLACE: Final = "@container (min-width: 31em)"
+NARROW_PLACE: Final = "@container (max-width: 20.2em)"
+NARROWER_PLACE: Final = "@container (max-width: 18em)"
+NARROWEST_PLACE: Final = "@container (max-width: 14em)"
+FORCED: Final = "@media (forced-colors: active)"
 SELECTORS: Final[tuple[tuple[str, str], ...]] = (
     (HAS, "body:has(.check-in)"),
     (HAS, "html:has(.check-in-bar)"),
@@ -49,7 +54,6 @@ SELECTORS: Final[tuple[tuple[str, str], ...]] = (
     ("", ".check-in .as-link"),
     ("", ".check-in .as-link"),
     ("", ".check-in-form p > a"),
-    ("", "#todays-check-in #check-in-line a"),
     ("", ".check-in .check-in-update .note"),
     ("", ".check-in .title-row"),
     ("", ".check-in .title-row h1"),
@@ -64,7 +68,6 @@ SELECTORS: Final[tuple[tuple[str, str], ...]] = (
     ("", ".check-in .what"),
     ("", ".check-in .title"),
     ("", ".check-in-update h2"),
-    ("", ".check-in-card h2"),
     ("", ".check-in .facts"),
     ("", ".check-in .time"),
     ("", ".check-in .optional"),
@@ -98,7 +101,6 @@ SELECTORS: Final[tuple[tuple[str, str], ...]] = (
     ("", ".check-in .finished input:checked::after"),
     ("", ".check-in-update"),
     ("", ".check-in-saved"),
-    ("", ".check-in-card"),
     ("", ".check-in .finished"),
     ("", ".check-in .turn-in"),
     ("", ".check-in .turn-in legend"),
@@ -116,8 +118,51 @@ SELECTORS: Final[tuple[tuple[str, str], ...]] = (
     ("", ".check-in-button.filled"),
     ("", ".one-word"),
     ("", ".check-in-button.small"),
+    ("", "#todays-check-in"),
+    ("", "#reminders"),
+    ("", "#todays-check-in > *"),
+    ("", ".line-drawing"),
     ("", ".check-in-card"),
+    ("", ".check-in-card h2"),
     ("", ".check-in-card .check-in-button"),
+    ("", ".check-in-card .check-in-button:hover"),
+    ("", ".line-drawing.arrow"),
+    ("", ".check-in-word"),
+    ("", ".check-in-word.not-possible"),
+    ("", ".check-in-word a"),
+    ("", ".reminders-row"),
+    ("", ".reminders-row > summary"),
+    ("", ".reminders-row > summary::-webkit-details-marker"),
+    ("", ".reminders-row > summary:hover"),
+    ("", ".reminders-row h2"),
+    ("", "#reminders-state"),
+    ("", '#reminders-state[data-state="mine"]'),
+    ("", '#reminders-state[data-state="unknown"]'),
+    ("", ".reminders-row[open] .fold-mark"),
+    ("", ".reminders-open"),
+    ("", ".reminders-open p"),
+    ("", ".reminders-open button.secondary"),
+    ("", ".reminders-open #remind-me"),
+    ("", ".reminders-open #remind-me:hover"),
+    (WIDE_PLACE, ".check-in-card"),
+    (WIDE_PLACE, ".check-in-card h2"),
+    (NARROW_PLACE, ".check-in-card"),
+    (NARROW_PLACE, ".check-in-card h2"),
+    (NARROW_PLACE, ".check-in-card .check-in-button"),
+    (NARROWER_PLACE, ".check-in-card"),
+    (NARROWEST_PLACE, ".check-in-card h2"),
+    (NARROWEST_PLACE, ".check-in-card .arrow"),
+    (NARROWEST_PLACE, ".reminders-row .bell"),
+    (NARROWEST_PLACE, ".reminders-row > summary"),
+    (NARROWEST_PLACE, ".reminders-row h2"),
+    (NARROWEST_PLACE, ".reminders-row .fold-mark"),
+    (NARROWEST_PLACE, ".reminders-open"),
+    (NARROWEST_PLACE, ".reminders-open button.secondary"),
+    (NARROWEST_PLACE, ".check-in-word"),
+    (FORCED, ".check-in-card"),
+    (FORCED, ".check-in-card .check-in-button"),
+    (FORCED, ".check-in-word"),
+    (FORCED, ".reminders-row"),
     ("", ".check-in-bar"),
     ("", ".check-in .result"),
     ("", ".check-in .said"),
@@ -182,9 +227,9 @@ def weeks(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]:
 
 
 def part_of(page: str) -> str:
-    """The reminders part of her week as the page holds it, to the end of its section."""
+    """The reminders part of her week as the page holds it, to the end of its row."""
     assert page.count('<div id="reminders"') == 1
-    return '<div id="reminders"' + page.split('<div id="reminders"', 1)[1].split("</section>")[0]
+    return '<div id="reminders"' + page.split('<div id="reminders"', 1)[1].split("</details>")[0]
 
 
 def without_data(part: str) -> str:

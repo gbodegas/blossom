@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
 """Tests for what the check-in's link on her week reads when a save of today keeps a row
-that a rule also lists: "Start", since "Finish check-in" is only for a list whose every row
-is there because it is kept and for no other reason."""
+that a rule also lists: "Start check-in", since "Finish check-in" is only for a list whose
+every row is there because it is kept and for no other reason."""
 
 import re
 from collections.abc import Iterator
@@ -28,6 +28,7 @@ from tests.support import (
     THEIRS,
     SetClock,
     fixture_settings,
+    one_word,
     signed_in,
     state_of,
     store_of,
@@ -43,6 +44,7 @@ AT_403 = datetime(2026, 12, 14, 21, 3, tzinfo=UTC)
 """4:03 PM of that Monday in the fixtures' zone."""
 WEEK = "/student/due-this-week"
 HOME = "/student/check-in"
+START = one_word("Start check-in")
 KEY = "k" * 43
 """A well-formed save key."""
 MATH = Assignment(
@@ -118,7 +120,7 @@ def link_on_her_week(client: TestClient) -> list[tuple[str, str]]:
     found = re.search(r'<div id="todays-check-in"[^>]*>(.*?)</div>', page.text, re.DOTALL)
     assert found is not None
     return re.findall(
-        r'<a class="check-in-button filled" href="([^"]+)"><span>(.*?)</span></a>',
+        r'<a class="check-in-button filled" href="([^"]+)"><span>(.*?)</span><svg [^>]*>',
         found.group(1),
     )
 
@@ -126,7 +128,7 @@ def link_on_her_week(client: TestClient) -> list[tuple[str, str]]:
 def test_a_kept_row_a_rule_also_lists_reads_start_on_her_week() -> None:
     """Homework saved Not yet, and then saved Done with no turn-in answer, is kept by the
     save and still listed by a rule. Such a row is not there only because it is kept, so
-    her week reads "Start" and never "Finish check-in"."""
+    her week reads "Start check-in" and never "Finish check-in"."""
     rows: list[tuple[str | None, bool, bool, bool]] = []
     lists: list[tuple[bool, bool]] = []
     links: list[list[tuple[str, str]]] = []
@@ -139,6 +141,6 @@ def test_a_kept_row_a_rule_also_lists_reads_start_on_her_week() -> None:
             lists.append((today.any_kept, today.only_kept))
             links.append(link_on_her_week(client))
 
-    assert links == [[(HOME, "Start")], [(HOME, "Start")]]
+    assert links == [[(HOME, START)], [(HOME, START)]]
     assert rows == [("not_yet", True, True, False), ("done", True, True, False)]
     assert lists == [(True, False), (True, False)]

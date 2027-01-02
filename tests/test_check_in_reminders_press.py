@@ -8,7 +8,7 @@ moves at the tap and again when the request is answered or outlasts the wait, ea
 server's three answers is drawn as it says, a 422 only with its documented refusal, and any
 other outcome draws the neutral state and asks the status one time. A request that outlasts
 the wait and later answers that reminders are on here asks the status one more time, only
-while no press of Remind, Send a test or Stop has come since. A status answer is drawn only
+while no press of Remind or Stop has come since. A status answer is drawn only
 when both its flags are true or false and it never says this device while none is
 enrolled. Also the neutral state's sentence and the refusal's, carried on the page. What
 the script does with those lines in a browser is shown by browser journeys, not here."""
@@ -66,6 +66,7 @@ THE_PRESS: Final = """\
         waiting = false;
         turn += 1;
         if (answer && answer.code === 200 && answer.said === words.on) {
+          mark("mine");
           say(answer.said);
           owed = false;
           return go(words.week);
@@ -86,16 +87,18 @@ THE_PRESS: Final = """\
         say(words.failed);
       } finally {
         pressing = false;
+        reveal();
         if (owed) settled();
       }
     };
 """
 """Her press of Remind, as exact text: a request that outlasts the wait is still heard, and
 its later answer that reminders are on here asks the status one more time, only while no
-press of Remind, Send a test or Stop has come since. The press is counted among her presses
+press of Remind or Stop has come since. The press is counted among her presses
 of Remind only when no other is on its way, and it waits, within the wait and in its own
 flow, for an unsubscribe in progress on the page before it subscribes: when that outlasts
-the wait, it subscribes and sends nothing. A press that went to her week or asked the status
+the wait, it subscribes and sends nothing. Whatever the press came to, the row is opened when it
+ends, so what it says is in view. A press that went to her week or asked the status
 itself owes a superseded stop nothing; any other end of the press asks the status a
 superseded stop is owed."""
 REMINDS: Final = (
@@ -123,9 +126,6 @@ PRESSES: Final = (
     "presses += 1;",
     "const counted = presses;",
     "if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();",
-    "presses += 1;",
-    "const counted = presses;",
-    "if (counted !== presses) return;",
     "if (said && own.includes(said.textContent)) kept = { text: said.textContent, at: presses };",
     "presses += 1;",
     "const counted = presses;",
@@ -133,20 +133,18 @@ PRESSES: Final = (
 )
 """Every line that names the count of her presses, in order: made, compared with the count
 kept beside a press's sentence when a status answer is drawn, raised by her press of Remind
-and read at it, compared when its late answer comes, raised by a test, read at it and
-compared when its answer comes, read when a superseded stop keeps a press's sentence, and
-raised by a stop, read at it and compared when an answer that is not a success comes."""
+and read at it, compared when its late answer comes, read when a superseded stop keeps a
+press's sentence, and raised by a stop, read at it and compared when an answer that is not
+a success comes."""
 COUNTED: Final = (
     "const counted = presses;",
     "if (late && late.code === 200 && late.said === words.on && counted === presses) refresh();",
     "const counted = presses;",
-    "if (counted !== presses) return;",
-    "const counted = presses;",
     "if (counted !== presses && !answer.ok) return;",
 )
 """Every line that names a press's own count, in order: her press of Remind's, read at the
-tap and compared at its late answer, a test's, read at the tap and compared at its answer,
-and a stop's, read at the tap and compared at an answer that is not a success."""
+tap and compared at its late answer, and a stop's, read at the tap and compared at an
+answer that is not a success."""
 OWED: Final = (
     "let owed = false;",
     "owed = false;",
@@ -163,7 +161,7 @@ KEPT: Final = (
     'let kept = { text: "", at: -1 };',
     "const live = kept.at === presses;",
     "kept.at = -1;",
-    'if (live) say(shows === "off" ? kept.text : words[shows === "mine" ? "on" : "other"]);',
+    'if (live) say(shows === "off" ? kept.text : about(shows));',
     "if (said && own.includes(said.textContent)) kept = { text: said.textContent, at: presses };",
     'if (got.answer.status === 401 && read.querySelector("form[data-check-in-kept]")) {',
 )
@@ -203,21 +201,20 @@ WANTED: Final = (
     "const post = async (address, body, wanted = () => true, against = null) => {",
     "if (!wanted()) return null;",
 )
-"""Every line that names the request's check, in order: a test gives none and a stop gives
-one that always holds, so theirs always holds."""
+"""Every line that names the request's check, in order: a stop gives one that always holds."""
 THE_NEUTRAL_STATE: Final = """\
     const neutral = () => {
-      if (!remindButton || !testButton || !stopForm) return;
+      if (!remindButton || !stopForm) return;
       shows = "unknown";
+      mark("unknown");
       say(words.couldNotTell);
-      testButton.hidden = true;
-      stopForm.hidden = true;
-      remindButton.hidden = false;
+      shown(stopForm, false);
+      shown(remindButton, true);
       remindButton.textContent = words.toCheckIn;
     };
 """
-"""The neutral state, as exact text: its sentence, the test and the stop hidden, and the
-ordinary button shown under its own words, never the offer's. It is drawn whatever the part
+"""The neutral state, as exact text: the row's words and its sentence, the stop hidden,
+and the ordinary button shown under its own words, never the offer's. It is drawn whatever the part
 showed before, since it sets what the part shows to a state no answer gives."""
 ASKED: Final = (
     "const status = await within(statusAt(place.dataset.status));",
@@ -262,14 +259,12 @@ TURN: Final = (
     "turn += 1;",
     "turn += 1;",
     "turn += 1;",
-    "turn += 1;",
-    "turn += 1;",
 )
 """Every line that names the turn, in order: the status request's three, her press of
-Remind's and a test's, each at the tap and again at its answer, the superseded stop's, and
-a stop's at the tap and again at its answer, so a status asked before a press, or while it
-is on its way, is never drawn after its answer. A test's answer that comes after a newer
-press moves nothing, and neither does a stop's answer that is not a success."""
+Remind's at the tap and again at its answer, the superseded stop's, and a stop's at the tap
+and again at its answer, so a status asked before a press, or while it is on its way, is
+never drawn after its answer. A stop's answer that is not a success and comes after a newer
+press moves nothing."""
 NEUTRAL: Final = (
     "const neutral = () => {",
     "if (!status) return neutral();",
@@ -278,20 +273,17 @@ NEUTRAL: Final = (
 )
 """Every line that names the neutral state, in order."""
 SHOWING: Final = (
-    'testButton.hidden = state !== "mine";',
-    'stopForm.hidden = state !== "mine";',
-    'remindButton.hidden = state !== "other" && state !== "off";',
-    "testButton.hidden = true;",
-    "stopForm.hidden = true;",
-    "remindButton.hidden = false;",
-    "testButton.hidden = true;",
-    "stopForm.hidden = true;",
-    "testButton.hidden = true;",
-    "stopForm.hidden = true;",
+    "control.hidden = !whether;",
+    'shown(stopForm, state === "mine");',
+    'shown(remindButton, state === "other" || state === "off");',
+    "shown(stopForm, false);",
+    "shown(remindButton, true);",
+    "shown(stopForm, false);",
+    "shown(stopForm, false);",
 )
-"""Every line that shows or hides a control, in order: the test and the stop are shown only
-by a status answer that says this device; the neutral state, a refusal and a confirmed stop
-only hide them."""
+"""Every line that shows or hides a control, in order: the one place that does it, and each
+use of it. The stop is shown only by a status answer that says this device; the neutral
+state, a refusal and a confirmed stop only hide it."""
 REDRAWN: Final = (
     'if (status.enrolled) redraw(status.this_device === true ? "mine" : "other");',
     'else redraw("off");',
@@ -309,7 +301,7 @@ ASKING: Final = (
     'if (document.visibilityState === "visible") refresh();',
 )
 """Every line that names the status request, in order: the press's one recovery request,
-the one after its late success, the one after a refused test or stop, the one a successful
+the one after its late success, the one after a refused stop, the one a successful
 stop that her press of Remind came after is owed once both have ended, and the two when the
 page is shown again."""
 CODES: Final = (
@@ -345,8 +337,8 @@ BREAKS: Final = {
         "      pressing = true;\n",
     ),
     "the press not cleared when the request outlasts the wait": (
-        "        pressing = false;\n        if (owed) settled();\n",
-        "        if (owed) settled();\n",
+        "        pressing = false;\n        reveal();\n        if (owed) settled();\n",
+        "        reveal();\n        if (owed) settled();\n",
     ),
     "the turn not moved when the request settles": (
         "        waiting = false;\n        turn += 1;\n        if (answer",
@@ -392,9 +384,17 @@ BREAKS: Final = {
         "          ...(replace ? { replace: true } : {}),\n",
         "          replace: true,\n",
     ),
-    "the test shown in the neutral state": (
-        "      say(words.couldNotTell);\n      testButton.hidden = true;\n",
-        "      say(words.couldNotTell);\n      testButton.hidden = false;\n",
+    "the stop shown in the neutral state": (
+        "      say(words.couldNotTell);\n      shown(stopForm, false);\n",
+        "      say(words.couldNotTell);\n      shown(stopForm, true);\n",
+    ),
+    "the row's words kept in the neutral state": (
+        '      mark("unknown");\n      say(words.couldNotTell);\n',
+        "      say(words.couldNotTell);\n",
+    ),
+    "a press that leaves the row closed over what it says": (
+        "        pressing = false;\n        reveal();\n",
+        "        pressing = false;\n",
     ),
     "the offer shown in the neutral state": (
         "      remindButton.textContent = words.toCheckIn;\n    };\n",
@@ -446,8 +446,8 @@ BREAKS: Final = {
         "        if (!wanted()) return null;\n        const device = await named();\n",
     ),
     "a new element made for the part": (
-        "      remindButton.hidden = false;\n",
-        '      remindButton.hidden = false;\n      said.append(document.createElement("p"));\n',
+        "      shown(remindButton, true);\n",
+        '      shown(remindButton, true);\n      said.append(document.createElement("p"));\n',
     ),
     "a late success never followed": (
         "        if (answer) return;\n"
@@ -482,19 +482,9 @@ BREAKS: Final = {
         "      turn += 1;\n      presses += 1;\n      const counted = presses;\n",
         "      turn += 1;\n      const counted = presses;\n",
     ),
-    "a later test not counted": (
-        "    const test = async () => {\n      presses += 1;\n",
-        "    const test = async () => {\n",
-    ),
     "a later stop not counted": (
         "      const against = enrollment;\n      presses += 1;\n",
         "      const against = enrollment;\n",
-    ),
-    "a test that does not raise the turn": (
-        "      const counted = presses;\n"
-        "      turn += 1;\n"
-        "      const answer = await post(words.test);\n",
-        "      const counted = presses;\n      const answer = await post(words.test);\n",
     ),
     "a stop that does not raise the turn": (
         "      const remindsAtStop = reminds;\n"
@@ -503,19 +493,11 @@ BREAKS: Final = {
         "      const remindsAtStop = reminds;\n"
         "      const answer = await guarded(post(words.stop, null, () => true, against));\n",
     ),
-    "a test whose answer does not raise the turn": (
-        "      if (counted !== presses) return;\n      turn += 1;\n      say(answer.said);\n",
-        "      if (counted !== presses) return;\n      say(answer.said);\n",
-    ),
-    "a test whose superseded answer is still used": (
-        "      const answer = await post(words.test);\n      if (counted !== presses) return;\n",
-        "      const answer = await post(words.test);\n",
-    ),
     "a stop whose answer does not raise the turn": (
         "      if (reminds !== remindsAtStop) return superseded();\n"
         "      turn += 1;\n"
-        "      say(answer.said);\n",
-        "      if (reminds !== remindsAtStop) return superseded();\n      say(answer.said);\n",
+        "      reveal();\n",
+        "      if (reminds !== remindsAtStop) return superseded();\n      reveal();\n",
     ),
     "a stop whose superseded unsuccessful answer is still used": (
         "      const answer = await guarded(post(words.stop, null, () => true, against));\n"
@@ -583,8 +565,8 @@ BREAKS: Final = {
         "        if (ending) await within(ending);\n",
     ),
     "a press that ends without asking the status it is owed": (
-        "        pressing = false;\n        if (owed) settled();\n",
-        "        pressing = false;\n",
+        "        pressing = false;\n        reveal();\n        if (owed) settled();\n",
+        "        pressing = false;\n        reveal();\n",
     ),
     "a press that asked the status itself asking it again": (
         "        neutral();\n        owed = false;\n",
@@ -595,8 +577,7 @@ BREAKS: Final = {
         "          return go(words.week);\n",
     ),
     "a press's own sentence not kept": (
-        '      if (live) say(shows === "off" ? kept.text'
-        ' : words[shows === "mine" ? "on" : "other"]);\n',
+        '      if (live) say(shows === "off" ? kept.text : about(shows));\n',
         "",
     ),
     "a press's own sentence said after her next press": (
@@ -604,8 +585,7 @@ BREAKS: Final = {
         "      const live = kept.at !== -1;\n",
     ),
     "a confirmed device's sentence not said when its state was already shown": (
-        '      if (live) say(shows === "off" ? kept.text'
-        ' : words[shows === "mine" ? "on" : "other"]);\n',
+        '      if (live) say(shows === "off" ? kept.text : about(shows));\n',
         '      if (live) say(shows === "off" ? kept.text : said.textContent);\n',
     ),
     "a press's own sentence said over the neutral state": (
@@ -613,10 +593,8 @@ BREAKS: Final = {
         "      if (!known(status)) return live ? say(kept.text) : neutral();\n",
     ),
     "a press's own sentence said over a confirmed enrollment": (
-        '      if (live) say(shows === "off" ? kept.text'
-        ' : words[shows === "mine" ? "on" : "other"]);\n',
-        '      if (live) say(shows !== "unknown" ? kept.text'
-        ' : words[shows === "mine" ? "on" : "other"]);\n',
+        '      if (live) say(shows === "off" ? kept.text : about(shows));\n',
+        '      if (live) say(shows !== "unknown" ? kept.text : about(shows));\n',
     ),
     "the press's sentence outliving the first answer drawn": (
         "      kept.at = -1;\n",
@@ -676,7 +654,7 @@ def press_problems(script: str) -> list[str]:
         found = naming(lines, name)
         if found != list(expected):
             problems.append(f"{name} is named in {found!r}")
-    showing = [line for line in lines if ".hidden = " in line]
+    showing = [line for line in lines if re.search(r"\.hidden = |\bshown\((?!drawn)", line)]
     if showing != list(SHOWING):
         problems.append(f"a control is shown or hidden in {showing!r}")
     redrawn = [line for line in lines if "redraw(" in line and "const redraw" not in line]

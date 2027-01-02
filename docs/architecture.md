@@ -608,7 +608,7 @@ necessarily would. It is that the ability lives in one named seam per
 dependency instead of anywhere a future route reaches for it.
 
 The homework check-in is the one part of Blossom that sends a message itself:
-an evening reminder, or a test she asks for, to the one device she enrolled. It
+an evening reminder, or a diagnostic test, to the one device she enrolled. It
 is off by default, and on, it uses a stand-in that sends nothing unless Apple
 delivery is chosen too. The words are fixed in `blossom/web_push.py`, no model
 writes them and no tool in the registry reaches them. `ApplePushTransport` in

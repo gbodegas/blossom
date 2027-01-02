@@ -139,7 +139,7 @@ RELEASED: Final = "35e5a808574321f1736154954f428335c72d261450a677ec094dae1a82754
 rules are in a stylesheet of its own."""
 STYLESHEET: Final = TEMPLATE_PATH.parent / "static" / "blossom.css"
 """Blossom's own stylesheet, beside the templates' folder."""
-CHECK_IN_STYLE: Final = "739a7c10ccfb5a9abb2912d0e61c9a8529f0075c3c91e3082574218617124cba"
+CHECK_IN_STYLE: Final = "465a249049b54ff629fc99ff3dd85d6a5df2ef7d66e5040a0e67a1e2002aa877"
 """The SHA-256 of the check-in's own stylesheet, every rule of it pinned."""
 
 
@@ -205,7 +205,8 @@ def test_the_check_in_style_ends_with_the_cards_two_rules() -> None:
     assert style.endswith(RULES + HEADING_RULES)
     assert style.count(RULES) == 1
     assert style.count("reminders-panel") == 3
-    assert style.count("container") == 2
+    assert (RULES + HEADING_RULES).count("container") == 2
+    assert style.count("container") == 7
     assert style.count("/* The same page's heading under any way of enlarging text.") == 1
     assert style.count("/* The parent's page of the reminders") == 1
     template = (TEMPLATE_PATH / parents.TEMPLATE).read_text(encoding="utf-8")
