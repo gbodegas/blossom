@@ -19,7 +19,7 @@ import json
 import zlib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import date, datetime
-from typing import Final
+from typing import Final, NamedTuple
 
 from blossom.grades.draft import folded
 from blossom.intake import spoken_day
@@ -1607,6 +1607,17 @@ class NameQuestion:
     carries the values sent (``UNRESOLVED``) until it is answered."""
 
 
+class SavedCard(NamedTuple):
+    """What homework a card of the review is saved as: its assignment, with the Type, the school
+    instructions that apply to it and its dates, as an answer gives them, on the record."""
+
+    assignment_id: str
+    kind: str | None
+    applied: frozenset[str]
+    due: str | None
+    assigned: str | None
+
+
 @dataclasses.dataclass(frozen=True)
 class RowsShown:
     """The review's rows as the page shows them."""
@@ -1643,6 +1654,9 @@ class RowsShown:
     unselected: tuple[str, ...] = dataclasses.field(default=(), kw_only=True)
     """For each destination posted beside them (``destinations``) that no control shows selected,
     the line naming its card, and the destination's label where the page establishes one."""
+    saved_as: Mapping[str, SavedCard] = dataclasses.field(default_factory=dict, kw_only=True)
+    """Each card of this review already saved, by piece name, as the record these rows come from
+    holds its homework."""
 
     @property
     def editing(self) -> bool:
@@ -3090,6 +3104,17 @@ def rows_shown(
         held=state.held,
         progress={} if progress is None else progress,
         unselected=_unselected(state, places, labels, shown_units, destinations or {}),
+        saved_as={
+            name: SavedCard(
+                assignment_id,
+                as_saved.kind,
+                as_saved.applied,
+                as_saved.due.isoformat() if as_saved.due else None,
+                as_saved.assigned.isoformat() if as_saved.assigned else None,
+            )
+            for name, assignment_id in state.saved.items()
+            if (as_saved := state.rows.get(assignment_id)) is not None
+        },
     )
 
 

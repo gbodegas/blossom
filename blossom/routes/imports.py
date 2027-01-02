@@ -58,6 +58,7 @@ from blossom.screenshot_page import (
     NoteLine,
     PostRefused,
     RowsShown,
+    SavedCard,
     ShotOutcome,
     answer_field,
     aside_of,
@@ -107,6 +108,7 @@ from blossom.screenshot_review import (
     PIECE_DATES,
     UNJOINED,
     Corrections,
+    assignment_of,
     change_told,
     dates_key,
     dest_key,
@@ -1441,12 +1443,66 @@ def boxes_as_sent(rows: RowsShown, items: Sequence[tuple[str, str]]) -> RowsShow
 
 class ChoicesUnlike(NamedTuple):
     """Whether a post sent a choice unlike its question on the page (``shown``), one of those that
-    the answers read don't hold as posted either and that the press didn't store (``unkept``), and
-    one unlike the answer read whose question isn't on the page (``gone``)."""
+    the answers read don't hold as posted either and that the press didn't store (``unkept``),
+    one unlike the answer read whose question isn't on the page (``gone``), and one of no question
+    on the page that what the review holds or saved shows was lost (``dropped``)."""
 
     shown: bool
     unkept: bool
     gone: bool
+    dropped: bool
+
+
+def choice_dropped(post: ReviewPost, rows: RowsShown, answer: AnswerToKeep) -> bool:
+    """Whether an answer whose question isn't on the page is one the review doesn't have. An open
+    or set-aside card's answer is compared with the answers read. Those of a card already saved
+    (``RowsShown.saved_as``) went with its save, so they are compared with its homework: its
+    dates, Type, instructions and destination (``destination_dropped``). Any other answer of a
+    saved card isn't told, as the page that sent it may have shown it so, nor is a card's own Type
+    where its group's question decides the one saved. A destination counts only where this press
+    chose it."""
+    if answer.kind == "destination" and answer.subject not in post.chosen_here:
+        return False
+    names = cards_named_by(answer.subject)
+    # A row's Type names the row, and its cards may each be one day of it.
+    saved = {n: c for n, c in rows.saved_as.items() if names & {n, n.partition("|")[0]}}
+    if not saved:
+        return rows.held.get((answer.kind, answer.subject)) != answer.value
+    if answer.kind == "destination":
+        return any(destination_dropped(post, answer, card) for card in saved.values())
+    if answer.kind == "instructions":
+        chosen = frozenset(json.loads(answer.value))
+        return any(card.applied != chosen for card in saved.values())
+    if answer.kind in ("due", "assigned"):
+        return any(getattr(card, answer.kind) != answer.value for card in saved.values())
+    if answer.kind != "kind":
+        return False
+    if not answer.subject.startswith("["):
+        group = answer_field("kind", "[")
+        groups = (field.split(":", 2)[2] for field in post.asked if field.startswith(group))
+        decided = {name for subject in groups for name in cards_named_by(subject)}
+        saved = {name: card for name, card in saved.items() if name not in decided}
+    return any(card.kind != answer.value for card in saved.values())
+
+
+def cards_named_by(subject: str) -> set[object]:
+    """The cards, or the row, an answer's subject names, beside what else it holds."""
+    named = json.loads(subject) if subject.startswith("[") else [subject]
+    return {n for part in named for n in (part if isinstance(part, list) else [part])}
+
+
+def destination_dropped(post: ReviewPost, answer: AnswerToKeep, card: SavedCard) -> bool:
+    """Whether the destination this press chose for a card isn't where it was saved. The record
+    doesn't tell a new assignment's slot, so a new one counts only where the card was saved to an
+    assignment its page offered, or where its page showed another new one chosen."""
+    chosen = assignment_of(json.loads(answer.value))
+    if chosen is not None:
+        return card.assignment_id != chosen
+    offered = post.asked.get(answer_field("destination", answer.subject), ())
+    shown = post.shown_chosen.get(answer.subject)
+    return card.assignment_id in {assignment_of(json.loads(value)) for value in offered} or (
+        shown is not None and assignment_of(json.loads(shown)) is None
+    )
 
 
 def choices_unlike(
@@ -1510,7 +1566,11 @@ def choices_unlike(
         or rows.held.get((answer.kind, answer.subject)) != answer.value
         for field in here.difference(stored)
     )
-    return ChoicesUnlike(bool(here), unkept, bool(lost - here))
+    dropped = any(
+        choice_dropped(post, rows, posted[field])
+        for field in (lost - here).intersection(posted).difference(stored)
+    )
+    return ChoicesUnlike(bool(here), unkept, bool(lost - here), dropped)
 
 
 async def unshown_with_typing(
@@ -3266,6 +3326,19 @@ def counts_then(line: str) -> str:
     return f"{found['counts']} At the time of this save, {left} {items} still needed checking."
 
 
+def counts_to_finish(line: str, rows: RowsShown) -> str:
+    """A save's counts beside the line that an assignment it ticked is saved already, which needs
+    finishing here and no check: what was left is said as left to finish, or to check or finish
+    where that is more than the groups on the page saved already (``UnitShown.already_saved``)
+    account for. Any other line, and counts that left nothing, as it is."""
+    found = COUNTS_WITH_SOME_LEFT.fullmatch(line)
+    if found is None:
+        return line
+    finishing = sum(len(unit.unit.split("+")) for unit in rows.units if unit.already_saved)
+    what = "finish" if int(found["left"]) <= finishing else "check or finish"
+    return f"{found['counts']} {found['left']} left to {what} here."
+
+
 def ended_lines(lines: Iterable[str], *, saved: bool) -> list[str]:
     """A press's lines as an ended review's page says them (``ENDED_SAID``). The changed line
     of a homework transaction that didn't commit says that no homework was saved; beside a
@@ -4544,13 +4617,11 @@ async def with_typing(
         latest = answers_said_lost[-1] if answers_said_lost else rows.held
         unlike = unlike or tick_beyond_progress(after, post, rows.progress, latest)
         carried = [PAGE_SAID["not_carried"]] if uncarried or unlike else []
-        if (
-            stores_none
-            and not carried
-            and not unkept_said
-            and choices_unlike(post, rows, no_date_read, stored_here).unkept
-        ):
-            carried = [PRESS_SAID["choices_not_kept"]]
+        if stores_none and not carried and not unkept_said:
+            unlike_here = choices_unlike(post, rows, no_date_read, stored_here)
+            told_dropped = PRESS_SAID["not_kept_for_saved"] in pressed
+            if unlike_here.unkept or (unlike_here.dropped and not told_dropped):
+                carried = [PRESS_SAID["choices_not_kept"]]
         told = [*done, *stored]
         return await no_form_with_typing(
             request,
@@ -4563,6 +4634,8 @@ async def with_typing(
             behind=True,
             saved_exactly=saved_exactly,
         )
+    if rows is not None and PRESS_SAID["saved_already"] in lines:
+        done = [counts_to_finish(line, rows) for line in done]
     moved = not current and status in (409, 422, 503) and own is None
     if moved and not refused_with_choices and rows is not None:
         unlike_here = choices_unlike(post, rows, no_date_read, stored_here)

@@ -208,6 +208,8 @@ class ReviewPost:
     it (``READY_WHOLE`` or ``READY_ASKING``)."""
     shown_chosen: Mapping[str, str] = dataclasses.field(default_factory=dict)
     """The destination its page signed as shown chosen, by piece name."""
+    asked: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+    """Each question its page signed as asked, by its field, with the values it offered."""
     held_back: frozenset[str] = frozenset()
     """The cards, by piece name, of each group this Save selected and did not write, and each card
     a destination was chosen for on this Save: nothing is written or stored for them, and the page
@@ -883,6 +885,11 @@ def read_review(
         needed=folded.needed,
         both=folded.both,
         conflicted=conflicted,
+        asked={
+            name: tuple(sorted(values))
+            for name, values in offered.items()
+            if name.startswith("answer:")
+        },
         choices={
             **_posted_choices(offered, chosen, rest),
             **{name: () for name in (*twice, *left_open) if name.startswith("answer:")},
