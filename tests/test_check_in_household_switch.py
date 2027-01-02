@@ -58,9 +58,10 @@ WEEK = "/student/due-this-week"
 HOME = "/student/check-in"
 SIGNED = re.compile(
     r"blossom_household=(?:STUDENT|PARENT):\d+:[0-9a-f]{64}; "
-    r"HttpOnly; Max-Age=2592000; Path=/; SameSite=lax"
+    r"HttpOnly; Max-Age=34560000; Path=/; SameSite=lax"
 )
-"""The sign-in cookie as a household's server sets it over plain HTTP, whole."""
+"""Her sign-in cookie as a household's server sets it over plain HTTP, whole: kept by the
+browser for 400 days, while the server ends her sign-in after a month without use."""
 CLEARED = re.compile(
     r'blossom_household=""; '
     r"expires=[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT; "

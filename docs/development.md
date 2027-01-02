@@ -551,7 +551,10 @@ parent's opens her week and the family review, and a signed-in student who
 opens the family review is told it is a parent's page. A sign-in is a cookie
 signed with a secret Blossom makes once and keeps beside the database, in
 `household.secret` under the same guard as the database, so a restart keeps
-everyone signed in; a device stays signed in for a month or until "Sign out".
+everyone signed in. A parent's device stays signed in for a month. Hers stays
+signed in until a month goes by without it being used: a second cookie beside
+her sign-in says when the device was last used, at most once an hour, and
+counts only with that sign-in. "Sign out" ends either.
 If that file is ever short or altered, the start stops and names it: delete
 it, start again, and everyone signs in once more.
 
@@ -563,14 +566,17 @@ not start the count over, other devices are not affected, and nothing typed
 is kept.
 
 If her sign-in expires before she saves an update, Blossom sends her to
-sign in. The update is not saved, and the note she typed is not kept through
-the sign-in; after signing in, she enters the update again. A parent signed
+sign in, and the sign-in page says "You were signed out, so that wasn't
+saved. Sign in, then do it again." The update is not saved, and the note she
+typed is not kept through the sign-in; after signing in, she enters the
+update again. A parent's form that meets an expired sign-in is answered the
+same way. A parent signed
 in sees her updates on her page and cannot make one in her name. Her device
 cannot mark a check: the gate answers it 403 on the family page's paths. An
 update saved from an assignment's details meets an expired sign-in the same
 way as one saved from a card. So does a homework note: one written or changed
-after the sign-in expired is not saved, and its words are not kept through the
-sign-in, so she writes it again.
+after the sign-in expired is not saved, the sign-in page says so, and its
+words are not kept through the sign-in, so she writes it again.
 
 If a passphrase may have been seen, change it in `.env` and restart: every
 device signed in with it is signed out, the other person's devices stay

@@ -87,6 +87,9 @@ TRIAL_COOKIE = "__Host-blossom_trial"
 """The name of the sign-in cookie on a check-in trial copy. The prefix makes a browser keep
 it only when it is marked secure, has the path ``/`` and names no domain, so it is sent to
 the trial copy's own host over TLS and nowhere else."""
+LAST_USED_SUFFIX = "_used"
+"""What follows a sign-in cookie's name in the name of the cookie that says when her device
+was last used."""
 
 YES_VALUES = frozenset({"1", "true", "yes", "on"})
 NO_VALUES = frozenset({"0", "false", "no", "off"})
@@ -305,6 +308,13 @@ class Settings:
         """The name of the one cookie a sign-in is read from: the trial's own while the
         check-in trial is on, the household's otherwise."""
         return TRIAL_COOKIE if self.check_in_trial else HOUSEHOLD_COOKIE
+
+    @property
+    def last_used_cookie(self) -> str:
+        """The name of the cookie that says when her device was last used, beside her
+        sign-in cookie and named after it, so a trial copy's keeps the prefix its name
+        requires."""
+        return f"{self.sign_in_cookie}{LAST_USED_SUFFIX}"
 
     @property
     def sign_in_cookie_secure(self) -> bool:

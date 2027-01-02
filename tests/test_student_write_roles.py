@@ -1422,7 +1422,7 @@ def test_the_gate_answers_before_any_route_and_never_reaches_the_copy(
             assert answer.text == "This request must come from the same origin."
         return
     assert page.status_code == 303
-    assert page.headers["location"] == "/sign-in"
+    assert page.headers["location"] == "/sign-in?unsaved=1"
     assert call.status_code == 401
 
 
@@ -2201,7 +2201,7 @@ def test_a_turn_in_press_from_elsewhere_or_with_no_sign_in_keeps_nothing(
         assert answer.text == "This request must come from the same origin."
     else:
         assert answer.status_code == 303
-        assert answer.headers["location"] == "/sign-in"
+        assert answer.headers["location"] == "/sign-in?unsaved=1"
 
 
 @pytest.mark.parametrize("press", TURN_IN_PRESSES)

@@ -102,7 +102,7 @@ def test_without_a_sign_in_a_browser_is_sent_to_sign_in_and_a_call_is_told_401(
     assert page.headers["location"] == "/sign-in?next=%2Fstudent%2Fdue-this-week"
     assert call.status_code == 401
     assert form.status_code == 303
-    assert form.headers["location"] == "/sign-in"
+    assert form.headers["location"] == "/sign-in?unsaved=1"
     assert posted_call.status_code == 401
     assert theirs.status_code == 303
     assert stylesheet.status_code == 200

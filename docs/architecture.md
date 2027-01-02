@@ -21,7 +21,17 @@ parent's opens all three. A sign-in is a cookie signed with a keyed hash from
 the standard library under a key per person, drawn from a secret kept beside
 the database and that person's passphrase, so nothing here needs a library
 or a service, a cookie made elsewhere is refused, and a changed passphrase
-signs that person out. Wrong passphrases are counted per device and answered
+signs that person out. A parent's sign-in ends a month after it was made.
+Hers ends when a month goes by without use: the sign-in cookie is set once,
+at the sign-in, and a second cookie, signed under her key for that exact
+sign-in, holds the time her device was last used. The gate writes it on an
+answer to a page or a form of hers, at most once an hour, and a call a script
+makes in the background writes nothing. That cookie names no one and counts
+only beside the sign-in it was signed for, so an answer that arrives after
+"Sign out", or after someone else has signed in on the device, signs nobody
+in. Nothing about a sign-in is stored on the server. A browser's form that
+meets no sign-in is sent to the sign-in page, which says that it wasn't
+saved. Wrong passphrases are counted per device and answered
 with a wait past ten. With neither passphrase set the gate stands open, which
 the tests and the sample rely on. Open or not, the gate turns away any request
 that would change something and does not name this server as where it came

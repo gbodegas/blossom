@@ -1882,7 +1882,7 @@ def test_a_parent_signed_in_reads_her_update_and_cannot_make_one(tmp_path: pathl
         history = state_of(client).project_state.student_reports(ESSAY)
 
     assert anonymous.status_code == 303
-    assert anonymous.headers["location"] == "/sign-in"
+    assert anonymous.headers["location"] == "/sign-in?unsaved=1"
     assert "No student update yet. Sign in as the student to update." in parent_card
     assert OFFERED not in parent_card
     assert refused.status_code == 403

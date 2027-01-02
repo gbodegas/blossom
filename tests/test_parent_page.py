@@ -2316,7 +2316,7 @@ def test_a_family_press_refused_at_the_door_reads_and_starts_no_run(
 
     assert pressed.status_code in {303, 403}
     if who == "signed out":
-        assert pressed.headers["location"] == "/sign-in"
+        assert pressed.headers["location"] == "/sign-in?unsaved=1"
     else:
         assert pressed.status_code == 403
     assert looked == []
