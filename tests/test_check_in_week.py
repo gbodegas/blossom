@@ -21,6 +21,7 @@ from blossom.settings import (
     PARENT_PASSPHRASE_VARIABLE,
     SAMPLE_VARIABLE,
     STUDENT_PASSPHRASE_VARIABLE,
+    TEMPLATE_PATH,
 )
 from blossom.stores.check_in import CheckInStore, device_id_of
 from blossom.stores.check_in_saves import CheckInSaves, SaveWritten
@@ -54,8 +55,12 @@ ENDPOINT = "https://web.push.apple.com/MadeUpSubscriptionSentinel8"
 DEVICE = {routes.DEVICE_HEADER: device_id_of(ENDPOINT)}
 """The header the enrolled device's script names itself with."""
 WAITING = "Time for your check-in"
-START = "Start"
+START = one_word("Start check-in")
 FINISH = one_word("Finish check-in")
+LINK = r'<a class="check-in-button filled" href="([^"]+)"><span>(.*?)</span><svg [^>]*>'
+"""The card's link: where it goes and its words, before the arrow drawn after them."""
+FLOWER = "/static/check-in-lotus.svg"
+"""The drawing behind the words of the card."""
 KEY = "k" * 43
 """A well-formed save key."""
 TABLES = (
@@ -204,9 +209,7 @@ def card_link(markup: str) -> tuple[str, str] | None:
     if 'class="check-in-card"' not in markup:
         return None
     assert WAITING in words(markup)
-    links = re.findall(
-        r'<a class="check-in-button filled" href="([^"]+)"><span>(.*?)</span></a>', markup
-    )
+    links = re.findall(LINK, markup)
     assert len(links) == 1, markup
     assert "<form" not in markup
     assert "<button" not in markup
@@ -328,3 +331,20 @@ def test_the_reminder_and_the_badge_never_count_a_row_that_is_only_kept() -> Non
     assert (after["pending"], after["badge"]) == (True, 0)
     assert sends_after != SEND
     assert other_device["badge"] == 0
+
+
+def test_the_cards_flower_is_blossoms_own_drawing_and_the_styles_only_address() -> None:
+    """The check-in's stylesheet names one address, the flower behind the card's words. It is
+    served from Blossom itself as a plain drawing, with no script, no text and no address of
+    its own, and the page's markup, which a screen reader reads, never names it."""
+    style = (TEMPLATE_PATH / "check_in.css").read_text(encoding="utf-8")
+    assert set(re.findall(r"url\(([^)]*)\)", style)) == {f'"{FLOWER}"'}
+    with running(MATH) as client:
+        served = client.get(FLOWER)
+        page = client.get(WEEK, headers=PAGE).text
+    assert served.status_code == 200
+    assert served.headers["content-type"].startswith("image/svg+xml")
+    for never in ("<script", "<text", "<title", "href", "url(http", "onload", "<image"):
+        assert never not in served.text, never
+    assert FLOWER not in page
+    assert page.count("<svg ") == page.count(' aria-hidden="true" focusable="false">') == 3

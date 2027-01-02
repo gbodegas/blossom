@@ -78,17 +78,16 @@ ROUTES = (
 """Every address the trial adds, with its method."""
 CARD_PRESSES = ("page", "save", "outcome", "stop-save")
 """The addresses a card's own form is sent to, under the check-in's own."""
-GUARDS = (
+GUARD = (
     '{% if check_in is defined and check_in %}{% with part = "top" %}'
-    '{% include "student_check_in.html" %}{% endwith %}{% endif %}',
-    '{% if check_in is defined and check_in %}{% with part = "reminders" %}'
-    '{% include "student_check_in.html" %}{% endwith %}{% endif %}',
+    '{% include "student_check_in.html" %}{% endwith %}{% with part = "reminders" %}'
+    '{% include "student_check_in.html" %}{% endwith %}{% endif %}'
 )
-"""The two guarded lines her week's template includes the check-in by, whole."""
+"""The one guarded line her week's template includes the check-in's two parts by, whole."""
 WEEK_TEMPLATE_WITHOUT_THE_GUARDS = (
     "235ddb6a9130714064559b8f0d45dca4a0ae19e8534baffbdb856167160458d9"
 )
-"""The SHA-256 of her week's template with the two guarded lines taken out."""
+"""The SHA-256 of her week's template with the guarded line taken out."""
 NEW_MARKUP = ("check-in", "check_in", "Reminders", "reminders", "Remind me", "script.js")
 """Ids, classes, words and tags only the trial writes."""
 TABLES = (
@@ -598,7 +597,12 @@ def test_a_parent_and_no_sign_in_reach_none_of_it_and_another_origin_is_refused(
     listed = sheet(hers.get(HOME, headers=PAGE), routes.ALL_GOOD).sent
     before = everything_kept(hers)
     parent = device(hers.app, THEIRS)
-    assert one_word("Time for your check-in") not in parent.get(WEEK, headers=PAGE).text
+    for address in (WEEK, f"{WEEK}?check_in=stopped"):
+        theirs = parent.get(address, headers=PAGE)
+        assert theirs.status_code == 200
+        assert one_word("Time for your check-in") not in theirs.text
+        for never in ("reminders-row", 'id="reminders"', "todays-check-in", "script.js"):
+            assert never not in theirs.text, never
     nobody = device(hers.app, None)
     for method, path in ROUTES:
         if path.endswith((".js", ".css")):
@@ -667,19 +671,17 @@ def test_with_the_flag_off_no_address_of_it_answers_and_no_page_shows_it() -> No
 
 def test_with_the_flag_off_her_weeks_template_renders_as_it_does_without_the_guards() -> None:
     """With the trial off a page's bytes are what they are without it. Two facts pin that for
-    her week, and either fails if a guard leaks one byte. The template with the two guarded
-    lines taken out, each matched whole, is byte for byte the template without the trial, by
+    her week, and either fails if a guard leaks one byte. The template with the guarded
+    line taken out, matched whole, is byte for byte the template without the trial, by
     its SHA-256; update that constant only with an edit to the template that is not the
-    trial's. And each guarded line renders as nothing at all, in the application's own
+    trial's. And the guarded line renders as nothing at all, in the application's own
     template environment, when ``check_in`` is not handed to the page or is ``None``."""
     folder = pathlib.Path(page_templates().env.loader.searchpath[0])  # type: ignore[union-attr]
     source = (folder / "student_due_this_week.html").read_text(encoding="utf-8")
-    for guard in GUARDS:
-        assert source.count(guard) == 1
-        source = source.replace(guard, "")
+    assert source.count(GUARD) == 1
+    source = source.replace(GUARD, "")
     assert not re.search("check.in", source)
     assert hashlib.sha256(source.encode("utf-8")).hexdigest() == WEEK_TEMPLATE_WITHOUT_THE_GUARDS
     environment: Environment = page_templates().env
-    for guard in GUARDS:
-        assert environment.from_string(f"a\n  {guard}\n  b").render() == "a\n  \n  b"
-        assert environment.from_string(f"a{guard}b").render(check_in=None) == "ab"
+    assert environment.from_string(f"a\n  {GUARD}\n  b").render() == "a\n  \n  b"
+    assert environment.from_string(f"a{GUARD}b").render(check_in=None) == "ab"

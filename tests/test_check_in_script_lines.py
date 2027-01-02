@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Gerardo Bodegas Martinez
-"""Tests of the check-in's script on her week as pinned text: which lines name the three
+"""Tests of the check-in's script on her week as pinned text: which lines name the two
 reminder controls, that the script presses nothing itself, that each sentence it says
 takes the place of the one before, that a page coming back into view asks the status
 again, what a stop the server confirms does, also when her press of Remind came after it,
@@ -16,29 +16,23 @@ from blossom.routes import check_in as routes
 
 CONTROLS: Final = (
     'const remindButton = document.getElementById("remind-me");',
-    'const testButton = document.getElementById("send-test");',
     'const stopForm = document.getElementById("stop-reminders");',
     'let shows = remindButton && !remindButton.hidden ? "off" : "";',
-    "if (!remindButton || !testButton || !stopForm || state === shows) return;",
-    'testButton.hidden = state !== "mine";',
-    'stopForm.hidden = state !== "mine";',
-    'remindButton.hidden = state !== "other" && state !== "off";',
+    "if (!remindButton || !stopForm || state === shows) return;",
+    'shown(stopForm, state === "mine");',
+    'shown(remindButton, state === "other" || state === "off");',
     'if (state === "other") remindButton.textContent = words.instead;',
     'if (state === "off") remindButton.textContent = words.toCheckIn;',
-    "if (!remindButton || !testButton || !stopForm) return;",
-    "testButton.hidden = true;",
-    "stopForm.hidden = true;",
-    "remindButton.hidden = false;",
+    "if (!remindButton || !stopForm) return;",
+    "shown(stopForm, false);",
+    "shown(remindButton, true);",
     "remindButton.textContent = words.toCheckIn;",
-    "testButton.hidden = true;",
-    "stopForm.hidden = true;",
-    "testButton.hidden = true;",
-    "stopForm.hidden = true;",
+    "shown(stopForm, false);",
+    "shown(stopForm, false);",
     'if (remindButton) remindButton.addEventListener("click", remind);',
-    'if (testButton) testButton.addEventListener("click", test);',
     'if (stopForm) stopForm.addEventListener("submit", stop);',
 )
-"""Every line of the script that names one of the three reminder controls, in order: no
+"""Every line of the script that names one of the two reminder controls, in order: no
 other line shows, hides or presses one."""
 SAY: Final = """\
     const say = (text) => {
@@ -84,12 +78,11 @@ THE_STOP: Final = """\
     // answer that comes later changes it. The request joins the guard in the
     // same step, before this device's headers are made. A stop's answer that
     // is not a success, a refusal among them, and comes after a newer press
-    // of Remind, Send a test or Stop changes nothing. A successful one is
-    // carried through unless her press of Remind came after it, which is
-    // checked when the answer comes, just before this device's subscription
-    // is ended and once that settles. From the first check that finds one,
-    // the stop says and unsubscribes nothing more, clears no badge and stays
-    // on the page.
+    // of Remind or Stop changes nothing. A successful one is carried through
+    // unless her press of Remind came after it, which is checked when the
+    // answer comes, just before this device's subscription is ended and once
+    // that settles. From the first check that finds one, the stop says and
+    // unsubscribes nothing more, clears no badge and stays on the page.
     const stop = async (event) => {
       event.preventDefault();
       const against = enrollment;
@@ -101,11 +94,12 @@ THE_STOP: Final = """\
       if (counted !== presses && !answer.ok) return;
       if (reminds !== remindsAtStop) return superseded();
       turn += 1;
+      reveal();
       say(answer.said);
       if (answer.refused) afterRefusal();
       if (!answer.ok) return;
-      testButton.hidden = true;
-      stopForm.hidden = true;
+      mark("off");
+      shown(stopForm, false);
       try {
         const mine = await subscription();
         if (reminds !== remindsAtStop) return superseded();
@@ -118,24 +112,24 @@ THE_STOP: Final = """\
       go(words.stopped);
     };
 """
-"""The Stop press, as exact text with the comment over it and the two functions it uses
-over that: counted among her presses first and moving the turn at the tap and again at its
-answer, before anything is said or the subscription is ended, so a status asked before it
-or while it is on its way is never drawn after its answer; an answer that is not a success
-and comes after a newer press is left alone; and a stop the server confirms hides both
-controls before this device's subscription is ended, then clears the badge and goes to the
-stopped page. A confirmed stop that her press of Remind came after, checked when its answer
-comes, just before the unsubscribe and once that settles, moves the turn and ends nothing
-more: once both have ended, the status is asked one time, unless her press ended after the
-stop's answer and asked it or went to her week, and a sentence of the press's own on the
-part is kept with the count of her presses then, while what the part shows and its buttons
-stay as they are. The first eligible answer after both have ended, the last asked with no
-press on its way, uses that sentence up, and only while no press of hers came since it was
-kept: with none enrolled the sentence stays; a confirmed device draws its state's sentence;
-no answer leaves the neutral state; later answers never bring it back. Every Stop request
-and every unsubscribe in progress is kept in one guard that settles once all of them have,
-either way, and is cleared only by the last one added. A Stop request joins it in the same
-step as the press, and names the enrollment read at the tap, before anything is awaited."""
+"""The Stop press, as exact text with the comment over it and the two functions it uses over
+that: counted among her presses first and moving the turn at the tap and again at its answer,
+before anything is said or the subscription is ended, so a status asked before it or while it
+is on its way is never drawn after its answer; an answer that is not a success and comes after
+a newer press is left alone; and a stop the server confirms opens the row, says reminders are
+off on it and hides Stop before this device's subscription is ended, then clears the badge and
+goes to the stopped page. A confirmed stop that her press of Remind came after, checked when
+its answer comes, just before the unsubscribe and once that settles, moves the turn and ends
+nothing more: once both have ended, the status is asked one time, unless her press ended after
+the stop's answer and asked it or went to her week, and a sentence of the press's own on the
+part is kept with the count of her presses then, while what the part shows and its buttons stay
+as they are. The first eligible answer after both have ended, the last asked with no press on
+its way, uses that sentence up, and only while no press of hers came since it was kept: with
+none enrolled the sentence stays; a confirmed device draws its state's sentence; no answer
+leaves the neutral state; later answers never bring it back. Every Stop request and every
+unsubscribe in progress is kept in one guard that settles once all of them have, either way,
+and is cleared only by the last one added. A Stop request joins it in the same step as the
+press, and names the enrollment read at the tap, before anything is awaited."""
 ENDING: Final = (
     "let ending = null;",
     "if (ending && !(await within(ending))) return say(words.failed);",
@@ -203,9 +197,16 @@ BREAKS: Final = {
         "      showBadge(0);\n      go(words.week);\n    };\n",
     ),
     "a confirmed stop leaving the controls shown": (
-        "      if (!answer.ok) return;\n      testButton.hidden = true;\n"
-        "      stopForm.hidden = true;\n      try {\n",
-        "      if (!answer.ok) return;\n      try {\n",
+        '      mark("off");\n      shown(stopForm, false);\n      try {\n',
+        '      mark("off");\n      try {\n',
+    ),
+    "a confirmed stop leaving the row's words": (
+        '      mark("off");\n      shown(stopForm, false);\n',
+        "      shown(stopForm, false);\n",
+    ),
+    "a stop that leaves the row closed over what it says": (
+        "      reveal();\n      say(answer.said);\n",
+        "      say(answer.said);\n",
     ),
     "a newer press of Remind not checked when the stop's answer comes": (
         "      if (counted !== presses && !answer.ok) return;\n"
@@ -313,14 +314,14 @@ def lines_of(script: str) -> list[str]:
 
 
 def line_problems(script: str) -> list[str]:
-    """What is wrong with a script's text against these pins. Empty when the three controls
+    """What is wrong with a script's text against these pins. Empty when the two controls
     are named in the pinned lines alone, nothing is clicked by the script, the guard of the
     Stop requests and unsubscribes, the function that adds to it, the enrollment a status
     answer gave and the one a press was made against are each named in their pinned lines
     alone, and each pinned block stands exactly once."""
     lines = lines_of(script)
     problems = []
-    naming = [line for line in lines if re.search(r"\b(remindButton|testButton|stopForm)\b", line)]
+    naming = [line for line in lines if re.search(r"\b(remindButton|stopForm)\b", line)]
     if naming != list(CONTROLS):
         problems.append(f"the controls are named in {naming!r}")
     if ".click(" in "\n".join(lines):
@@ -345,12 +346,12 @@ def line_problems(script: str) -> list[str]:
 
 
 def test_the_script_holds_the_pinned_lines_of_her_weeks_reminders() -> None:
-    """Closed world, as exact text: the three reminder controls are named only in the
+    """Closed world, as exact text: the two reminder controls are named only in the
     listed lines, the script presses nothing, a sentence said replaces the one before, a
-    page shown again or back in view asks the status, and a confirmed stop hides both
-    controls before the subscription is ended and goes to the stopped page."""
+    page shown again or back in view asks the status, and a confirmed stop hides
+    Stop before the subscription is ended and goes to the stopped page."""
     assert line_problems(routes.SCRIPT_FILE.read_text(encoding="utf-8")) == []
-    stop = THE_STOP.index("stopForm.hidden = true;")
+    stop = THE_STOP.index("shown(stopForm, false);")
     assert THE_STOP.index("if (!answer.ok) return;") < stop
     assert stop < THE_STOP.index("await subscription()")
 

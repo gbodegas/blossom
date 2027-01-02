@@ -943,8 +943,8 @@ or started, no check-in table is made, no mark file is examined, read or
 written, and check-in data a database already holds stays exactly as it is,
 for any number of starts.
 
-A message, which is a reminder or a test she asks for, has one of three
-delivery modes:
+A message, which is a reminder or a diagnostic test that no page offers, has
+one of three delivery modes:
 
 | Mode | On the household's server | In the trial, on a sample week |
 |---|---|---|

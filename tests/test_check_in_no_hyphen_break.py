@@ -33,18 +33,19 @@ DRAWN: Final = {
     ),
     WEEK: (
         '<h2 id="check-in-waiting">{{ whole(check_in.card.title) }}</h2>',
-        "<span>{{ whole(check_in.card.reads) }}</span></a>",
-        '<p class="note" id="check-in-line">{{ whole(check_in.not_possible) }}</p>',
+        '"><span>{{ whole(check_in.card.reads) }}</span>{% call drawing(',
+        "<span>{{ whole(check_in.not_possible) }}</span></p>",
     ),
 }
 """Every place a template writes words that can hold the word, as the template writes it:
 the heading, the lines under it, the line of a homework named apart and the button under
 the list; the title and link of her week's card and its line when no check-in is possible.
-The button and the link lay their contents out in a row, so each holds its words in one
-plain span, which keeps them one run of text."""
+The button, the link and the line lay their contents out in a row, so each holds its words
+in one plain span, which keeps them one run of text."""
 
 SPANNED: Final = {
     routes.CARD_TITLE,
+    routes.START,
     routes.NOT_POSSIBLE,
     routes.FINISH,
     routes.OTHER_DAY_SAVED,

@@ -372,6 +372,22 @@ OFF: Final = "Reminders are off for this device."
 COULD_NOT_TELL: Final = "We couldn't tell if reminders are on."
 """What her week's script says when a status request or her Remind me press leaves it not
 known whether reminders are on: it claims neither on nor off."""
+ROW_SAYS: Final = {
+    "mine": "On this device",
+    "other": "On another device",
+    "off": "Off",
+    "unconfirmed": "On for a phone",
+    "unknown": "Status unknown",
+}
+"""The few words her week's closed Reminders row says, by what is known: this device is the
+enrolled one, another is, none is, one is and the status has not said which, or nothing."""
+ROW_ABOUT: Final = {
+    "mine": "You can still check in if you turn reminders off.",
+    "other": "Switching moves reminders here. Your other device will stop getting them.",
+    "off": "You can get reminders on this device.",
+}
+"""What the open row says over its button, by what the status answered. With none enrolled
+it is said only on a device that can be enrolled; any other is told what it needs first."""
 DENIED: Final = "Reminders are off. To turn them on, allow notifications for Blossom in Settings."
 HOME_SCREEN: Final = "To get reminders, add Blossom to your Home Screen and open it from there."
 DID_NOT_GO_THROUGH: Final = "That did not go through. Try again."
@@ -432,7 +448,7 @@ DROPPED: Final = (
 )
 
 CARD_TITLE: Final = "Time for your check-in"
-START: Final = "Start"
+START: Final = "Start check-in"
 """What the link of her week's card reads while a rule lists a row."""
 NOT_POSSIBLE: Final = "Check-in not possible"
 CHECKED_IN_AT: Final = "Checked in at {time}."
@@ -1649,7 +1665,7 @@ def week_card(state: ApplicationState, found: Evaluation) -> dict[str, object]:
     check-in is pending, that a check-in is not possible, or the time and the way to the
     list once she is checked in. The card's one link opens the list and records nothing.
     It reads "Finish check-in" when every row is on the list only because a save of today
-    keeps it there, and "Start" otherwise."""
+    keeps it there, and "Start check-in" otherwise."""
     record = found.record
     reads = FINISH if found.check_in.only_kept else START
     return {
@@ -1672,9 +1688,10 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
     """The check-in's part of her week, from an evaluation made as the page is drawn: the
     card while a check-in is pending, the time and the way to the list once she is
     checked in, that a check-in is not possible when no row can be read, and the reminders
-    part. Send me a test and Stop reminders are always drawn hidden, for the page's script
-    to show; the remind button is drawn hidden while a device is enrolled, and only then is
-    the Stop form for a page without scripts drawn. The part carries the sentences the
+    part. Stop reminders is always drawn hidden, for the page's script to show; the remind
+    button is drawn hidden while a device is enrolled, and only then is the Stop form for a
+    page without scripts drawn. The part is drawn open only when the address says what a
+    press of Stop came to. It carries the sentences the
     script says of the reminders; the others it says come in the server's answers. A kept
     signing key that cannot be read back raises ``StoredValueUnreadable``, carrying none
     of its text."""
@@ -1696,6 +1713,9 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
             "enrolled": found.device is not None,
             "said": OFF if asked == STOPPED_MARK else HOME_SCREEN,
             "not_stopped": NOT_STOPPED if asked == NOT_STOPPED_MARK else None,
+            "open": asked in {STOPPED_MARK, NOT_STOPPED_MARK},
+            "row": ROW_SAYS,
+            "about": ROW_ABOUT,
             "unconfirmed": ON_FOR_A_PHONE,
             "on": ON,
             "other": OTHER_DEVICE,
@@ -1707,7 +1727,6 @@ def her_week(request: Request, state: ApplicationState, today: date) -> Mapping[
             "not_enrolled": NOT_ENROLLED,
             "public_key": "" if signing is None else public_key_text(signing),
             "remind": f"{HOME}/remind",
-            "test": f"{HOME}/test",
             "stop": f"{HOME}/stop",
             "stopped": address(WEEK_PAGE, check_in=STOPPED_MARK),
             "week": WEEK_PAGE,
@@ -2323,8 +2342,8 @@ async def stop(request: Request, state: State) -> Response:
 
 @hers.post("/test", include_in_schema=False)
 async def send_test(request: Request, state: State) -> JSONResponse:
-    """Her "Send me a test" press: one test message, with no badge, at most once a minute,
-    and only from the enrolled device, which the page's script names in a header.
+    """One test message, with no badge, at most once a minute, and only from the enrolled
+    device, named in a header. No page of hers offers it: it is kept for a diagnosis.
     With no device enrolled it says reminders are off, 409; from any other device, or one
     that names none, 403, before the minute is looked at; within a minute of the last, 429.
     Otherwise the answer says Apple accepted the test, refused it, or that Blossom could

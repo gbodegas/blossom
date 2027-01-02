@@ -1,0 +1,40 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Gerardo Bodegas Martinez -->
+<svg width="192" height="162" viewBox="0 0 192 162" xmlns="http://www.w3.org/2000/svg" fill="none" preserveAspectRatio="xMaxYMax meet">
+<defs>
+ <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#ffedba"/><stop offset="1" stop-color="#ffceb0"/></linearGradient>
+ <linearGradient id="water" x2=".16" y2="1"><stop stop-color="#add5e9"/><stop offset="1" stop-color="#d4e9f5"/></linearGradient>
+ <linearGradient id="pink" x2=".24" y2="1"><stop stop-color="#ffe2e9"/><stop offset=".55" stop-color="#ffbacd"/><stop offset="1" stop-color="#ed8ba9"/></linearGradient>
+ <linearGradient id="light" x2="0" y2="1"><stop stop-color="#fff2f4"/><stop offset="1" stop-color="#ffabc1"/></linearGradient>
+ <linearGradient id="leaf" x2=".15" y2=".97"><stop stop-color="#a5d8ce"/><stop offset="1" stop-color="#70b8b5"/></linearGradient>
+ <linearGradient id="edge"><stop stop-color="white" stop-opacity="0"/><stop offset=".46" stop-color="white"/></linearGradient>
+ <mask id="fade"><path fill="url(#edge)" d="M0 0H192V162H0Z"/></mask>
+</defs>
+<g mask="url(#fade)">
+ <circle cx="142" cy="61" r="47" fill="#fff7dc" opacity=".52"/><circle cx="142" cy="61" r="36" fill="url(#sun)"/>
+ <g fill="#fff" opacity=".86"><path d="M41 49c1-4 4-7 11-7 1-8 14-10 18-3 4-1 9 0 10 6h9a2 2 0 0 1 0 4Z"/><path d="M149 54a7 7 0 0 1 8-5 11 11 0 0 1 17-5q3-2 9 1 5 1 7 9Z"/></g>
+ <path d="M0 102Q43 76 66 74T117 82Q154 85 192 61V115H0Z" fill="#b2cde3"/>
+ <path d="M44 107Q79 86 107 88C151 92 160 69 192 78V108Z" fill="#7fa8c3"/>
+ <path d="M0 97C30 105 74 88 100 93Q161 99 192 91V162H0Z" fill="url(#water)"/>
+ <g stroke="#f8fcfe" stroke-width="2" stroke-linecap="round"><path d="M43 102h22m85-3h16m-7 5h22m-9 33h30M29 136H53m31 14h41m8-4h20M53 113h9"/><path d="M31 146h33m81 8h37m-14-38h41" opacity=".8"/></g>
+ <ellipse cx="107" cy="124" rx="65" ry="15" stroke="#f3fdff" stroke-width="1.4"/>
+ <ellipse cx="107" cy="124" rx="49" ry="10.5" fill="#77acca" fill-opacity=".34" stroke="#effaff" stroke-width="1.2"/>
+</g>
+<g stroke-linejoin="round" stroke-linecap="round">
+ <path d="M107 119C92 102 56 107 49 113C58 128 83 131 107 119ZM111 118C128 104 148 106 167 113C156 125 138 130 111 118Z" fill="url(#leaf)" stroke="#6ba7a2"/>
+ <path d="M59 115Q86 116 97 120M158 115q-21 1-33 5" stroke="#dcf2e3" stroke-width="1.25"/>
+ <g stroke-width="1.35">
+ <path d="M107 118C76 112 73 83 80 61C106 71 118 94 107 118ZM111 118C138 112 145 85 139 61C114 70 99 98 111 118Z" fill="url(#pink)" stroke="#e48fac"/>
+ <path d="M110 116C85 97 92 72 110 46C126 70 137 94 110 116Z" fill="url(#light)" stroke="#e48fac"/>
+ <path d="M110 62Q104 81 110 107" stroke="white" opacity=".73"/>
+ <path d="M109 118C78 119 58 94 57 73C81 74 104 94 109 118ZM110 118C139 118 159 94 162 73C137 74 116 94 110 118Z" fill="url(#pink)" stroke="#de819e"/>
+ <path d="M100 118C68 123 65 106 47 98C67 93 85 101 100 118ZM118 118C147 123 155 107 171 97C146 95 132 102 118 118Z" fill="url(#light)" stroke="#de819e"/>
+ <path d="M109 120Q78 117 78 84Q105 91 109 120ZM111 120Q140 116 142 84Q113 94 111 120Z" fill="url(#light)" stroke="#dc829f"/>
+ <path d="M110 121C94 118 93 100 110 82C126 102 124 116 110 121Z" fill="url(#pink)" stroke="#df86a1"/>
+ </g>
+ <path d="M103 99q-4 10 3 14" stroke="#fff2f4" stroke-width="2" opacity=".88"/>
+ <g fill="#f8c078" stroke="#fffae4" stroke-width="1.2"><path d="M64 19Q65 30 73 30Q65 31 64 41Q63 31 55 30Q63 30 64 19Z"/><path d="M40 58Q41 65 47 66Q41 67 40 74Q39 67 33 66Q39 65 40 58Z"/></g>
+ <path d="M178 22Q179 29 184 30Q179 31 178 38Q177 31 172 30Q177 29 178 22Z" fill="white"/>
+ <circle cx="82" cy="16" r="2.4" fill="white"/><circle cx="52" cy="82" r="2" fill="white"/>
+</g>
+</svg>
