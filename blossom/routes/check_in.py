@@ -388,7 +388,9 @@ ROW_ABOUT: Final = {
 }
 """What the open row says over its button, by what the status answered. With none enrolled
 it is said only on a device that can be enrolled; any other is told what it needs first."""
-DENIED: Final = "Reminders are off. To turn them on, allow notifications for Blossom in Settings."
+DENIED: Final = "To get reminders on this device, allow notifications for Blossom in Settings."
+"""What her week says on a device whose notifications are not allowed. It claims neither on
+nor off, since reminders may be on for another device then."""
 HOME_SCREEN: Final = "To get reminders, add Blossom to your Home Screen and open it from there."
 DID_NOT_GO_THROUGH: Final = "That did not go through. Try again."
 """What the page's script says when a press of hers got no answer it could read."""

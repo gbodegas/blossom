@@ -188,6 +188,75 @@ that state's sentence, also when the state was already shown. Every answer that 
 asking's, with no press on its way, and says what this device's reminders are keeps the
 enrollment it gives for this device, or none, before anything is drawn, also when the state
 was already shown; any other answer keeps the one held."""
+THE_ROWS_WORDS = """\
+    const mark = (state) => {
+      if (!stateWords) return;
+      stateWords.textContent = {
+        mine: words.rowMine,
+        other: words.rowOther,
+        off: words.rowOff,
+        unknown: words.rowUnknown,
+      }[state];
+      stateWords.dataset.state = state;
+    };
+"""
+"""How the closed row's words are set, as exact text: each state has its own words, and the
+state itself beside them for the style."""
+THE_EXPLANATION = """\
+    const about = (state) => {
+      if (state === "mine") return words.aboutMine;
+      if (state === "other") return words.aboutOther;
+      if (!canSubscribe()) return words.homeScreen;
+      const denied = typeof Notification !== "undefined" && Notification.permission === "denied";
+      return denied ? words.denied : words.aboutOff;
+    };
+"""
+"""What the open row says under each state, as exact text: with none enrolled, what this device
+needs first comes before the offer."""
+THE_FOCUS_KEPT = """\
+    const holds = (element) => element.contains(document.activeElement);
+    const toRow = () => {
+      if (summary) summary.focus({ preventScroll: true });
+    };
+    const shown = (control, whether) => {
+      const held = !whether && holds(control);
+      control.hidden = !whether;
+      if (held) toRow();
+    };
+"""
+"""How a control is shown or hidden, as exact text: one that holds the focus hands it to the
+row as it is hidden."""
+THE_CARD_REDRAWN = """\
+          if (drawn.innerHTML !== place.innerHTML) {
+            const held = holds(place);
+            place.innerHTML = status.block;
+            const link = place.querySelector("a");
+            if (held && link) link.focus({ preventScroll: true });
+            else if (held) toRow();
+          }
+"""
+"""How the card is redrawn, as exact text: only when it changed, and a focus inside it goes to
+the new card's link, or to the row when the new card has none."""
+THE_WAY_TO_THE_ROW = """\
+    const arrived = () => {
+      if (location.hash === "#reminders") reveal();
+    };
+    arrived();
+    window.addEventListener("hashchange", arrived);
+"""
+"""How an address that leads to her reminders opens the row, as exact text: as the page is made
+ready, and when the address changes on it."""
+THE_WAY_BACK = """\
+    const go = (address) => {
+      if (location.pathname + location.search !== address) {
+        return location.assign(address + "#reminders");
+      }
+      history.replaceState(history.state, "", address + "#reminders");
+      location.reload();
+    };
+"""
+"""How a press goes to an address of her week, as exact text: always at her reminders, by a
+reload when the page is already there."""
 ASKED_WITHIN_THE_WAIT = """\
   const within = (asked) =>
     Promise.race([
@@ -430,6 +499,45 @@ BREAKS = {
 """Changes to the script's text that each undo one of the four behaviors, or the way a
 status answer is drawn, as the text before and the text after. Each is refused by the pins
 below."""
+
+
+ROW_BREAKS = {
+    "the row's words of another state": (
+        "        mine: words.rowMine,\n",
+        "        mine: words.rowOther,\n",
+    ),
+    "another state's explanation": ("return words.aboutMine;", "return words.aboutOther;"),
+    "an offer on a device that cannot be enrolled": (
+        "      if (!canSubscribe()) return words.homeScreen;\n",
+        "",
+    ),
+    "a focus lost with its control": ("      if (held) toRow();\n    };\n", "    };\n"),
+    "a focus lost with its card": ("            else if (held) toRow();\n", ""),
+    "a link to her reminders that leaves the row closed": ("    arrived();\n", ""),
+    "an address changed on the page that leaves the row closed": (
+        '    window.addEventListener("hashchange", arrived);\n',
+        "",
+    ),
+    "a reload that closes the row": (
+        '      history.replaceState(history.state, "", address + "#reminders");\n',
+        "",
+    ),
+}
+"""Changes to the script's text that each undo one part of how the row reads, opens or takes
+the focus, as the text before and the text after."""
+
+
+def row_problems(script: str) -> list[str]:
+    """The pinned blocks of the row that do not stand exactly once in a script's text."""
+    blocks = (
+        THE_ROWS_WORDS,
+        THE_EXPLANATION,
+        THE_FOCUS_KEPT,
+        THE_CARD_REDRAWN,
+        THE_WAY_TO_THE_ROW,
+        THE_WAY_BACK,
+    )
+    return [text for text in blocks if script.count(text) != 1]
 
 
 def padless(data: bytes) -> str:
@@ -775,3 +883,23 @@ def test_the_script_opens_the_row_only_for_her_press_or_the_way_to_it() -> None:
     ]
     assert "reveal" not in SET_FROM_THE_ANSWER
     assert "row." not in SET_FROM_THE_ANSWER
+
+
+def test_the_script_holds_the_pinned_text_of_the_row() -> None:
+    assert row_problems(routes.SCRIPT_FILE.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("name", sorted(ROW_BREAKS))
+def test_the_rows_pinned_text_refuses_each_way_to_undo_it(name: str) -> None:
+    before, after = ROW_BREAKS[name]
+    script = routes.SCRIPT_FILE.read_text(encoding="utf-8")
+    assert script.count(before) == 1, name
+    assert row_problems(script.replace(before, after)) != [], name
+
+
+def test_what_a_device_needs_first_claims_neither_on_nor_off() -> None:
+    """Either sentence can stand under "On another device" after a press on a device that is
+    not allowed notifications or is not on the Home Screen, so neither says on or off."""
+    for said in (routes.DENIED, routes.HOME_SCREEN):
+        assert said.startswith("To get reminders")
+        assert "reminders are" not in said.lower()
